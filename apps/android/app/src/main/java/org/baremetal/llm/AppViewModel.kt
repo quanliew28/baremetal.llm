@@ -462,8 +462,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ------------------------------------------------------------------ chat generation
 
-    fun sendPrompt(text: String) {
+    /**
+     * Sends [text] as the user's message. [instruction], if given, is put
+     * before it in the prompt the model sees (for example the reply language)
+     * but not shown in the conversation. Small models follow an instruction
+     * placed first much more reliably than one appended.
+     */
+    fun sendPrompt(text: String, instruction: String? = null) {
         if (text.isBlank()) return
+        val modelPrompt = if (instruction.isNullOrBlank()) text else "$instruction\n\n$text"
         val current = _state.value
         if (current.chat.generating) return
         if (current.chat.loadingModel) {
@@ -566,7 +573,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     params = SessionParams(ctx, workers, settings.backend),
                     thinking = thinking,
                     templateHistory = templateHistory,
-                    prompt = text,
+                    prompt = modelPrompt,
                     maxTokens = maxTokens,
                     temperature = settings.temperature,
                     topK = settings.topK,

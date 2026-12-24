@@ -16,7 +16,12 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
+import org.baremetal.llm.voice.OfflineSpeech
+import org.baremetal.llm.voice.VoiceController
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -88,7 +93,13 @@ private fun ThemeSelector(vm: AppViewModel, settings: AppSettings) {
 }
 
 @Composable
-fun SettingsScreen(vm: AppViewModel, state: AppUiState, settings: AppSettings, modifier: Modifier) {
+fun SettingsScreen(
+    vm: AppViewModel,
+    state: AppUiState,
+    settings: AppSettings,
+    voice: VoiceController,
+    modifier: Modifier,
+) {
     val palette = LocalBmllmPalette.current
     val busy = state.chat.generating || state.bench.running
     val modelMaxSeq = state.chat.modelInfo?.maxSeqLen
@@ -119,6 +130,10 @@ fun SettingsScreen(vm: AppViewModel, state: AppUiState, settings: AppSettings, m
                 color = palette.metadata,
                 modifier = Modifier.padding(top = 4.dp),
             )
+        }
+
+        SectionCard("Voice") {
+            VoiceSettings(voice)
         }
 
         SectionCard("Sampling & generation") {
@@ -372,4 +387,138 @@ fun SettingsScreen(vm: AppViewModel, state: AppUiState, settings: AppSettings, m
             LicenseAssetDialog(asset = asset, onDismiss = { licenseAsset = null })
         }
     }
+}
+
+@Composable
+private fun VoiceSettings(voice: VoiceController) {
+    val palette = LocalBmllmPalette.current
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text("Read replies aloud", style = MaterialTheme.typography.bodyMedium)
+            Text(
+                "Same as Voice on/off in Chat.",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.metadata,
+            )
+        }
+        Switch(
+            checked = voice.speakReplies,
+            onCheckedChange = { voice.speakReplies = it },
+            modifier = Modifier.semantics { contentDescription = "Read replies aloud toggle" },
+        )
+    }
+    OfflineVoiceSettings(voice)
+    if (!voice.ttsReady) {
+        Text(
+            voice.error ?: "Text-to-speech is starting…",
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.amber,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+        return
+    }
+    Text(
+        "Voice for ${java.util.Locale.getDefault().displayLanguage}. Tap one to hear it. " +
+            "Offline voices run on the phone; online ones send the text to the TTS provider." +
+            if (voice.offlineMode) " Offline voice is on: online voices are not used." else "",
+        style = MaterialTheme.typography.labelSmall,
+        color = palette.metadata,
+        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+    )
+    val options = listOf<org.baremetal.llm.voice.VoiceOption?>(null) + voice.voices
+    options.forEach { option ->
+        val selected = voice.selectedVoice == option?.name
+        val usable = !(voice.offlineMode && option != null && !option.offline)
+        val title = option?.label ?: "System default"
+        val detail = when {
+            option == null -> "The TTS engine picks the voice"
+            !option.installed -> "${if (option.offline) "offline" else "online"} · not downloaded yet"
+            option.offline -> "offline"
+            else -> "online"
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .selectable(
+                    selected = selected,
+                    enabled = usable,
+                    role = Role.RadioButton,
+                    onClick = {
+                        voice.selectVoice(option?.name)
+                        voice.preview()
+                    },
+                ),
+        ) {
+            RadioButton(selected = selected, onClick = null, enabled = usable)
+            Column(modifier = Modifier.padding(start = 8.dp)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (usable) MaterialTheme.colorScheme.onSurface else palette.metadata,
+                )
+                Text(detail, style = MaterialTheme.typography.labelSmall, color = palette.metadata)
+            }
+        }
+    }
+    if (voice.voices.isEmpty()) {
+        Text(
+            "The TTS engine lists no separate voices for this language.",
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.metadata,
+        )
+    }
+    OutlinedButton(
+        onClick = { if (voice.speaking) voice.stopSpeaking() else voice.preview() },
+        modifier = Modifier.padding(top = 4.dp),
+    ) { Text(if (voice.speaking) "Stop" else "Play sample") }
+}
+
+@Composable
+private fun OfflineVoiceSettings(voice: VoiceController) {
+    val palette = LocalBmllmPalette.current
+    val offline = voice.offline
+    val pickZip = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+    ) { uri -> if (uri != null) voice.importOfflineModel(uri) }
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text("Offline voice", style = MaterialTheme.typography.bodyMedium)
+            Text(
+                "Speech is recognized on the phone with Vosk and only offline voices read replies. " +
+                    "Nothing is sent to Google; recognition is less accurate.",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.metadata,
+            )
+        }
+        Switch(
+            checked = voice.offlineMode,
+            onCheckedChange = { voice.offlineMode = it },
+            modifier = Modifier.semantics { contentDescription = "Offline voice toggle" },
+        )
+    }
+    val (statusText, statusColor) = when (offline.status) {
+        OfflineSpeech.Status.READY -> "Offline speech model: ${offline.modelName ?: "ready"}" to palette.primary
+        OfflineSpeech.Status.LOADING -> "Offline speech model: loading…" to palette.metadata
+        OfflineSpeech.Status.IMPORTING -> "Offline speech model: importing…" to palette.metadata
+        OfflineSpeech.Status.FAILED -> "Offline speech model: ${offline.detail ?: "failed"}" to palette.amber
+        OfflineSpeech.Status.NOT_INSTALLED ->
+            (if (offline.installed()) "Offline speech model: installed, loads when Offline voice is on"
+            else "Offline speech model: not installed") to
+                (if (voice.offlineMode) palette.amber else palette.metadata)
+    }
+    Text(statusText, style = MaterialTheme.typography.labelSmall, color = statusColor)
+    if (offline.status == OfflineSpeech.Status.NOT_INSTALLED && !offline.installed()) {
+        Text(
+            "Import a Vosk model .zip for your language, for example vosk-model-small-vn-0.4.zip " +
+                "for Vietnamese (alphacephei.com/vosk/models).",
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.metadata,
+        )
+    }
+    OutlinedButton(
+        onClick = { pickZip.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) },
+        enabled = offline.status != OfflineSpeech.Status.IMPORTING && offline.status != OfflineSpeech.Status.LOADING,
+        modifier = Modifier.padding(top = 4.dp),
+    ) { Text(if (offline.installed()) "Replace offline speech model (.zip)" else "Import offline speech model (.zip)") }
 }

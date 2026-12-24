@@ -173,6 +173,10 @@ private fun NavGlyph(label: String, color: Color, modifier: Modifier = Modifier)
 
 @Composable
 fun BmllmApp(vm: AppViewModel, state: AppUiState, settings: AppSettings) {
+    // One speech engine for the Chat and Settings tabs.
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val voice = androidx.compose.runtime.remember { org.baremetal.llm.voice.VoiceController(context) }
+    androidx.compose.runtime.DisposableEffect(voice) { onDispose { voice.release() } }
     val palette = LocalBmllmPalette.current
     var tab by rememberSaveable { mutableIntStateOf(0) }
     Box(
@@ -220,10 +224,10 @@ fun BmllmApp(vm: AppViewModel, state: AppUiState, settings: AppSettings) {
         ) { padding ->
             val modifier = Modifier.padding(padding)
             when (tab) {
-                0 -> ChatScreen(vm, state, settings, modifier)
+                0 -> ChatScreen(vm, state, settings, voice, modifier)
                 1 -> BenchmarkScreen(vm, state, settings, modifier)
                 2 -> SystemScreen(vm, state, settings, modifier)
-                else -> SettingsScreen(vm, state, settings, modifier)
+                else -> SettingsScreen(vm, state, settings, voice, modifier)
             }
         }
     }

@@ -10,3 +10,9 @@
 -keepclasseswithmembernames class * {
     native <methods>;
 }
+
+# Vosk (offline speech) calls libvosk through JNA, which looks classes and
+# methods up by name at run time.
+-keep class com.sun.jna.** { *; }
+-keep class org.vosk.** { *; }
+-dontwarn java.awt.**

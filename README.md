@@ -150,6 +150,22 @@ These are single-phone, single-workload results for the two model/prompt cases
 shown, not a general speed claim. On the Qwen3.5 row shown, replies are written
 as fast as llama.cpp or faster; prompts are read at 85% to 93% of its speed.
 
+**At equal CPU clocks llama.cpp was faster.** On 22 December we held all three
+at the same low clocks (614/1056/1190 MHz), with Qwen3.5 0.8B Q4_K_M on the
+four fast cores:
+
+| tok/s | Ours, no Android | Ours, Android | llama.cpp, Android |
+|---|---:|---:|---:|
+| Reading 32 tokens | 68.8 | 70.0 to 70.3 | **75.6** |
+| Reading 128 tokens | 67.6 | 74.1 to 74.2 | **78.4 to 78.7** |
+| Reading 512 tokens | 62.1 | 69.8 to 69.9 | **77.3 to 77.4** |
+| Reading 2,048 tokens | 45.0 | 53.8 to 54.9 | **72.4 to 72.8** |
+| Writing after a short prompt | 20.5 | 21.3 to 21.6 | **24.3 to 25.0** |
+
+llama.cpp's writing speed was measured without a prompt before it, ours after 32
+tokens. Android chose its own memory and cache clocks
+([details](benchmarks/results/alioth-baremetal/phase25-hardware/2026-12-22-fair-short/README.md)).
+
 A newer run of Qwen3.5 0.8B in the Q4_0 format (December 2026) read a
 119-token prompt at 172 to 173 tok/s and wrote 32 tokens at 43.8 and 48.8 tok/s
 (two runs, 4 threads, CPU only, [report](docs/phase27/SESSION-15.md)). It has no

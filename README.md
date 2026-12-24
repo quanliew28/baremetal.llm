@@ -121,6 +121,22 @@ and their evidence status are in
 
 ## How fast is it?
 
+### On the phone, without Android
+
+POCO F3, measured on 23 and 24 December 2026:
+
+| Model | Runs on | Reading the prompt | Writing the reply |
+|---|---|---:|---:|
+| LFM3-Omni-2B Q4_0 | CPU | 43 to 46 tok/s | 13.9 to 14.8 tok/s |
+| Loyal 27B (ternary) | CPU and GPU | 6.4 to 7.0 tok/s | 2.1 to 2.9 tok/s |
+
+LFM3: four runs of 64 tokens after a 10-token prompt, so its prompt speed is a
+rough number ([report](docs/lfm3/REPORT.md)). Loyal: thirteen runs of 64 tokens
+after a 261-token prompt; the best are from a cool phone, and a long chat on a
+warm one fell to about 1.6 tok/s ([report](docs/phase27/SESSION-15.md)).
+
+### Under Android, against llama.cpp
+
 POCO F3, Android, CPU only, 4 threads, 512-token prompt. llama.cpp is commit
 `5f5aa6d`, built for the same phone. Numbers from December 2026:
 
@@ -133,6 +149,12 @@ POCO F3, Android, CPU only, 4 threads, 512-token prompt. llama.cpp is commit
 These are single-phone, single-workload results for the two model/prompt cases
 shown, not a general speed claim. On the Qwen3.5 row shown, replies are written
 as fast as llama.cpp or faster; prompts are read at 85% to 93% of its speed.
+
+A newer run of Qwen3.5 0.8B in the Q4_0 format (December 2026) read a
+119-token prompt at 172 to 173 tok/s and wrote 32 tokens at 43.8 and 48.8 tok/s
+(two runs, 4 threads, CPU only, [report](docs/phase27/SESSION-15.md)). It has no
+llama.cpp run beside it, and it is another format than the table's.
+
 On bare metal the CPU clocks are held at fixed, conservative steps with
 temperature limits, so those runs are not directly comparable. A 10-minute
 bare-metal run of Qwen3.5 averaged 26.5 tok/s, peaked at 65.5 °C and produced

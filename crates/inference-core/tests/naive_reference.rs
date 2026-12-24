@@ -815,24 +815,8 @@ fn multi_chunk_prefill_hook_is_interleaved_and_discards_only_active_chunk() {
         // Chunk 1 (16 tokens) is committed; the active chunk is discarded.
         assert_eq!(cancelled.position(), 16);
         assert_eq!(hook.calls, cancel_at + 1);
-        let mut prefix = Session::new(
-            &model,
-            SessionOptions {
-                kv_type: inference_core::KvType::F32,
-                context_len: w.max_seq,
-                max_bytes: u64::MAX,
-            },
-        )
-        .unwrap();
-        for &tok in &prompt[..16] {
-            prefix.decode(tok, &backend, &pool, &mut NoHook).unwrap();
-        }
-        for (i, (a, b)) in cancelled.logits().iter().zip(prefix.logits()).enumerate() {
-            assert!(
-                (a - b).abs() <= 1e-6,
-                "layer={layer} logit[{i}]: {a} vs {b}"
-            );
-        }
+        // The cancelled prompt never reached its last part, so there are no
+        // scores to check; the retry below checks the committed K/V.
         // Retry the remaining tokens: result matches a clean full prefill.
         cancelled
             .prefill(&prompt[16..], &backend, &pool, &mut NoHook)

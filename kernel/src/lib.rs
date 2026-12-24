@@ -561,12 +561,62 @@ fn bootarg_mode(bootargs: Option<&str>) -> Option<&str> {
     None
 }
 
+/// `bmllm.batch=<16..=128>`: the prefill chunk of CPU sessions, for
+/// measurements; 0 when the engine's policy chooses.
+static PREFILL_BATCH: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+fn prefill_batch_override() -> Option<usize> {
+    let batch = PREFILL_BATCH.load(core::sync::atomic::Ordering::Relaxed);
+    (batch != 0).then_some(batch)
+}
+
+/// The prefill chunk a CPU session of this boot takes before free memory is
+/// looked at.
+pub(crate) fn prefill_batch(model_bytes: u64, layers: usize, workers: usize) -> usize {
+    prefill_batch_override()
+        .unwrap_or_else(|| inference_core::prefill_batch_for(model_bytes, layers, workers))
+}
+
+/// The prefill chunk and session plan of a CPU session: `bmllm.batch=`, else
+/// [`inference_core::Session::plan_for_policy`].
+pub(crate) fn session_plan(
+    model: &inference_core::Model<'_>,
+    opts: &inference_core::SessionOptions,
+    model_bytes: u64,
+    workers: usize,
+    largest_free_block: u64,
+) -> Result<(usize, inference_core::SessionPlan), inference_core::InferenceError> {
+    use inference_core::Session;
+    match prefill_batch_override() {
+        Some(batch) => {
+            Session::plan_with_prefill_batch(model, opts, batch).map(|plan| (batch, plan))
+        }
+        None => Session::plan_for_policy(
+            model,
+            opts,
+            model_bytes,
+            workers,
+            Some(largest_free_block),
+        ),
+    }
+}
+
 /// Runs the selected mode once the platform is initialised. Mode is selected
 /// by `/chosen/bootargs` (`bmllm.mode=infer`, `bmllm.mode=tui`); the default
 /// runs the boot self-tests.
 fn run_platform(platform: &mut KernelPlatform) {
     #[cfg(feature = "alioth")]
     apply_pool_mask(platform);
+    if let Some(batch) = platform
+        .bootargs()
+        .into_iter()
+        .flat_map(str::split_whitespace)
+        .find_map(|t| t.strip_prefix("bmllm.batch="))
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|b| (16..=inference_core::MAX_PREFILL_BATCH).contains(b))
+    {
+        PREFILL_BATCH.store(batch, core::sync::atomic::Ordering::Relaxed);
+    }
     run_mode(platform);
     stack_guard::report();
 }

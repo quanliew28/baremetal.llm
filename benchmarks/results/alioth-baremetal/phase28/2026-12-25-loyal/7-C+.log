@@ -1,0 +1,518 @@
+BMLLM: usb-acm: INIT OK (DWC3 device mode; reusing ABL clock/PHY state; test VID:PID 1209:0001)
+
+BMLLM: alioth stage2 boot_el=1 image=0xa0080000..0xa196cc00 dtb=0xafdff000 size=844359
+BMLLM: alioth stage2 model="Qualcomm Technologies, Inc. xiaomi alioth" compatible="qcom,kona-mtp" ramoops=0xb0000000+0x400000
+BMLLM: alioth memory base=0x80000000 size=0x3bb00000
+BMLLM: alioth memory base=0xc0000000 size=0x1c0000000
+BMLLM: alioth stage2 reserved-memory nodes=22 (all excluded from heap)
+BMLLM: alioth cpu neon=true fp16=true dotprod=true i8mm=false sve=false pfr0=0x0000000011112222 isar0=0x0000100010211120 isar1=0x0000000000100001
+BMLLM: alioth dma-pool base=0x808a0000 size=0x8000
+BMLLM: alioth heap-extent base=0x80894000 size=0xc000
+BMLLM: alioth heap-extent base=0x808a8000 size=0x58000
+BMLLM: alioth heap-extent base=0x85e00000 size=0x400000
+BMLLM: alioth heap-extent base=0x8681c000 size=0xe4000
+BMLLM: alioth heap-extent base=0x92700000 size=0x8a40000
+BMLLM: alioth heap-extent base=0x9b142000 size=0xebe000
+BMLLM: alioth heap-extent base=0x9e400000 size=0x1c80000
+BMLLM: alioth heap-extent base=0xa196cc00 size=0xe492400
+BMLLM: alioth heap-extent base=0xafecd247 size=0x132db9
+BMLLM: alioth heap-extent base=0xb1400000 size=0xa700000
+BMLLM: alioth heap-extent base=0x221400000 size=0x5ec00000
+BMLLM: alioth heap free=0x8338b1b0 total=0x8338b1b0 blocks=11 exclusions=30
+BMLLM: alioth gicv3 dist=0x17a00000+0x10000 redist=0x17a60000+0x100000
+BMLLM: alioth timer intid=27 cntfrq=19200000Hz (expected 19200000Hz on alioth)
+BMLLM: alioth psci method=Smc cpus_in_dtb=8
+BMLLM: failsafe reset_on_fatal=true deadline=330s wdt=armed (bite 13 s, pet 100 Hz)
+BMLLM: alioth smp secondaries ENABLED (PSCI CPU_ON over Smc)
+BMLLM: alioth core 0 online MIDR=0x51df805e Kryo 585 Silver (Cortex-A55)
+BMLLM: alioth core 1 online MIDR=0x51df805e Kryo 585 Silver (Cortex-A55)
+BMLLM: alioth core 2 online MIDR=0x51df805e Kryo 585 Silver (Cortex-A55)
+BMLLM: alioth core 3 online MIDR=0x51df805e Kryo 585 Silver (Cortex-A55)
+BMLLM: alioth core 4 online MIDR=0x411fd0d0 Kryo 585 Gold/Prime (Cortex-A77)
+BMLLM: alioth core 5 online MIDR=0x411fd0d0 Kryo 585 Gold/Prime (Cortex-A77)
+BMLLM: alioth core 6 online MIDR=0x411fd0d0 Kryo 585 Gold/Prime (Cortex-A77)
+BMLLM: alioth core 7 online MIDR=0x411fd0d0 Kryo 585 Gold/Prime (Cortex-A77)
+BMLLM: alioth smp online=8/8 workers=8
+BMLLM: cpufreq silver cpu0-3 enable=1 lut_rows=17 MHz: 300 403 518 614 691 787 883 979 1075 1171 1248 1344 1420 1516 1612 1708 1804
+BMLLM: cpufreq gold cpu4-6 enable=1 lut_rows=18 MHz: 710 825 940 1056 1171 1286 1382 1478 1574 1670 1766 1862 1958 2054 2150 2246 2342 2419
+BMLLM: cpufreq prime cpu7 enable=1 lut_rows=21 MHz: 844 960 1075 1190 1305 1401 1516 1632 1747 1862 1977 2073 2169 2265 2361 2457 2553 2649 2745 2841 3187
+BMLLM: cpufreq L3 cache enable=1 lut_rows=14 MHz: 300 403 518 614 729 825 921 1017 1132 1228 1324 1420 1516 1612
+BMLLM: cpufreq handoff silver cpu0-3: requested idx 13 = 1516 MHz, running 1516 MHz
+BMLLM: cpufreq handoff gold cpu4-6: requested idx 0 = 710 MHz, running 710 MHz
+BMLLM: cpufreq handoff prime cpu7: requested idx 0 = 844 MHz, running 844 MHz
+BMLLM: cpufreq handoff L3 cache: requested idx 10 = 1324 MHz, running 1324 MHz
+BMLLM: cpufreq handoff hottest CPU sensor 45 C
+BMLLM: cpufreq set silver cpu0-3: requested idx 1 = 403 MHz, running 403 MHz
+BMLLM: cpufreq set gold cpu4-6: requested idx 1 = 825 MHz, running 825 MHz
+BMLLM: cpufreq set prime cpu7: requested idx 1 = 960 MHz, running 960 MHz
+BMLLM: cpufreq set L3 cache: requested idx 1 = 403 MHz, running 403 MHz
+BMLLM: cpufreq set hottest CPU sensor 45 C
+BMLLM: memclk MC0 Bcm { addr: 50000, unit: 2932e0, width: 10, vcd: 0 }
+BMLLM: memclk ACV Bcm { addr: 5007c, unit: 1, width: 0, vcd: b }
+BMLLM: memclk SH0 Bcm { addr: 50004, unit: 3d0900, width: 40, vcd: 1 }
+BMLLM: memclk SH4 Bcm { addr: 50014, unit: 3d0900, width: 40, vcd: 1 }
+BMLLM: memclk votes MC0=12397 ACV=8 SH0=16000 SH4=8000
+BMLLM: memclk request 2092 MHz Ok(())
+BMLLM: usb-acm: enumerated (configured=1) events=75 event_errors=0 tx_dropped=0 rx_overflow=0 last_event=0x0000c040
+BMLLM: gpu gfx.lvl levels [0, 48, 64, 128, 144, 192, 224, 256, 320, 384, 416]
+BMLLM: gpu cx.lvl levels [0, 16, 64, 128, 192, 256, 320, 384, 416]
+BMLLM: gpu mx.lvl levels [0, 16, 128, 192, 224, 256, 320, 384, 416]
+BMLLM: gpu speed 0: vote=0x00000000 khz=0
+BMLLM: gpu speed 1: vote=0x00400202 khz=305000
+BMLLM: gpu speed 2: vote=0x00800203 khz=400000
+BMLLM: gpu speed 3: vote=0x00900304 khz=441600
+BMLLM: gpu speed 4: vote=0x00c00305 khz=490000
+BMLLM: gpu speed 5: vote=0x00e00406 khz=525000
+BMLLM: gpu speed 6: vote=0x01000507 khz=587000
+BMLLM: gpu speed 7: vote=0x01400608 khz=670000
+BMLLM: gpu bus addresses [
+    0x50000,
+    0x50004,
+    0x5007c,
+    0x50074,
+]
+BMLLM: gpu gcc cfg_ahb 0x71004 = 0x00000001
+BMLLM: gpu gcc memnoc 0x7100c = 0x80004221
+BMLLM: gpu gcc snoc_dvm 0x71018 = 0x80000001
+BMLLM: gpu gcc ddrss_axi 0x71154 = 0x00100000
+BMLLM: gpu gcc gpll0 gates 0x52000 = 0x01206d7f
+BMLLM: gpu gpucc ahb 0x1078 = 0x80000001
+BMLLM: gpu gpucc cxo 0x109c = 0x80000001
+BMLLM: gpu gpucc cx_gmu 0x1098 = 0x80004220
+BMLLM: gpu gpucc gmu cfg 0x1124 = 0x00000001
+BMLLM: gpu gpucc cx gdscr 0x106c = 0x00222001
+BMLLM: gpu gpucc cx status 0x1540 = 0x00005ff4
+BMLLM: gpu GPU power is off: SMMU and GMU not read
+BMLLM: gpu temperature_mc=Some(42600) tables_ok=true zap_region_reserved=true
+BMLLM: alioth thermal sensor: TSENS0 CPU hottest 45 C
+BMLLM: cores online_mask=0xff main_core=7
+BMLLM: pool mask=0xf0 caller=core 7 workers=4
+BMLLM: bmllm_main device=xiaomi-alioth env=physical-bare-metal cpus=8 clock_freq=19200000Hz
+BMLLM: bootargs: bmllm.stage=2 bmllm.smp=on bmllm.usb=acm bmllm.smmu=usb-bypass bmllm.models=dsu bmllm.model=models/loyal-6gb.gguf bmllm.ufs_kib=256 bmllm.governor=on bmllm.cpufreq=10 bmllm.memclk=2092 bmllm.failsafe=reset bmllm.wdt=on bmllm.deadline=330 bmllm.prompt=long bmllm.tokens=64 bmllm.gpu=infer bmllm.gpu_level=7 bmllm.gpu_arena_mb=5650 bmllm.gpu_head_share=100 bmllm.mode=gpuinfer bmllm.gpu_share=77 bmllm.gpu_heat=beside (+61 other)
+BMLLM: gpu start: 42 C, pool 0xc0000000
+R Gcc 71004
+W Gcc 71004 1
+R Gcc 71004
+R Gpucc 106c
+W Gpucc 106c 222000
+R Gpucc 1540
+R Gpucc 1078
+W Gpucc 1078 1
+R Gpucc 109c
+W Gpucc 109c 1
+R Gpucc 109c
+R Gpucc 1098
+W Gpucc 1098 80004221
+R Gpucc 1098
+R Gcc 7100c
+W Gcc 7100c 4221
+R Gcc 7100c
+R Gcc 71018
+W Gcc 71018 1
+R Gcc 71018
+R Gcc 71154
+W Gcc 71154 80100001
+R Gcc 71154
+R Gpucc 1098
+W Gpucc 1098 4ff1
+R Gcc 52000
+W Gcc 52000 1216d7f
+R Gcc 52000
+R Gpucc 1124
+W Gpucc 1124 100602
+R Gpucc 1124
+R Gpucc 1120
+W Gpucc 1120 11
+R Gpucc 1120
+R Smmu 24
+R Smmu 20
+R Smmu 800
+R Smmu 804
+R Smmu 808
+R Smmu 80c
+R Smmu 810
+R Smmu 814
+R Smmu 0
+W Smmu 1800 1
+W Smmu 1000 1f300
+W Smmu 8010 38071
+W Smmu 8020 c0000000
+W Smmu 8024 10000
+W Smmu 8030 803519
+W Smmu 8038 f404ff44
+W Smmu 803c 0
+W Smmu 8610 1
+W Smmu 87f0 0
+R Smmu 87f4
+W Smmu 8000 c000e7
+W Smmu c00 300
+W Smmu 800 84000005
+R Smmu 1800
+R Smmu 1000
+R Smmu 8010
+R Smmu 8020
+R Smmu 8024
+R Smmu 8030
+R Smmu 8038
+R Smmu 803c
+R Smmu 8000
+R Smmu c00
+R Smmu 800
+R Smmu 8058
+W Smmu 1804 1
+W Smmu 1004 1f300
+W Smmu 9010 38071
+W Smmu 9020 c0008000
+W Smmu 9024 20000
+W Smmu 9030 803519
+W Smmu 9038 f404ff44
+W Smmu 903c 0
+W Smmu 9610 2
+W Smmu 97f0 0
+R Smmu 97f4
+W Smmu 9000 c000e7
+W Smmu c04 301
+W Smmu 804 84010000
+R Smmu 1804
+R Smmu 1004
+R Smmu 9010
+R Smmu 9020
+R Smmu 9024
+R Smmu 9030
+R Smmu 9038
+R Smmu 903c
+R Smmu 9000
+R Smmu c04
+R Smmu 804
+R Smmu 9058
+W Rscc 4 1000000
+W Rscc b 1
+W Rscc e 0
+W Rscc d 0
+W Rscc 10 0
+W Rscc f 0
+W Rscc 12 80000000
+W Rscc 11 0
+W Rscc 100 0
+W Rscc 8 4520
+W Rscc 9 4510
+W Rscc a 4514
+W Rscc 180 eaaae5a0
+W Rscc 181 e1a1ebab
+W Rscc 182 a2e0a581
+W Rscc 183 ecac82e2
+W Rscc 184 20edad
+W Pdc 1148 0
+W Pdc 1140 80000001
+W Gmu 1f8f0 1
+W Gmu 1f9cc 1
+W Gmu 1f81c 0
+W Gmu 1f801 2
+W Gmu 1f985 60001000
+W Gmu 1f984 1
+W Gmu 23b11 80a008a0
+W Gmu 1f82d 4052
+W Gmu 1f982 6050200
+W Gmu 1f900 60006000
+W Gmu 1f40f 1
+W Gmu 1f400 1
+W Gmu 1f401 1
+W Gmu 1f8c0 9c40400
+W Gmu 1f8e8 f11
+W Gpu 3c45 0
+R Gmu 1d3f8
+W Gmu 1f800 1
+W Gmu 1f901 0
+W Gmu 1f800 0
+R Gmu 1f81c
+W Gmu 1f986 1
+R Gmu 1f980
+W Gmu 1f994 1
+R Gmu 1f992
+W Gmu 1f991 1
+W Gmu 1f994 1
+R Gmu 1f992
+W Gmu 1f991 1
+W Gmu 1f994 1
+R Gmu 1f992
+W Gmu 1f991 1
+W Gmu 1f994 1
+R Gmu 1f992
+W Gmu 1f991 1
+W Gmu 1f994 1
+R Gmu 1f992
+W Gmu 1f991 1
+W Gmu 1f994 40000000
+R Gmu 1f992
+W Gmu 1f991 80000000
+R Gmu 1f8d0
+W Gpu 3c45 0
+W Gpu 16 0
+W Gpu f803 0
+W Gpu f800 0
+W Gpu f801 0
+W Gpu f802 0
+W Gpu 842 1
+W Gpu c01 1
+W Gpu 8601 1
+W Gpu 8e05 1
+W Gpu 9e01 1
+W Gpu be05 1
+W Gpu a601 1
+W Gpu 9601 1
+W Gpu e00 1
+W Gpu ae01 1
+W Gpu b601 1
+W Gpu f810 1
+W Gpu 3c03 71620
+W Gpu 3c04 71620
+W Gpu 3c05 71620
+W Gpu 3c06 71620
+W Gpu 11 3
+W Gpu 50b ffffffff
+W Gpu e05 ffffffc0
+W Gpu e06 1ffff
+W Gpu e09 fffff000
+W Gpu e0a 1ffff
+W Gpu e07 fffff000
+W Gpu e08 1ffff
+W Gpu e18 804
+W Gpu e17 4
+W Gpu 8c2 2000140
+W Gpu 8c1 8040362c
+W Gpu 8c3 80
+W Gpu 9e00 300000
+W Gpu 98d 1
+W Gpu 8e08 816
+W Gpu b604 6
+W Gpu ae02 26
+W Gpu e01 600000
+W Gpu 1f 4003ffff
+W Gpu 84f b
+W Gpu 850 13fc0000
+W Gpu 851 140501
+W Gpu 852 bd0050b
+W Gpu 853 8000050e
+W Gpu 854 80000510
+W Gpu 855 80000534
+W Gpu 856 82080800
+W Gpu 857 802008a0
+W Gpu 858 809008ab
+W Gpu 859 2f008d0
+W Gpu 85a 81340900
+W Gpu 85b 89c8098d
+W Gpu 85c 80040e00
+W Gpu 85d 80300e03
+W Gpu 85e 830c3c00
+W Gpu 85f 7ffc3cc4
+W Gpu 860 873c8630
+W Gpu 861 80008e00
+W Gpu 862 80008e08
+W Gpu 863 807c8e50
+W Gpu 864 89fc8e80
+W Gpu 865 876c9624
+W Gpu 866 80449e60
+W Gpu 867 861c9e78
+W Gpu 868 873ca630
+W Gpu 869 8000ae02
+W Gpu 86a 8cbcae50
+W Gpu 86b 8000b604
+W Gpu 86c 801cb608
+W Gpu 86d 8004be02
+W Gpu 86e df7cbe20
+W Gpu 86f affcf000
+W Gpu 870 7ffcfc00
+W Gpu 87f 80011c00
+W Gpu 844 6e
+W Gpu 38 0
+W Gpu 830 0
+W Gpu 831 1
+W Gpu 800 10000
+W Gpu 801 1
+W Gpu 802 20c
+W Gpu 804 20000
+W Gpu 805 1
+W Gpu 808 1
+R Gpu 806
+W Gpu 807 9
+R Gmu 23b13
+R Gpu 806
+R Gmu 23b0c
+R Gpu 210
+SMC 42000201 [d, c0013000]
+SMC 42000202 [d, 8681a000, 1000]
+SMC 42000205 [d]
+W Gpu 807 b
+R Gmu 23b13
+R Gpu 806
+R Gmu 23b0c
+R Gpu 210
+W Gpu 807 16
+R Gmu 23b13
+W Gmu 1f994 80000000
+BMLLM: gpu READY fences=1 refused_accesses=0
+W Gmu 1f994 40000000
+R Gmu 1f992
+W Gmu 1f991 80000000
+R Gmu 1f8d0
+W Gmu 1f994 1
+R Gmu 1f992
+W Gmu 1f991 1
+BMLLM: GPU_SPLIT share=77 head_share=100 heap_free=2201440400
+BMLLM: ufs: attached (request list 0x9b140000, read-only)
+BMLLM: ufs: reads of 256 KiB
+BMLLM: dsu: system_gsi 6656 MiB in 124 extents (maps seen 1), read-only
+BMLLM: dsu: userdata_gsi 2048 MiB in 290 extents, read-only
+BMLLM: STORAGE fs=exfat source=dsu read_only=true sectors=13631488
+BMLLM: MODEL_LOAD path=models/loyal-6gb.gguf ms=20598 load_ms=20093 read_ms=19008 loader=pipeline sha256=fd6c4ab8bad7bd626b70c14fe139818b2501c54ced96130672afc01aed8ec079 verified=true gpu_matrices=401 gpu_bytes=5530572800 heap_free=523110336
+BMLLM: GPU_OPTIONS heat=beside pace=half
+BMLLM: PROMPT_TOKENS 760,3177,6522,15417,506,11292,303,279,6353,321,32147,506,7810,303,279,11129,13,19560,3428,2445,1238,2812,310,1301,11,310,16686,6265,321,310,944,383,6859,3658,506,279,1248,12269,3043,279,10708,13,1848,35774,1017,513,13046,883,3712,11,7785,321,4477,11,321,5316,628,9138,1973,12156,13,7745,2182,279,5395,7481,279,13640,321,2235,30457,310,264,11012,2956,383,279,2018,6220,11,1521,1599,14811,995,4439,364,264,1925,1332,781,1362,3788,1070,1973,11639,13,357,491,11554,557,5617,506,279,1788,854,11,748,421,1208,852,4021,958,279,30129,628,5372,1396,6220,13,561,2748,579,8858,1381,682,3238,34044,11,8153,25076,321,264,2526,6228,11,1332,264,10756,15339,68030,1396,7670,12967,13,4188,6357,4565,321,8577,11,1345,3672,958,279,6258,310,1353,364,264,11183,466,264,73499,13,733,10151,279,13159,4661,279,4599,369,1724,430,1575,13,1049,682,1330,22544,12052,11,264,34393,440,264,2342,7397,321,21664,75721,303,279,26609,13,561,1901,314,279,6522,15533,310,884,264,24279,1727,1007,11,440,7141,421,3492,628,16686,364,29201,506,2046,13,1946,2216,364,424,11,1292,682,5158,310,279,6092,14403,321,310,3679,2136,4948,13,8771,314,1070,599,2582,18018,321,18378,310,1438,13,733,2716,11,279,1379,2894,4203,506,279,6522,411,1007,998
+
+BMLLM: THERMAL TRACE ms=0 temp=57700 state=Ok tok=0 row=10/10/10 MHz=1248/1766/1977
+BMLLM: THERMAL ok mode=infer state=Ok reason=StartOk no_sensor_policy=refuse temp=57700
+
+BMLLM: THERMAL TRACE ms=1022 temp=57700 state=Ok tok=0 row=9/9/9 MHz=1171/1670/1862
+
+BMLLM: THERMAL TRACE ms=2034 temp=59300 state=Ok tok=0 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=3055 temp=59300 state=Ok tok=0 row=8/8/8 MHz=1075/1574/1747
+
+BMLLM: THERMAL TRACE ms=4056 temp=60100 state=Warning tok=0 row=8/8/8 MHz=1075/1574/1747
+
+BMLLM: THERMAL TRACE ms=5072 temp=59700 state=Ok tok=0 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=6105 temp=60500 state=Warning tok=0 row=8/8/8 MHz=1075/1574/1747
+
+BMLLM: THERMAL TRACE ms=7124 temp=60100 state=Warning tok=0 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=8125 temp=60100 state=Warning tok=0 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=9127 temp=60100 state=Warning tok=0 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=10130 temp=60500 state=Warning tok=0 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=11130 temp=60500 state=Warning tok=0 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=12134 temp=60500 state=Warning tok=0 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=13137 temp=60500 state=Warning tok=0 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=14142 temp=60800 state=Warning tok=0 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=15144 temp=61200 state=Warning tok=0 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=16150 temp=60800 state=Warning tok=0 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=17165 temp=60800 state=Warning tok=0 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=18171 temp=61200 state=Warning tok=0 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=19176 temp=61200 state=Warning tok=0 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=20184 temp=61200 state=Warning tok=0 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=21191 temp=61200 state=Warning tok=0 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=22200 temp=61200 state=Warning tok=0 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=23206 temp=61200 state=Warning tok=0 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=24216 temp=61600 state=Warning tok=0 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=25226 temp=61200 state=Warning tok=0 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=26236 temp=61600 state=Warning tok=0 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=27255 temp=61600 state=Warning tok=0 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=28266 temp=61600 state=Warning tok=0 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=29278 temp=62000 state=Warning tok=0 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=30279 temp=60500 state=Warning tok=0 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=31323 temp=59700 state=Ok tok=0 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=32333 temp=61600 state=Warning tok=0 row=8/8/8 MHz=1075/1574/1747
+
+BMLLM: THERMAL TRACE ms=33339 temp=61200 state=Warning tok=0 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=34354 temp=61600 state=Warning tok=0 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=35368 temp=61200 state=Warning tok=0 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=36382 temp=61200 state=Warning tok=0 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=37384 temp=64000 state=Warning tok=2 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=38386 temp=63600 state=Warning tok=4 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=39387 temp=63200 state=Warning tok=7 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=40387 temp=63600 state=Warning tok=9 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=41389 temp=63200 state=Warning tok=12 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=42390 temp=63600 state=Warning tok=14 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=43391 temp=63600 state=Warning tok=17 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=44392 temp=63600 state=Warning tok=19 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=45397 temp=63600 state=Warning tok=22 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=46399 temp=63600 state=Warning tok=24 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=47405 temp=63200 state=Warning tok=27 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=48407 temp=64000 state=Warning tok=29 row=6/6/6 MHz=883/1382/1516
+BMLLM: LAP tokens=32 tok_s=2.57 gpu_mc=Some(59700)
+
+BMLLM: THERMAL TRACE ms=49410 temp=62800 state=Warning tok=32 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=50414 temp=64000 state=Warning tok=34 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=51426 temp=62000 state=Warning tok=36 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=52431 temp=63600 state=Warning tok=39 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=53452 temp=62000 state=Warning tok=41 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=54457 temp=64000 state=Warning tok=44 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=55477 temp=62000 state=Warning tok=46 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=56482 temp=64300 state=Warning tok=49 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=57512 temp=62400 state=Warning tok=51 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=58517 temp=64300 state=Warning tok=54 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=59538 temp=62400 state=Warning tok=56 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=60538 temp=64700 state=Warning tok=59 row=6/6/6 MHz=883/1382/1516
+
+BMLLM: THERMAL TRACE ms=61564 temp=62400 state=Warning tok=61 row=6/6/6 MHz=883/1382/1516
+BMLLM: THERMAL summary mode=infer last=62400 min=57700 max=64700 samples=62 invalid=0 throttle_events=0 termination=RunEnded
+BMLLM: TOKENS 279,491,11554,11,279,11012,2956,364,13640,321,30457,11,321,279,12573,2748,579,8858,13,271,16,13,3437,369,279,1822,7193,314,279,20438,30,198,32,13,1946,7276,279,6522,579,8306,3979,13,198,33,13,1946,5862,12361,883,3110,4203,303,279,6522,13,198,34,13,1946,11587,264,6522,24279,13
+BMLLM: TEXT  the new lift, the quiet room for maps and newspapers, and the improved children's corner.
+
+1. What is the main purpose of the passage?
+A. To describe the library's opening hours.
+B. To inform readers about recent changes in the library.
+C. To promote a library workshop.
+BMLLM: TIMINGS prefill_tok_s=7.06 decode_tok_s=2.48 prefill_ns=36971553021 decode_ns=25403084896 decode_steps=63
+BMLLM: GPU_STATS prefill Stats { matrices: 401, weight_bytes: 5530572800, gpu_calls: 6801, cpu_calls: 0, submissions: 6803, dispatches: 42330, shared_rows: 51033728, bytes_up: 863335376, bytes_down: 3135064576, checked_words: 0, gpu_time: 25.582735s, times: Times { wait: 10.983660443s, idle: 34.650915ms, command: 107.810454ms, repack: 320.840959ms, write: 73.844072ms, read: 2.596142471s, sibling: 0ns, heat: 278.008ms, busy: 25.291221769s, offload: 14.442352611s, span: 36.970506094s } }
+BMLLM: GPU_STATS all Stats { matrices: 401, weight_bytes: 5530572800, gpu_calls: 32064, cpu_calls: 0, submissions: 32192, dispatches: 68160, shared_rows: 240158720, bytes_up: 1072093184, bytes_down: 3954141184, checked_words: 0, gpu_time: 46.966642s, times: Times { wait: 14.623330589s, idle: 45.224897ms, command: 244.374365ms, repack: 403.569167ms, write: 93.357925ms, read: 3.211300508s, sibling: 0ns, heat: 1.466469s, busy: 46.263667238s, offload: 23.166391347s, span: 62.372916667s } }
+BMLLM: GPU_SENSOR calls=32230 ns=1233116765 max_ns=243177 rereads=709258
+BMLLM: GPU_END off=false gpu_mc=Some(58900) heap_free=Some(271956928)
+BMLLM: GPU_LEVELS pace=half changes=6 max_mc=Some(64000) l3=25024/0ms l7=7168/0ms
+BMLLM: INFER PASS
+BMLLM: alioth stage2 DONE; holding screen (hold Power 10-15 s to reset)
+BMLLM: cpufreq summary peak=64 C throttle_steps=0 ticks=8391 checks=168 no_reading=0
+BMLLM: cpufreq end silver cpu0-3: requested idx 6 = 883 MHz, running 883 MHz
+BMLLM: cpufreq end gold cpu4-6: requested idx 6 = 1382 MHz, running 1382 MHz
+BMLLM: cpufreq end prime cpu7: requested idx 6 = 1516 MHz, running 1516 MHz
+BMLLM: cpufreq end L3 cache: requested idx 6 = 921 MHz, running 921 MHz
+BMLLM: cpufreq end hottest CPU sensor 63 C
+BMLLM: holding; serial commands: 'reboot' | 'reboot bootloader'

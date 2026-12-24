@@ -610,6 +610,14 @@ pub fn to_json(r: &BenchRecord) -> String {
     push_provenance(&mut out, &r.provenance);
     out.push_str(",\"workload\":");
     push_workload(&mut out, r.workload.as_ref());
+    out.push_str(",\"kv_type\":");
+    push_opt_str(&mut out, r.kv_type.as_deref());
+    out.push_str(",\"prefill_batch\":");
+    push_opt_u64(&mut out, r.prefill_batch.map(u64::from));
+    out.push_str(",\"prefill_workers\":");
+    push_opt_u64(&mut out, r.prefill_workers.map(u64::from));
+    out.push_str(",\"decode_workers\":");
+    push_opt_u64(&mut out, r.decode_workers.map(u64::from));
     out.push('}');
     out
 }
@@ -686,7 +694,20 @@ mod tests {
             failure: None,
             provenance: crate::provenance::Provenance::all_unavailable("test fixture"),
             workload: None,
+            kv_type: Some("f16".into()),
+            prefill_batch: Some(64),
+            prefill_workers: Some(4),
+            decode_workers: None,
         }
+    }
+
+    #[test]
+    fn run_settings_are_written_after_the_older_fields() {
+        let json = to_json(&sample_record());
+        assert!(json.ends_with(
+            ",\"kv_type\":\"f16\",\"prefill_batch\":64,\"prefill_workers\":4,\"decode_workers\":null}"
+        ));
+        assert_eq!(crate::validate::validate_json(&json), Ok(()));
     }
 
     #[test]

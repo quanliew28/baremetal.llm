@@ -74,6 +74,10 @@ fn base_record() -> BenchRecord {
         failure: None,
         provenance: Provenance::all_unavailable("unset"),
         workload: None,
+        kv_type: None,
+        prefill_batch: None,
+        prefill_workers: None,
+        decode_workers: None,
     }
 }
 

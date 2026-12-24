@@ -242,6 +242,8 @@ pub(crate) fn paged_contract(
         | GgmlType::Q4_K
         | GgmlType::Q5_K
         | GgmlType::Q6_K
+        | GgmlType::Q4_Kx4
+        | GgmlType::Q6_Kx4
         | GgmlType::Q2_K
         | GgmlType::Q3_K
         | GgmlType::TQ1_0 => return None,

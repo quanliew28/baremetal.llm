@@ -42,6 +42,7 @@ members = [
     "crates/kgsl",
     "crates/gpu-offload",
     "crates/split-load",
+    "crates/exec-planner",
     "tests/reliability",
 ]
 # The freestanding kernel and the Android JNI library are built per-target and

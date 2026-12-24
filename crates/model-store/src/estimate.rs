@@ -16,7 +16,17 @@ use compute::{Q8_0_BLOCK_BYTES, Q8_K_BLOCK_BYTES, QK_K};
 const PREFILL_BATCH: u64 = 16;
 const MAX_PREFILL_BATCH: u64 = 128;
 const ATTN_MAX_SLOTS: u64 = 8;
-const ATTN_MAX_BATCH: u64 = 4;
+const ATTN_MAX_BATCH: u64 = 8;
+
+/// The prefill chunk the engine's policy picks before looking at free memory
+/// (`inference_core::prefill_batch_for`, mirrored): pass it to
+/// [`RuntimeConfig::with_prefill_batch`] so the estimate matches the session.
+pub fn prefill_batch_for(model_bytes: u64, n_layers: usize, workers: usize) -> usize {
+    let layer = (model_bytes / n_layers.max(1) as u64).max(1);
+    let budget = (1u64 << 29) * workers.clamp(1, 4) as u64;
+    let tokens = (budget / layer).min(64);
+    (tokens / PREFILL_BATCH * PREFILL_BATCH).max(PREFILL_BATCH) as usize
+}
 
 // --- Prebuilt execution-graph session overhead (Session graphs + plans) ---
 // Mirrors `exec_graph::Graph::heap()`/`PlacementPlan::heap_bytes()` and the
@@ -336,7 +346,7 @@ pub fn estimate(info: &ModelInfo, config: &RuntimeConfig) -> Result<MemoryEstima
         .max(if deltanet_layers > 0 { inner } else { 0 });
         let mix_len = mul(batch, mix_base)?;
         let scores_len = if attention_layers > 0 {
-            mul(add(ctx, head_dim)?, ATTN_MAX_SLOTS)?
+            mul(mul(add(ctx, head_dim)?, ATTN_MAX_SLOTS)?, ATTN_MAX_BATCH)?
         } else {
             0
         };
@@ -710,7 +720,7 @@ mod tests {
         assert_eq!(est.kv_cache, 30 * 2 * 512 * 192 * 4);
         // Scratch from inference-core Session::new for ctx=512 plus the
         // prebuilt graph/plan/execution-state heap (22_576 B).
-        assert_eq!(est.runtime_buffers, 825_344 + 22_576);
+        assert_eq!(est.runtime_buffers, 899_072 + 22_576);
         // Storage on disk is reported separately and excluded from total.
         assert_eq!(est.storage, 90_000_000);
         assert_eq!(est.platform_reserve, 64 << 20);
@@ -737,7 +747,7 @@ mod tests {
         let est = estimate(&info, &RuntimeConfig::new(512, 0)).unwrap();
         // Same scratch formula as Llama plus the Granite graph topology
         // (unscaled embed, 12-node layer, 4-node head, container 1496 B).
-        assert_eq!(est.runtime_buffers, 825_344 + 21_406);
+        assert_eq!(est.runtime_buffers, 899_072 + 21_406);
     }
 
     #[test]
@@ -834,7 +844,7 @@ mod tests {
         assert_eq!(qkv_rows, 8192);
         let q_len = 8 * 256;
         let kv_dim = 2 * 256;
-        let scores_len = (ctx + 256) * ATTN_MAX_SLOTS;
+        let scores_len = (ctx + 256) * ATTN_MAX_SLOTS * ATTN_MAX_BATCH;
         let f32_lens = [
             1024 * batch,
             1024 * batch,
@@ -857,13 +867,13 @@ mod tests {
         let staging_rows = 248_320u64;
         let expected_scratch = f32_lens.iter().sum::<u64>() * 4 + q8_row * batch + staging_rows * 4;
         assert_eq!(est.runtime_buffers, expected_scratch + 24_748);
-        assert_eq!(est.runtime_buffers, 3_468_544 + 24_748);
+        assert_eq!(est.runtime_buffers, 3_984_640 + 24_748);
         let est64 = estimate(
             &info,
             &RuntimeConfig::new(ctx as usize, 64 << 20).with_prefill_batch(64),
         )
         .unwrap();
-        assert_eq!(est64.runtime_buffers, 8_718_252);
+        assert_eq!(est64.runtime_buffers, 9_234_348);
         assert_eq!(
             estimate(
                 &info,
@@ -966,5 +976,19 @@ mod tests {
             estimate(&info, &RuntimeConfig::new(512, 0)).unwrap_err(),
             EstimateError::InvalidConfig("qwen35 geometry")
         );
+    }
+
+    #[test]
+    fn prefill_batch_policy_mirrors_the_engine() {
+        for bytes in [0, 1 << 20, 530 << 20, 1200 << 20, 8 << 30, u64::MAX] {
+            for layers in [0, 1, 24, 32, 80] {
+                for workers in 0..=8 {
+                    assert_eq!(
+                        prefill_batch_for(bytes, layers, workers),
+                        inference_core::prefill_batch_for(bytes, layers, workers)
+                    );
+                }
+            }
+        }
     }
 }

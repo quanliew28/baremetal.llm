@@ -1473,16 +1473,18 @@ impl<'m, 'a, 'b, 'p> Conversation<'m, 'a, 'b, 'p> {
         }
         let start = self.queued_pos;
         let end = start + chunk;
+        // Only the end of the queue needs the scores of the next token.
+        let last = end == self.queued.len();
         let result = if self.mtp.is_some() {
             self.prefill_mtp_range(start, end, backend, pool, hook)
         } else {
             self.session
-                .prefill(&self.queued[start..end], backend, pool, hook)
+                .prefill_part(&self.queued[start..end], last, backend, pool, hook)
         };
         match result {
             Ok(()) => {
                 self.queued_pos = end;
-                self.logits_valid = true;
+                self.logits_valid = last;
                 if self.replay_remaining > 0 {
                     self.replay_remaining -= chunk;
                     if self.replay_remaining == 0 {

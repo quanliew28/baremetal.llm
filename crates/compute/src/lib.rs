@@ -62,6 +62,14 @@ pub enum GgmlType {
     /// K-quant 4-bit affine super-block (`QK_K` elements, [`Q4_K_BLOCK_BYTES`]
     /// bytes); pairs with [`ActivationKind::Q8_K`].
     Q4_K,
+    /// Internal layout, never read from a GGUF: GGUF `Q4_K` rows repacked in
+    /// groups of four (see [`repack_kx4`]). Same bytes per row and per block
+    /// as `Q4_K`; individual rows are not contiguous, so
+    /// [`WeightMatrix::row`] refuses it.
+    Q4_Kx4,
+    /// Internal layout, never read from a GGUF: GGUF `Q6_K` rows repacked in
+    /// groups of four (see [`repack_kx4`]), like [`GgmlType::Q4_Kx4`].
+    Q6_Kx4,
     /// K-quant 5-bit affine super-block ([`Q5_K_BLOCK_BYTES`] bytes); pairs
     /// with [`ActivationKind::Q8_K`].
     Q5_K,
@@ -91,6 +99,14 @@ pub enum ActivationKind {
 }
 
 impl GgmlType {
+    /// Whether rows of this type are interleaved in groups of four, so that
+    /// a row is not a contiguous slice.
+    pub const fn is_interleaved(self) -> bool {
+        matches!(
+            self,
+            Self::Q4_0x4 | Self::Q8_0x4 | Self::Q4_Kx4 | Self::Q6_Kx4
+        )
+    }
     /// Whether matvec/matmul over this type consume Q8_0-quantized
     /// activations (only the legacy `QK = 32` quantized layouts).
     pub const fn is_q8_activated(self) -> bool {
@@ -101,7 +117,14 @@ impl GgmlType {
     pub const fn is_q8_k_activated(self) -> bool {
         matches!(
             self,
-            Self::Q4_K | Self::Q5_K | Self::Q6_K | Self::Q2_K | Self::Q3_K | Self::TQ1_0
+            Self::Q4_K
+                | Self::Q5_K
+                | Self::Q6_K
+                | Self::Q4_Kx4
+                | Self::Q6_Kx4
+                | Self::Q2_K
+                | Self::Q3_K
+                | Self::TQ1_0
         )
     }
     /// Quantized activation layout paired with this weight type, or `None`
@@ -110,9 +133,14 @@ impl GgmlType {
         match self {
             Self::F32 | Self::F16 => None,
             Self::Q4_0 | Self::Q8_0 | Self::Q4_0x4 | Self::Q8_0x4 => Some(ActivationKind::Q8_0),
-            Self::Q4_K | Self::Q5_K | Self::Q6_K | Self::Q2_K | Self::Q3_K | Self::TQ1_0 => {
-                Some(ActivationKind::Q8_K)
-            }
+            Self::Q4_K
+            | Self::Q5_K
+            | Self::Q6_K
+            | Self::Q4_Kx4
+            | Self::Q6_Kx4
+            | Self::Q2_K
+            | Self::Q3_K
+            | Self::TQ1_0 => Some(ActivationKind::Q8_K),
         }
     }
     /// Maps a GGUF `ggml_type` id; `None` for unsupported types.
@@ -138,9 +166,9 @@ impl GgmlType {
             // The data is GGUF Q4_0, only reordered.
             Self::Q4_0 | Self::Q4_0x4 => 2,
             Self::Q8_0 | Self::Q8_0x4 => 8,
-            Self::Q4_K => 12,
+            Self::Q4_K | Self::Q4_Kx4 => 12,
             Self::Q5_K => 13,
-            Self::Q6_K => 14,
+            Self::Q6_K | Self::Q6_Kx4 => 14,
             Self::Q2_K => 10,
             Self::Q3_K => 11,
             Self::TQ1_0 => 34,
@@ -155,6 +183,8 @@ impl GgmlType {
             Self::Q4_0x4 => "Q4_0x4",
             Self::Q8_0x4 => "Q8_0x4",
             Self::Q4_K => "Q4_K",
+            Self::Q4_Kx4 => "Q4_Kx4",
+            Self::Q6_Kx4 => "Q6_Kx4",
             Self::Q5_K => "Q5_K",
             Self::Q6_K => "Q6_K",
             Self::Q2_K => "Q2_K",
@@ -167,7 +197,14 @@ impl GgmlType {
         match self {
             Self::F32 | Self::F16 => 1,
             Self::Q4_0 | Self::Q8_0 | Self::Q4_0x4 | Self::Q8_0x4 => QK,
-            Self::Q4_K | Self::Q5_K | Self::Q6_K | Self::Q2_K | Self::Q3_K | Self::TQ1_0 => QK_K,
+            Self::Q4_K
+            | Self::Q5_K
+            | Self::Q6_K
+            | Self::Q4_Kx4
+            | Self::Q6_Kx4
+            | Self::Q2_K
+            | Self::Q3_K
+            | Self::TQ1_0 => QK_K,
         }
     }
     /// Bytes per block.
@@ -177,9 +214,9 @@ impl GgmlType {
             Self::F16 => 2,
             Self::Q4_0 | Self::Q4_0x4 => Q4_0_BLOCK_BYTES,
             Self::Q8_0 | Self::Q8_0x4 => Q8_0_BLOCK_BYTES,
-            Self::Q4_K => Q4_K_BLOCK_BYTES,
+            Self::Q4_K | Self::Q4_Kx4 => Q4_K_BLOCK_BYTES,
             Self::Q5_K => Q5_K_BLOCK_BYTES,
-            Self::Q6_K => Q6_K_BLOCK_BYTES,
+            Self::Q6_K | Self::Q6_Kx4 => Q6_K_BLOCK_BYTES,
             Self::Q2_K => Q2_K_BLOCK_BYTES,
             Self::Q3_K => Q3_K_BLOCK_BYTES,
             Self::TQ1_0 => TQ1_0_BLOCK_BYTES,
@@ -341,7 +378,7 @@ impl<'a> WeightMatrix<'a> {
         if first == 0 {
             return Self::new(ty, rows, cols, data);
         }
-        if ty == GgmlType::Q4_0x4 || ty == GgmlType::Q8_0x4 {
+        if ty.is_interleaved() {
             return None;
         }
         let rb = ty.row_bytes(cols)?;
@@ -367,7 +404,7 @@ impl<'a> WeightMatrix<'a> {
     /// Rows `rows` as a whole matrix of their own; `None` if some are not in
     /// host memory, or the type is interleaved.
     pub fn part(&self, rows: core::ops::Range<usize>) -> Option<WeightMatrix<'a>> {
-        if self.ty == GgmlType::Q4_0x4 || self.ty == GgmlType::Q8_0x4 {
+        if self.ty.is_interleaved() {
             return None;
         }
         if rows.start < self.first || rows.end > self.rows || rows.start > rows.end {
@@ -408,7 +445,7 @@ impl<'a> WeightMatrix<'a> {
     /// [`WeightMatrix::dequantize_row`].
     pub fn row(&self, r: usize) -> &'a [u8] {
         assert!(
-            self.ty != GgmlType::Q4_0x4 && self.ty != GgmlType::Q8_0x4,
+            !self.ty.is_interleaved(),
             "WeightMatrix::row on interleaved {0}",
             self.ty.name()
         );
@@ -449,6 +486,28 @@ impl<'a> WeightMatrix<'a> {
         out
     }
 
+    /// Writes block `b` of row `r` in the GGUF byte layout into `out`, for
+    /// `Q4_K`, `Q6_K` and their interleaved forms. Panics for other types,
+    /// out-of-range indices or an `out` that is not one block.
+    pub fn k_block(&self, r: usize, b: usize, out: &mut [u8]) {
+        assert!(r < self.rows && b < self.cols / QK_K);
+        assert!(matches!(
+            self.ty,
+            GgmlType::Q4_K | GgmlType::Q6_K | GgmlType::Q4_Kx4 | GgmlType::Q6_Kx4
+        ));
+        let bytes = self.ty.block_bytes();
+        assert_eq!(out.len(), bytes);
+        let rb = self.row_bytes();
+        // Plain rows, and the rows after the last whole group.
+        if !self.ty.is_interleaved() || r >= self.rows / 4 * 4 {
+            let o = r * rb + b * bytes;
+            out.copy_from_slice(&self.data()[o..o + bytes]);
+            return;
+        }
+        let o = r / 4 * 4 * rb + b * 4 * bytes;
+        unpack_kx4_row(self.ty, &self.data()[o..o + 4 * bytes], r % 4, out);
+    }
+
     /// Block `b` of row `r` in GGUF `Q8_0` byte layout, for `Q8_0` and
     /// `Q8_0x4` weights. Panics for other types or out-of-range indices.
     pub fn q8_0_block(&self, r: usize, b: usize) -> [u8; Q8_0_BLOCK_BYTES] {
@@ -486,6 +545,24 @@ impl<'a> WeightMatrix<'a> {
     /// including the interleaved `Q4_0x4` and `Q8_0x4` layouts.
     pub fn dequantize_row(&self, r: usize, out: &mut [f32]) {
         match self.ty {
+            GgmlType::Q4_Kx4 => {
+                assert_eq!(out.len(), self.cols);
+                for (b, o) in out.chunks_exact_mut(QK_K).enumerate() {
+                    let mut blk = [0u8; Q4_K_BLOCK_BYTES];
+                    self.k_block(r, b, &mut blk);
+                    dequantize_row(GgmlType::Q4_K, &blk, o);
+                }
+                return;
+            }
+            GgmlType::Q6_Kx4 => {
+                assert_eq!(out.len(), self.cols);
+                for (b, o) in out.chunks_exact_mut(QK_K).enumerate() {
+                    let mut blk = [0u8; Q6_K_BLOCK_BYTES];
+                    self.k_block(r, b, &mut blk);
+                    dequantize_row(GgmlType::Q6_K, &blk, o);
+                }
+                return;
+            }
             GgmlType::Q4_0x4 => {
                 assert_eq!(out.len(), self.cols);
                 for (b, o) in out.chunks_exact_mut(QK).enumerate() {
@@ -506,6 +583,164 @@ impl<'a> WeightMatrix<'a> {
         }
         dequantize_row(self.ty, self.row(r), out);
     }
+}
+
+// ------------------------------------------------ interleaved K-quant rows
+//
+// A group block holds one super-block of four rows in as many bytes.
+//
+// `Q4_Kx4` (576 bytes): four f16 `d`, four f16 `dmin`, then each of the three
+// words of the packed scales for the four rows, then the 128 packed bytes of
+// each row in 4-byte units, the four rows' unit `u` together.
+//
+// `Q6_Kx4` (840 bytes): four f16 `d`, then the 16 scales as `[scale][row]`,
+// then for each 16-element group 48 bytes: three 16-byte vectors whose byte
+// `4 * row + j` holds in its low 6 bits the value of element `4 * w + j`
+// (`w` = 0, 1, 2 for the three vectors). The top 2 bits of the three bytes
+// are bits 0-1, 2-3 and 4-5 of element `4 * 3 + j`.
+
+/// Byte of a `Q4_Kx4` group block holding byte `o` of row `r`'s block.
+const fn q4_kx4_offset(r: usize, o: usize) -> usize {
+    if o < 2 {
+        2 * r + o
+    } else if o < 4 {
+        8 + 2 * r + (o - 2)
+    } else if o < 16 {
+        16 + 16 * ((o - 4) / 4) + 4 * r + o % 4
+    } else {
+        64 + 16 * ((o - 16) / 4) + 4 * r + o % 4
+    }
+}
+
+/// Where element `e` of a `Q6_K` block has its low four bits (byte, shift)
+/// and its high two bits (byte, shift).
+const fn q6_k_fields(e: usize) -> (usize, u32, usize, u32) {
+    let (half, i, l) = (e / 128, e % 128 / 32, e % 32);
+    (
+        half * 64 + (i % 2) * 32 + l,
+        4 * (i / 2) as u32,
+        128 + half * 32 + l,
+        2 * i as u32,
+    )
+}
+
+/// Writes row `r`'s block `src` (GGUF layout) into the group block `dst`,
+/// every byte of the row's share of it. This runs over every weight at load,
+/// so it moves 4- and 16-byte runs; [`unpack_kx4_row`] states the layout
+/// element by element.
+fn pack_kx4_row(ty: GgmlType, src: &[u8], r: usize, dst: &mut [u8]) {
+    match ty {
+        GgmlType::Q4_Kx4 => {
+            dst[2 * r..2 * r + 2].copy_from_slice(&src[..2]);
+            dst[8 + 2 * r..10 + 2 * r].copy_from_slice(&src[2..4]);
+            for (u, word) in src[4..16].chunks_exact(4).enumerate() {
+                dst[16 + 16 * u + 4 * r..][..4].copy_from_slice(word);
+            }
+            for (u, word) in src[16..144].chunks_exact(4).enumerate() {
+                dst[64 + 16 * u + 4 * r..][..4].copy_from_slice(word);
+            }
+        }
+        GgmlType::Q6_Kx4 => {
+            dst[2 * r..2 * r + 2].copy_from_slice(&src[208..210]);
+            for c in 0..16 {
+                dst[8 + 4 * c + r] = src[192 + c];
+            }
+            for c in 0..16 {
+                // Elements 16c..16c+16 have their low bits in 16 bytes of
+                // one run, and their high bits in 16 bytes of another.
+                let e = 16 * c;
+                let (lo, ls, hi, hs) = q6_k_fields(e);
+                let (low, high) = (&src[lo..lo + 16], &src[hi..hi + 16]);
+                let v: [u8; 16] =
+                    core::array::from_fn(|i| ((low[i] >> ls) & 15) | (((high[i] >> hs) & 3) << 4));
+                let at = 72 + 48 * c + 4 * r;
+                for k in 0..3 {
+                    let out: &mut [u8] = &mut dst[at + 16 * k..][..4];
+                    for (j, o) in out.iter_mut().enumerate() {
+                        *o = v[4 * k + j] | (((v[12 + j] >> (2 * k)) & 3) << 6);
+                    }
+                }
+            }
+        }
+        _ => unreachable!("an interleaved K type"),
+    }
+}
+
+/// Row `r`'s block in the GGUF layout, from the group block `src`.
+fn unpack_kx4_row(ty: GgmlType, src: &[u8], r: usize, out: &mut [u8]) {
+    match ty {
+        GgmlType::Q4_Kx4 => {
+            for (o, v) in out.iter_mut().enumerate() {
+                *v = src[q4_kx4_offset(r, o)];
+            }
+        }
+        GgmlType::Q6_Kx4 => {
+            out.fill(0);
+            out[208..210].copy_from_slice(&src[2 * r..2 * r + 2]);
+            for c in 0..16 {
+                out[192 + c] = src[8 + 4 * c + r];
+            }
+            for e in 0..QK_K {
+                let (c, w, j) = (e / 16, e % 16 / 4, e % 4);
+                let at = 72 + 48 * c + 4 * r + j;
+                let v = if w < 3 {
+                    src[at + 16 * w] & 63
+                } else {
+                    (src[at] >> 6) | (src[at + 16] >> 6) << 2 | (src[at + 32] >> 6) << 4
+                };
+                let (lo, ls, hi, hs) = q6_k_fields(e);
+                out[lo] |= (v & 15) << ls;
+                out[hi] |= (v >> 4) << hs;
+            }
+        }
+        _ => unreachable!("an interleaved K type"),
+    }
+}
+
+/// Scratch bytes [`repack_kx4`] needs for a `ty` (`Q4_Kx4` or `Q6_Kx4`) matrix
+/// of `cols` columns (four rows), or `None` for another type or if `cols` is
+/// not whole blocks.
+pub const fn kx4_scratch_bytes(ty: GgmlType, cols: usize) -> Option<usize> {
+    if !matches!(ty, GgmlType::Q4_Kx4 | GgmlType::Q6_Kx4) {
+        return None;
+    }
+    match ty.row_bytes(cols) {
+        Some(rb) => rb.checked_mul(4),
+        None => None,
+    }
+}
+
+/// Rewrites the row groups `groups` of a `rows × cols` `Q4_K` / `Q6_K` matrix
+/// in place into `ty` (`Q4_Kx4` / `Q6_Kx4`). Rows after the last whole group
+/// stay as they are. Returns `false`, changing nothing, if a shape, range or
+/// the scratch does not fit.
+pub fn repack_kx4(
+    ty: GgmlType,
+    data: &mut [u8],
+    rows: usize,
+    cols: usize,
+    groups: Range<usize>,
+    scratch: &mut [u8],
+) -> bool {
+    let Some(need) = kx4_scratch_bytes(ty, cols) else {
+        return false;
+    };
+    let rb = need / 4;
+    if rows.checked_mul(rb) != Some(data.len()) || groups.end > rows / 4 || scratch.len() < need {
+        return false;
+    }
+    let bytes = ty.block_bytes();
+    for g in groups {
+        let group = &mut data[g * need..(g + 1) * need];
+        scratch[..need].copy_from_slice(group);
+        for (b, dst) in group.chunks_exact_mut(4 * bytes).enumerate() {
+            for r in 0..4 {
+                let o = r * rb + b * bytes;
+                pack_kx4_row(ty, &scratch[o..o + bytes], r, dst);
+            }
+        }
+    }
+    true
 }
 
 /// Bytes of one interleaved block group of [`GgmlType::Q4_0x4`]: four f16
@@ -691,6 +926,13 @@ pub trait Backend: Sync {
     /// Without a default, so that no wrapper can forget to pass it on.
     fn lost(&self) -> bool;
 
+    /// Whether a prompt `matmul` of `w` does work once a call that should
+    /// not be repeated for every few rows (interleaving the activations), so
+    /// a caller splitting by rows should pass as many rows a call as it can.
+    fn wants_wide_rows(&self, _w: &WeightMatrix<'_>) -> bool {
+        false
+    }
+
     /// Start computing rows `0..n` of this `matmul` on an accelerator, without
     /// waiting, and return `n` (0: nothing was started). The caller computes
     /// rows `n..` and then calls [`Self::finish_matmul`] with the same
@@ -856,6 +1098,40 @@ pub trait Backend: Sync {
         }
     }
 
+    /// [`Backend::attention_head_batch`] over binary16 K/V rows. Overrides
+    /// must give each token the bits of [`Backend::attention_head_f16`].
+    #[allow(clippy::too_many_arguments)]
+    fn attention_head_f16_batch(
+        &self,
+        n: usize,
+        q: &[f32],
+        q_stride: usize,
+        k: &[u16],
+        v: &[u16],
+        kv_lens: &[usize],
+        head_dim: usize,
+        scale: f32,
+        scores: &mut [f32],
+        scores_stride: usize,
+        out: &mut [f32],
+        out_stride: usize,
+    ) {
+        assert_eq!(kv_lens.len(), n);
+        for (i, &kv_len) in kv_lens.iter().enumerate() {
+            let (q_off, s_off, o_off) = (i * q_stride, i * scores_stride, i * out_stride);
+            self.attention_head_f16(
+                &q[q_off..q_off + head_dim],
+                &k[..kv_len * head_dim],
+                &v[..kv_len * head_dim],
+                kv_len,
+                head_dim,
+                scale,
+                &mut scores[s_off..s_off + kv_len],
+                &mut out[o_off..o_off + head_dim],
+            );
+        }
+    }
+
     /// F16-KV variant of [`Backend::attention_head`]: `k` and `v` are
     /// contiguous per-head blocks of IEEE half values (`u16`), widened to
     /// f32 on read. Same shapes, score fill, softmax and output contract as
@@ -988,7 +1264,7 @@ pub trait Backend: Sync {
         }
     }
 
-    /// Multi-token F32-KV attention for `n` (1..=4) queries of one head
+    /// Multi-token F32-KV attention for `n` (1..=8) queries of one head
     /// sharing the same contiguous K/V rows. Token `i` has query
     /// `q[i * q_stride ..][..head_dim]`, attends to the prefix of `kv_lens[i]`
     /// rows of `k`/`v` (`max(kv_lens) * head_dim` elements each), writes its
@@ -1017,7 +1293,7 @@ pub trait Backend: Sync {
         out_stride: usize,
     ) {
         assert_eq!(kv_lens.len(), n);
-        assert!(n <= 4);
+        assert!(n <= 8);
         assert!(q.len() >= (n.saturating_sub(1)) * q_stride + head_dim);
         let max_kv = kv_lens.iter().copied().max().unwrap_or(0);
         assert_eq!(k.len(), max_kv * head_dim);
@@ -1309,7 +1585,7 @@ pub fn dequantize_row(ty: GgmlType, src: &[u8], out: &mut [f32]) {
                 }
             }
         }
-        GgmlType::Q4_0x4 | GgmlType::Q8_0x4 => {
+        GgmlType::Q4_0x4 | GgmlType::Q8_0x4 | GgmlType::Q4_Kx4 | GgmlType::Q6_Kx4 => {
             panic!("dequantize_row on interleaved layout: use WeightMatrix::dequantize_row")
         }
         GgmlType::Q4_0 => {
@@ -1472,6 +1748,51 @@ mod tests {
         let mut s = [0u8; 4];
         assert!(!repack_q8_0x4(&mut d, 1, 32, 0..0, &mut s));
         assert!(!repack_q8_0x4(&mut d, 2, 32, 0..0, &mut [0u8; 136]));
+    }
+
+    #[test]
+    fn kx4_repack_round_trips_every_block() {
+        let mut seed = 0x9e37_79b9u32;
+        for (plain, x4) in [
+            (GgmlType::Q4_K, GgmlType::Q4_Kx4),
+            (GgmlType::Q6_K, GgmlType::Q6_Kx4),
+        ] {
+            for (rows, cols) in [(4usize, 256usize), (9, 768), (3, 256)] {
+                let mut data = [0u8; 9 * 3 * 210];
+                let len = rows * plain.row_bytes(cols).unwrap();
+                for v in data[..len].iter_mut() {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    *v = seed as u8;
+                }
+                let mut packed = data;
+                let mut scratch = [0u8; 4 * 3 * 210];
+                assert!(repack_kx4(
+                    x4,
+                    &mut packed[..len],
+                    rows,
+                    cols,
+                    0..rows / 4,
+                    &mut scratch
+                ));
+                assert_eq!(rows < 4, packed == data);
+                let w = WeightMatrix::new(x4, rows, cols, &packed[..len]).unwrap();
+                let bytes = plain.block_bytes();
+                for r in 0..rows {
+                    for b in 0..cols / QK_K {
+                        let mut blk = [0u8; Q6_K_BLOCK_BYTES];
+                        w.k_block(r, b, &mut blk[..bytes]);
+                        let o = r * plain.row_bytes(cols).unwrap() + b * bytes;
+                        assert_eq!(
+                            &blk[..bytes],
+                            &data[o..o + bytes],
+                            "{x4:?} row {r} block {b}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

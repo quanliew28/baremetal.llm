@@ -435,6 +435,9 @@ impl Backend for Profile<'_> {
     fn lost(&self) -> bool {
         self.inner.lost()
     }
+    fn wants_wide_rows(&self, w: &WeightMatrix<'_>) -> bool {
+        self.inner.wants_wide_rows(w)
+    }
 
     fn begin_phase(&self, phase: Phase) {
         self.phase.store(phase as usize, Ordering::Relaxed);
@@ -539,6 +542,40 @@ impl Backend for Profile<'_> {
 
     fn silu_mul(&self, gate: &mut [f32], up: &[f32]) {
         self.other(5, || self.inner.silu_mul(gate, up));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn attention_head_f16_batch(
+        &self,
+        n: usize,
+        q: &[f32],
+        q_stride: usize,
+        k: &[u16],
+        v: &[u16],
+        kv_lens: &[usize],
+        head_dim: usize,
+        scale: f32,
+        scores: &mut [f32],
+        scores_stride: usize,
+        out: &mut [f32],
+        out_stride: usize,
+    ) {
+        self.other(6, || {
+            self.inner.attention_head_f16_batch(
+                n,
+                q,
+                q_stride,
+                k,
+                v,
+                kv_lens,
+                head_dim,
+                scale,
+                scores,
+                scores_stride,
+                out,
+                out_stride,
+            );
+        });
     }
 
     fn attention_head_f16(
@@ -688,5 +725,15 @@ impl WorkerPool for Rounds<'_, '_> {
     ) {
         self.profile
             .round(|| self.pool.run_chunked(data, chunk_len, f));
+    }
+
+    fn run_chunked_bytes(
+        &self,
+        data: &mut [u8],
+        chunk_len: usize,
+        f: &(dyn Fn(usize, &mut [u8]) + Sync),
+    ) {
+        self.profile
+            .round(|| self.pool.run_chunked_bytes(data, chunk_len, f));
     }
 }

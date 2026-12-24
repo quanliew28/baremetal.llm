@@ -127,8 +127,78 @@ impl Backend for TimingBackend<'_> {
         self.time(1, || self.inner.finish_matmul(w, x, xq, xq_k, tokens, out))
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn attention_head_batch(
+        &self,
+        n: usize,
+        q: &[f32],
+        q_stride: usize,
+        k: &[f32],
+        v: &[f32],
+        kv_lens: &[usize],
+        head_dim: usize,
+        scale: f32,
+        scores: &mut [f32],
+        scores_stride: usize,
+        out: &mut [f32],
+        out_stride: usize,
+    ) {
+        self.time(8, || {
+            self.inner.attention_head_batch(
+                n,
+                q,
+                q_stride,
+                k,
+                v,
+                kv_lens,
+                head_dim,
+                scale,
+                scores,
+                scores_stride,
+                out,
+                out_stride,
+            )
+        })
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn attention_head_f16_batch(
+        &self,
+        n: usize,
+        q: &[f32],
+        q_stride: usize,
+        k: &[u16],
+        v: &[u16],
+        kv_lens: &[usize],
+        head_dim: usize,
+        scale: f32,
+        scores: &mut [f32],
+        scores_stride: usize,
+        out: &mut [f32],
+        out_stride: usize,
+    ) {
+        self.time(8, || {
+            self.inner.attention_head_f16_batch(
+                n,
+                q,
+                q_stride,
+                k,
+                v,
+                kv_lens,
+                head_dim,
+                scale,
+                scores,
+                scores_stride,
+                out,
+                out_stride,
+            )
+        })
+    }
+
     fn lost(&self) -> bool {
         self.inner.lost()
+    }
+    fn wants_wide_rows(&self, w: &WeightMatrix<'_>) -> bool {
+        self.inner.wants_wide_rows(w)
     }
     fn quantize_row_q8_0(&self, x: &[f32], out: &mut [u8]) {
         self.time(2, || self.inner.quantize_row_q8_0(x, out))

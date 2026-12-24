@@ -397,8 +397,11 @@ fn map_inference_error(err: InferenceError) -> EngineError {
     }
 }
 
-/// Largest prefill chunk (tokens per engine step).
+/// Largest prefill step (tokens) before one has been timed, and for a session
+/// whose own chunk is smaller.
 pub const PREFILL_CHUNK_TOKENS: usize = 32;
+/// The engine's default session chunk, `Session::new`'s.
+const DEFAULT_PREFILL_BATCH: usize = 16;
 
 /// What the caller wants, asked between the layers of a step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -654,6 +657,23 @@ impl WorkerPool for LimitedPool<'_> {
         }
     }
 
+    fn run_chunked_bytes(
+        &self,
+        data: &mut [u8],
+        chunk_len: usize,
+        f: &(dyn Fn(usize, &mut [u8]) + Sync),
+    ) {
+        assert!(chunk_len > 0, "run_chunked_bytes: chunk_len must be > 0");
+        let n = data.len() / chunk_len;
+        if n > 1 && n <= self.workers() && self.workers() > 1 {
+            self.inner.run_chunked_bytes(data, chunk_len, f);
+            return;
+        }
+        for (i, chunk) in data.chunks_exact_mut(chunk_len).enumerate() {
+            f(i, chunk);
+        }
+    }
+
     fn worker_stats(&self, out: &mut [WorkerStat]) -> usize {
         self.inner.worker_stats(out)
     }
@@ -742,6 +762,8 @@ pub struct CoreEngine<C: Clock> {
     prompt_cost: Option<(u64, u32)>,
     clock_mhz: u32,
     large_model: bool,
+    /// Prefill chunk of this engine's sessions.
+    prefill_batch: usize,
     /// Tokens queued for the current prompt, replayed ones included.
     prompt_len: usize,
     /// The encoders, and what is still to be encoded with where
@@ -804,6 +826,37 @@ impl<C: Clock> CoreEngine<C> {
         max_new_tokens: usize,
         clock: C,
     ) -> Result<Self, EngineError> {
+        Self::new_with_prefill_batch(
+            model,
+            tokenizer,
+            backends,
+            backend_index,
+            pool,
+            session_opts,
+            sampler_config,
+            chat_template,
+            max_new_tokens,
+            clock,
+            DEFAULT_PREFILL_BATCH,
+        )
+    }
+
+    /// [`Self::new`] with the session prefill chunk (`Session::plan_for_policy`).
+    /// A backend that runs on an accelerator needs the default, 16.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_prefill_batch(
+        model: &'static Model<'static>,
+        tokenizer: Tokenizer,
+        backends: &[&'static dyn Backend],
+        backend_index: usize,
+        pool: &'static dyn WorkerPool,
+        session_opts: SessionOptions,
+        sampler_config: SamplerConfig,
+        chat_template: Option<&str>,
+        max_new_tokens: usize,
+        clock: C,
+        prefill_batch: usize,
+    ) -> Result<Self, EngineError> {
         let Some(&backend) = backends.get(backend_index) else {
             return Err(EngineError::LoadFailed("no such backend"));
         };
@@ -823,13 +876,15 @@ impl<C: Clock> CoreEngine<C> {
         let weight_bytes = model.weight_bytes();
         // Contract-8 gate: plan every session buffer and admit the sequence
         // against the configured budget before allocating session state.
-        let plan = Session::plan(model, &session_opts).map_err(map_inference_error)?;
+        let plan = Session::plan_with_prefill_batch(model, &session_opts, prefill_batch)
+            .map_err(map_inference_error)?;
         if inference_core::memory::admit_session_plan(&plan, Some(session_opts.max_bytes), None)
             .is_err()
         {
             return Err(EngineError::StartFailed("out of memory"));
         }
-        let session = Session::new(model, session_opts).map_err(map_inference_error)?;
+        let session = Session::new_with_prefill_batch(model, session_opts, prefill_batch)
+            .map_err(map_inference_error)?;
         let qwen35 = chat::detect_qwen35(model.is_qwen35(), chat_template);
         let template = if qwen35 {
             ChatTemplate::ChatMl
@@ -895,6 +950,7 @@ impl<C: Clock> CoreEngine<C> {
             prompt_cost: None,
             clock_mhz: 0,
             prompt_len: 0,
+            prefill_batch,
             large_model: (model.config.hidden_dim as u64)
                 .saturating_pow(2)
                 .saturating_mul(model.config.n_layers as u64)
@@ -1024,20 +1080,36 @@ impl<C: Clock> CoreEngine<C> {
             _ => ReconfigError::Invalid("session allocation failed"),
         };
         self.last_admission_refusal = None;
-        let plan = Session::plan(self.model, &opts).map_err(refused)?;
         let largest_free_block = match self.largest_free_block_fn {
             Some(provider) => Some(provider()),
             None => self.largest_free_block,
         };
-        if let Err(refusal) = inference_core::memory::admit_session_plan(
-            &plan,
-            Some(opts.max_bytes),
-            largest_free_block,
-        ) {
-            self.last_admission_refusal = Some(refusal);
-            return Err(ReconfigError::OutOfMemory);
+        // The engine's chunk, or the default when only that fits.
+        let mut batch = self.prefill_batch;
+        loop {
+            let fits = Session::plan_with_prefill_batch(self.model, &opts, batch)
+                .map_err(refused)
+                .and_then(|plan| {
+                    inference_core::memory::admit_session_plan(
+                        &plan,
+                        Some(opts.max_bytes),
+                        largest_free_block,
+                    )
+                    .map_err(|refusal| {
+                        self.last_admission_refusal = Some(refusal);
+                        ReconfigError::OutOfMemory
+                    })
+                });
+            match fits {
+                Ok(()) => break,
+                Err(error) if batch == DEFAULT_PREFILL_BATCH => return Err(error),
+                Err(_) => {
+                    self.last_admission_refusal = None;
+                    batch = DEFAULT_PREFILL_BATCH;
+                }
+            }
         }
-        Session::new(self.model, opts).map_err(refused)
+        Session::new_with_prefill_batch(self.model, opts, batch).map_err(refused)
     }
 
     /// An empty conversation over `session`, with the chat's history policy.
@@ -1195,7 +1267,7 @@ impl<C: Clock> CoreEngine<C> {
         }
     }
 
-    /// Tokens for the next prompt step: 32, or fewer for a model whose last
+    /// Tokens for the next prompt step: up to 32 or the session chunk, or fewer for a model whose last
     /// measured time per token, scaled to the clock now, would pass
     /// [`PREFILL_STEP_NS`], in multiples of [`PREFILL_MIN_TOKENS`]. The
     /// tokens computed do not depend on it.
@@ -1213,7 +1285,10 @@ impl<C: Clock> CoreEngine<C> {
         };
         usize::try_from(PREFILL_STEP_NS / ns.max(1))
             .unwrap_or(PREFILL_CHUNK_TOKENS)
-            .clamp(PREFILL_MIN_TOKENS, PREFILL_CHUNK_TOKENS)
+            .clamp(
+                PREFILL_MIN_TOKENS,
+                self.prefill_batch.max(PREFILL_CHUNK_TOKENS),
+            )
             / PREFILL_MIN_TOKENS
             * PREFILL_MIN_TOKENS
     }
@@ -1825,7 +1900,7 @@ impl<C: Clock> Engine for CoreEngine<C> {
         let total = self.prompt_len;
         let chunk = self.prefill_chunk();
         (matches!(self.state, CoreState::Prefilling)
-            && (total > chunk || chunk < PREFILL_CHUNK_TOKENS))
+            && (total > chunk.min(PREFILL_CHUNK_TOKENS) || chunk < PREFILL_CHUNK_TOKENS))
             .then(|| (total - self.conv.pending_prefill_len().min(total), total))
     }
 

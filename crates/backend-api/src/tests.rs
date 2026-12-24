@@ -1492,6 +1492,24 @@ fn test_matrix_bytes(backend: &dyn Backend, ty: GgmlType, rows: usize, cols: usi
             ));
             out
         }
+        GgmlType::Q4_Kx4 | GgmlType::Q6_Kx4 => {
+            let plain = if ty == GgmlType::Q4_Kx4 {
+                GgmlType::Q4_K
+            } else {
+                GgmlType::Q6_K
+            };
+            let mut out = test_matrix_bytes(backend, plain, rows, cols);
+            let mut scratch = vec![0u8; compute::kx4_scratch_bytes(ty, cols).unwrap()];
+            assert!(compute::repack_kx4(
+                ty,
+                &mut out,
+                rows,
+                cols,
+                0..rows / 4,
+                &mut scratch
+            ));
+            out
+        }
         GgmlType::Q4_K
         | GgmlType::Q5_K
         | GgmlType::Q6_K

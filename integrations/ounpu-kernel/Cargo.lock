@@ -298,6 +298,7 @@ dependencies = [
 name = "tui"
 version = "0.1.0"
 dependencies = [
+ "backend-api",
  "benchmark",
  "compute",
  "inference-core",

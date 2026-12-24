@@ -101,7 +101,10 @@ impl<B: Backend> CpuAdapter<B> {
             if !self.caps.supports_weight(ty) {
                 return Err(BackendError::UnsupportedDType(ty));
             }
-            let act = if matches!(ty, DType::Q4_K | DType::Q5_K | DType::Q6_K) {
+            let act = if matches!(
+                ty,
+                DType::Q4_K | DType::Q5_K | DType::Q6_K | DType::Q4_Kx4 | DType::Q6_Kx4
+            ) {
                 DType::Q8_K
             } else {
                 DType::F32
@@ -181,7 +184,14 @@ pub fn execute_scalar_op<B: Backend>(
                         return;
                     }
                 }
-                if matches!(ty, GgmlType::Q4_K | GgmlType::Q5_K | GgmlType::Q6_K) {
+                if matches!(
+                    ty,
+                    GgmlType::Q4_K
+                        | GgmlType::Q5_K
+                        | GgmlType::Q6_K
+                        | GgmlType::Q4_Kx4
+                        | GgmlType::Q6_Kx4
+                ) {
                     let want = cols as usize / QK_K * Q8_K_BLOCK_BYTES;
                     if q8d.map(|q| q.len()) != Some(want) {
                         result = Err(BackendError::InvalidArgument(
@@ -190,7 +200,14 @@ pub fn execute_scalar_op<B: Backend>(
                         return;
                     }
                 }
-                let is_k = matches!(ty, GgmlType::Q4_K | GgmlType::Q5_K | GgmlType::Q6_K);
+                let is_k = matches!(
+                    ty,
+                    GgmlType::Q4_K
+                        | GgmlType::Q5_K
+                        | GgmlType::Q6_K
+                        | GgmlType::Q4_Kx4
+                        | GgmlType::Q6_Kx4
+                );
                 backend.matvec(
                     &w,
                     &Activation {
@@ -241,7 +258,14 @@ pub fn execute_scalar_op<B: Backend>(
                         return;
                     }
                 }
-                if matches!(ty, GgmlType::Q4_K | GgmlType::Q5_K | GgmlType::Q6_K) {
+                if matches!(
+                    ty,
+                    GgmlType::Q4_K
+                        | GgmlType::Q5_K
+                        | GgmlType::Q6_K
+                        | GgmlType::Q4_Kx4
+                        | GgmlType::Q6_Kx4
+                ) {
                     let want = tok * (cols as usize / QK_K * Q8_K_BLOCK_BYTES);
                     if q8d.map(|q| q.len()) != Some(want) {
                         result = Err(BackendError::InvalidArgument(
@@ -250,7 +274,14 @@ pub fn execute_scalar_op<B: Backend>(
                         return;
                     }
                 }
-                let is_k = matches!(ty, GgmlType::Q4_K | GgmlType::Q5_K | GgmlType::Q6_K);
+                let is_k = matches!(
+                    ty,
+                    GgmlType::Q4_K
+                        | GgmlType::Q5_K
+                        | GgmlType::Q6_K
+                        | GgmlType::Q4_Kx4
+                        | GgmlType::Q6_Kx4
+                );
                 backend.matmul(
                     &w,
                     xd,

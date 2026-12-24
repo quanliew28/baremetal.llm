@@ -846,7 +846,17 @@ impl KernelModelHost {
         .max(1);
         let runtime = RuntimeConfig::new(context_len, TUI_INFERENCE_RESERVE);
         let available = self.memory_budget().available;
-        let est = estimate(info, &runtime).map_err(estimate_error_text)?;
+        let batch = crate::prefill_batch(
+            info.file_size,
+            info.layers.unwrap_or(0) as usize,
+            self.pool.workers(),
+        );
+        // The session falls back to 16 when the larger chunk does not fit.
+        let est = estimate(info, &runtime.with_prefill_batch(batch))
+            .ok()
+            .filter(|est| est.total <= available)
+            .map_or_else(|| estimate(info, &runtime), Ok)
+            .map_err(estimate_error_text)?;
         Ok(MemoryEstimateView {
             weights: est.weights,
             kv_cache: est.kv_cache,
@@ -953,6 +963,11 @@ impl KernelModelHost {
                     ModelHostError::new(ModelErrorKind::Corrupt, format!("repack adopt {:?}", e))
                 })?;
             }
+            if let Some(p) = &proofs.kx4 {
+                model.adopt_kx4(p).map_err(|e| {
+                    ModelHostError::new(ModelErrorKind::Corrupt, format!("repack adopt {:?}", e))
+                })?;
+            }
         }
         let model_load_ns = self.clock.now_ns().saturating_sub(start_ns);
         // Drop metadata/temporary buffers before creating the session so the
@@ -980,7 +995,15 @@ impl KernelModelHost {
             model_load_ns,
         };
         let (engine, bench) =
-            self.engine_and_bench(entry, parts, self.backend, sha256.clone(), config, longest)?;
+            self.engine_and_bench(
+                entry,
+                parts,
+                self.backend,
+                sha256.clone(),
+                config,
+                longest,
+                false,
+            )?;
         // SAFETY: `CoreEngine` and `RealBenchRunner` hold references into the
         // `Model` stored in the heap-pinned `Box<PinnedModel>` (`owner`). Its
         // bytes are never resized/reallocated while the slot lives, and
@@ -1000,6 +1023,7 @@ impl KernelModelHost {
 
     /// The engine and benchmark runner over a loaded model, if the session's
     /// memory is admitted.
+    #[allow(clippy::too_many_arguments)]
     fn engine_and_bench(
         &mut self,
         entry: &CatalogEntry,
@@ -1008,6 +1032,7 @@ impl KernelModelHost {
         sha256: String,
         config: &SelectConfig,
         longest_context: usize,
+        accelerated: bool,
     ) -> Result<(CoreEngine<GenericTimer>, RealBenchRunner), ModelHostError> {
         let ModelParts {
             model,
@@ -1036,8 +1061,22 @@ impl KernelModelHost {
         // contiguous session buffer without allocating and admit each one
         // against the heap's largest free block and the memory budget before
         // the engine allocates any session state.
-        let plan = match Session::plan(model, &session_opts) {
-            Ok(plan) => plan,
+        let planned = if accelerated {
+            // An accelerator takes the default chunk of 16.
+            Session::plan(model, &session_opts).map(|plan| (16, plan))
+        } else {
+            crate::session_plan(
+                model,
+                &session_opts,
+                entry.size,
+                self.pool.workers(),
+                crate::board::heap::stats()
+                    .largest_free_block
+                    .min(self.memory_budget().usable()),
+            )
+        };
+        let (batch, plan) = match planned {
+            Ok(planned) => planned,
             Err(error) => {
                 let kind = match error {
                     inference_core::InferenceError::OutOfMemoryBudget { .. } => {
@@ -1103,7 +1142,8 @@ impl KernelModelHost {
             return Err(ModelHostError::new(ModelErrorKind::OutOfBudget, message));
         }
         let backends: [&'static dyn Backend; 1] = [backend];
-        let engine = CoreEngine::new(
+        println!("BMLLM: TUI MODEL prefill_batch={}", batch);
+        let engine = CoreEngine::new_with_prefill_batch(
             model,
             tokenizer,
             &backends,
@@ -1114,6 +1154,7 @@ impl KernelModelHost {
             chat_template.as_deref(),
             max_new_tokens,
             self.clock,
+            batch,
         )
         .map_err(|e| {
             ModelHostError::new(
@@ -1213,6 +1254,7 @@ impl KernelModelHost {
             gpu.sha256.clone(),
             config,
             GPU_CONTEXT,
+            true,
         );
         // SAFETY: both hold references into the GPU's model alone, which is in
         // the heap and freed only while no `InUse` exists; the slot drops this

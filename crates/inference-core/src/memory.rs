@@ -451,10 +451,10 @@ impl InflightSubmissionTable {
     }
 }
 
-/// Single classification of a weight matrix type: `Q4_0x4` / `Q8_0x4` are
+/// Single classification of a weight matrix type: the interleaved layouts are
 /// repacked weights, every other tensor type is plain weights.
 fn weight_category(ty: GgmlType) -> usize {
-    if matches!(ty, GgmlType::Q4_0x4 | GgmlType::Q8_0x4) {
+    if ty.is_interleaved() {
         REPACKED_WEIGHTS
     } else {
         WEIGHTS

@@ -253,4 +253,14 @@ pub struct BenchRecord {
     pub provenance: provenance::Provenance,
     /// Additive Phase 18 workload descriptor; `None` for legacy records.
     pub workload: Option<Workload>,
+    /// The K/V cache type (`f32`, `f16`, `q8_0`). This and the next three are
+    /// additive: `None` where the producer does not know, and older readers
+    /// ignore them.
+    pub kv_type: Option<String>,
+    /// Prompt tokens the session computes at once.
+    pub prefill_batch: Option<u32>,
+    /// Threads reading the prompt, the caller included.
+    pub prefill_workers: Option<u32>,
+    /// Threads writing the reply.
+    pub decode_workers: Option<u32>,
 }

@@ -1,4 +1,4 @@
-source_commit=25dd9047dade1b2627bb5e420e39e13d9f4a13ce
-source_commit_date=2026-12-24T06:44:01Z
-manifest_sha256=d59c01fda4297176e94502c578b25cb7f2027e564c808cc997d21a1dabf74ad5
+source_commit=8f6ec36b35dc6aa19f31fcf8a7e441c5c648beb4
+source_commit_date=2026-12-24T22:39:20Z
+manifest_sha256=ac9f38607821cd02840ede77389c4d8476e803c1a7b21492782801cf0a02c90c
 tool_version=1.0.0

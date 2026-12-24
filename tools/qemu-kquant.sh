@@ -153,7 +153,8 @@ else:
         ok = False
     state = led.get("kv-cache", 0) + led.get("recurrent-state", 0) + led.get("conv-history", 0)
     scratch = led.get("scratch", 0)
-    weights = led.get("weights", 0)
+    # Q4_K and Q6_K rows are re-arranged at load and have their own category.
+    weights = led.get("weights", 0) + led.get("repacked-weights", 0)
     tokenizer = led.get("tokenizer", 0)
     live = led.get("live", 0)
     peak = led.get("peak", 0)

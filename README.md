@@ -123,53 +123,56 @@ and their evidence status are in
 
 ### On the phone, without Android
 
-POCO F3, measured on 23 and 24 December 2026:
+POCO F3, measured from 23 to 25 December 2026:
 
 | Model | Runs on | Reading the prompt | Writing the reply |
 |---|---|---:|---:|
-| LFM3-Omni-2B Q4_0 | CPU | 43 to 46 tok/s | 13.9 to 14.8 tok/s |
+| LFM3-Omni-2B Q4_0 | CPU | 43 to 46 tok/s | 13.9 to 18.8 tok/s |
 | Loyal 27B (ternary) | CPU and GPU | 6.4 to 7.0 tok/s | 2.1 to 2.9 tok/s |
 
 LFM3: four runs of 64 tokens after a 10-token prompt, so its prompt speed is a
-rough number ([report](docs/lfm3/REPORT.md)). Loyal: thirteen runs of 64 tokens
+rough number ([report](docs/lfm3/REPORT.md)); 18.8 is one run of the newest
+version from a cool phone, and long prompts heat it down to 10 to 17. Loyal: thirteen runs of 64 tokens
 after a 261-token prompt; the best are from a cool phone, and a long chat on a
 warm one fell to about 1.6 tok/s ([report](docs/phase27/SESSION-15.md)).
 
 ### Under Android, against llama.cpp
 
-POCO F3, Android, CPU only, 4 threads, 512-token prompt. llama.cpp is commit
-`5f5aa6d`, built for the same phone. Numbers from December 2026:
+POCO F3, Android, CPU only, 4 threads, 512-token prompt, 32 tokens written,
+16-bit K/V cache in both programs. llama.cpp is commit `5f5aa6d`, built for the
+same phone. Medians of five rounds, 25 December 2026
+([record](benchmarks/results/phase28-android/2026-12-25-normal-clocks-final/README.md)):
 
 | Model | | baremetal.llm | llama.cpp |
 |---|---|---:|---:|
-| Qwen3.5 0.8B Q4_K_M | reading the prompt | 144.7 tok/s | 156.4 tok/s |
-| | writing the reply | 35.7 tok/s | 33.5 tok/s |
-| SmolLM2 135M Instruct Q8_0 | reading the prompt | 752.5 tok/s | 883.9 tok/s |
+| Qwen3.5 0.8B Q4_K_M | reading the prompt | **195.3 tok/s** | 156.5 tok/s |
+| | writing the reply | **40.4 tok/s** | 33.3 tok/s |
+| Qwen3.5 0.8B Q4_0 | reading the prompt | **216.3 tok/s** | 208.8 tok/s |
+| | writing the reply | **47.7 tok/s** | 39.1 tok/s |
+| SmolLM2 135M Instruct Q8_0 | reading the prompt | 829.9 tok/s | **870.3 tok/s** |
+| | writing the reply | **128.4 tok/s** | 94.0 tok/s |
 
-These are single-phone, single-workload results for the two model/prompt cases
-shown, not a general speed claim. On the Qwen3.5 row shown, replies are written
-as fast as llama.cpp or faster; prompts are read at 85% to 93% of its speed.
+Over 30 minutes with the same work per minute, Qwen3.5 Q4_K_M averaged 171.8
+tok/s reading and 37.7 writing, against 129.6 and 30.3
+([record](benchmarks/results/phase28-android/2026-12-25-sustained-qwen-q4km/README.md)).
 
-**At equal CPU clocks llama.cpp was faster.** On 22 December we held all three
-at the same low clocks (614/1056/1190 MHz), with Qwen3.5 0.8B Q4_K_M on the
-four fast cores:
+**At equal CPU clocks** (both held at 614/1056/1190 MHz, Qwen3.5 0.8B Q4_K_M,
+five rounds, 24 December 2026,
+[record](benchmarks/results/phase28-android/2026-12-24-qwen-q4km-f16-low/README.md)):
 
-| tok/s | Ours, no Android | Ours, Android | llama.cpp, Android |
-|---|---:|---:|---:|
-| Reading 32 tokens | 68.8 | 70.0 to 70.3 | **75.6** |
-| Reading 128 tokens | 67.6 | 74.1 to 74.2 | **78.4 to 78.7** |
-| Reading 512 tokens | 62.1 | 69.8 to 69.9 | **77.3 to 77.4** |
-| Reading 2,048 tokens | 45.0 | 53.8 to 54.9 | **72.4 to 72.8** |
-| Writing after a short prompt | 20.5 | 21.3 to 21.6 | **24.3 to 25.0** |
+| Prompt | Reading: ours | llama.cpp | Writing: ours | llama.cpp |
+|---:|---:|---:|---:|---:|
+| 32 tokens | **92.6 tok/s** | 71.6 tok/s | **29.7 tok/s** | 23.6 tok/s |
+| 512 tokens | **93.6 tok/s** | 76.8 tok/s | **28.7 tok/s** | 21.3 tok/s |
+| 2,048 tokens | **83.8 tok/s** | 72.0 tok/s | **24.5 tok/s** | 17.8 tok/s |
 
-llama.cpp's writing speed was measured without a prompt before it, ours after 32
-tokens. Android chose its own memory and cache clocks
+Before this work, on 22 December, llama.cpp was faster in this test
 ([details](benchmarks/results/alioth-baremetal/phase25-hardware/2026-12-22-fair-short/README.md)).
 
-A newer run of Qwen3.5 0.8B in the Q4_0 format (December 2026) read a
-119-token prompt at 172 to 173 tok/s and wrote 32 tokens at 43.8 and 48.8 tok/s
-(two runs, 4 threads, CPU only, [report](docs/phase27/SESSION-15.md)). It has no
-llama.cpp run beside it, and it is another format than the table's.
+This is one phone and three models, not a general speed claim. SmolLM2 still
+reads long prompts more slowly than llama.cpp: by 5 % at 512 tokens above, and by
+10 % at 2,048 tokens in a later three-round test. All results, other prompt lengths
+and missed targets: [phase 28](docs/phase28/PERFORMANCE-RESULTS.md).
 
 On bare metal the CPU clocks are held at fixed, conservative steps with
 temperature limits, so those runs are not directly comparable. A 10-minute

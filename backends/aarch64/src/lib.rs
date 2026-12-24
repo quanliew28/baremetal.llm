@@ -70,8 +70,39 @@
 use compute::GgmlType;
 use compute::{Activation, Backend, WeightMatrix, Q8_0_BLOCK_BYTES, QK};
 use core::ops::Range;
+use core::sync::atomic::{AtomicBool, Ordering};
 use platform_api::CpuFeatures;
 
+/// Which Q4_K / Q6_K prompt kernels [`Aarch64`] runs; see [`set_fast_kquant`].
+static FAST_KQUANT: AtomicBool = AtomicBool::new(true);
+
+/// Selects the Q4_K / Q6_K prompt kernels of `kquant_fast` (the default) or
+/// the older ones, for comparison. Both give the same bits.
+pub fn set_fast_kquant(on: bool) {
+    FAST_KQUANT.store(on, Ordering::Relaxed);
+}
+
+/// Whether the `kquant_fast` kernels are selected.
+pub fn fast_kquant() -> bool {
+    FAST_KQUANT.load(Ordering::Relaxed)
+}
+
+static X4_INTERLEAVED: AtomicBool = AtomicBool::new(true);
+
+/// Selects the `Q4_0x4` / `Q8_0x4` prompt kernels that interleave four
+/// tokens' activations (the default; off selects the 8-token tile kernels,
+/// with the same results).
+pub fn set_x4_interleaved(on: bool) {
+    X4_INTERLEAVED.store(on, Ordering::Relaxed);
+}
+
+/// Whether [`set_x4_interleaved`] turned the interleaved kernels on.
+pub fn x4_interleaved() -> bool {
+    X4_INTERLEAVED.load(Ordering::Relaxed)
+}
+
+#[cfg(target_arch = "aarch64")]
+mod kquant_fast;
 #[cfg(target_arch = "aarch64")]
 mod kquant_low;
 #[cfg(target_arch = "aarch64")]
@@ -82,6 +113,8 @@ pub mod probe;
 mod ternary;
 #[cfg(target_arch = "aarch64")]
 pub mod tq1_bench;
+#[cfg(target_arch = "aarch64")]
+mod x4_il;
 #[cfg(target_arch = "aarch64")]
 pub use ternary::{Tq1Kernel, Tq1Stage};
 
@@ -131,6 +164,19 @@ impl Backend for Aarch64 {
             "aarch64-neon-fp16"
         } else {
             "aarch64-neon"
+        }
+    }
+
+    fn wants_wide_rows(&self, w: &WeightMatrix<'_>) -> bool {
+        #[cfg(target_arch = "aarch64")]
+        return x4_interleaved()
+            && self.dotprod()
+            && matches!(w.ty(), GgmlType::Q4_0x4 | GgmlType::Q8_0x4)
+            && x4_il::fits(w.cols());
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            let _ = w;
+            false
         }
     }
 
@@ -207,6 +253,22 @@ impl Backend for Aarch64 {
                         // validated Q8_0x4 matrix and `xq` has `cols / 32`
                         // Q8_0 blocks.
                         unsafe { neon::matvec_q8_0x4_sdot(w, xq, rows, out) };
+                        return;
+                    }
+                    // Without DotProd: scalar gather path (same results).
+                }
+                GgmlType::Q4_Kx4 | GgmlType::Q6_Kx4 => {
+                    if self.dotprod() {
+                        let xq = x.q8_k.expect("K-quant matvec requires Q8_K activation");
+                        // SAFETY: `neon` + `dotprod` are set; the kernels
+                        // check the layout and the shapes.
+                        unsafe {
+                            if w.ty() == GgmlType::Q4_Kx4 {
+                                kquant_fast::matvec_q4_kx4(w, xq, rows, out);
+                            } else {
+                                kquant_fast::matvec_q6_kx4(w, xq, rows, out);
+                            }
+                        }
                         return;
                     }
                     // Without DotProd: scalar gather path (same results).
@@ -436,6 +498,39 @@ impl Backend for Aarch64 {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn attention_head_f16_batch(
+        &self,
+        n: usize,
+        q: &[f32],
+        q_stride: usize,
+        k: &[u16],
+        v: &[u16],
+        kv_lens: &[usize],
+        head_dim: usize,
+        scale: f32,
+        scores: &mut [f32],
+        scores_stride: usize,
+        out: &mut [f32],
+        out_stride: usize,
+    ) {
+        crate::attention_head_f16_batch(
+            self,
+            n,
+            q,
+            q_stride,
+            k,
+            v,
+            kv_lens,
+            head_dim,
+            scale,
+            scores,
+            scores_stride,
+            out,
+            out_stride,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn attention_head_q8(
         &self,
         q: &[f32],
@@ -599,21 +694,56 @@ pub fn matmul(
             GgmlType::Q4_0x4 if backend.dotprod() => {
                 let q = xq.expect("quantized matmul requires q8 activations");
                 // SAFETY: `neon` + `dotprod` are set; shapes validated above.
-                unsafe { neon::matmul_q4_0x4_sdot(w, q, tokens, rows, out) };
+                unsafe {
+                    if x4_interleaved() && x4_il::fits(w.cols()) {
+                        x4_il::matmul_q4_0x4(w, q, tokens, rows, out);
+                    } else {
+                        neon::matmul_q4_0x4_sdot(w, q, tokens, rows, out);
+                    }
+                };
                 return;
             }
             GgmlType::Q4_0x4 => {}
             GgmlType::Q8_0x4 if backend.dotprod() => {
                 let q = xq.expect("quantized matmul requires q8 activations");
                 // SAFETY: `neon` + `dotprod` are set; shapes validated above.
-                unsafe { neon::matmul_q8_0x4_sdot(w, q, tokens, rows, out) };
+                unsafe {
+                    if x4_interleaved() && x4_il::fits(w.cols()) {
+                        x4_il::matmul_q8_0x4(w, q, tokens, rows, out);
+                    } else {
+                        neon::matmul_q8_0x4_sdot(w, q, tokens, rows, out);
+                    }
+                };
                 return;
             }
             GgmlType::Q8_0x4 => {}
+            GgmlType::Q4_Kx4 | GgmlType::Q6_Kx4 if backend.dotprod() => {
+                let q = xq_k.expect("K-quant matmul requires Q8_K activations");
+                // SAFETY: `neon` + `dotprod` are set; the kernels check the
+                // layout and the shapes.
+                unsafe {
+                    if w.ty() == GgmlType::Q4_Kx4 {
+                        kquant_fast::matmul_q4_kx4(w, q, tokens, rows, out);
+                    } else {
+                        kquant_fast::matmul_q6_kx4(w, q, tokens, rows, out);
+                    }
+                }
+                return;
+            }
+            GgmlType::Q4_Kx4 | GgmlType::Q6_Kx4 => {}
             GgmlType::Q4_K | GgmlType::Q5_K | GgmlType::Q6_K => {
                 if backend.dotprod() {
                     let q = xq_k.expect("K-quant matmul requires Q8_K activations");
                     match w.ty() {
+                        GgmlType::Q4_K if fast_kquant() => {
+                            // SAFETY: `neon` + `dotprod` are set; matrix and
+                            // activation shapes validated above.
+                            unsafe { kquant_fast::matmul_q4_k(w, q, tokens, rows, out) };
+                        }
+                        GgmlType::Q6_K if fast_kquant() => {
+                            // SAFETY: as above, Q6_K block layout.
+                            unsafe { kquant_fast::matmul_q6_k(w, q, tokens, rows, out) };
+                        }
                         GgmlType::Q4_K => {
                             // SAFETY: `neon` + `dotprod` are set; matrix and
                             // activation shapes validated above.
@@ -682,7 +812,7 @@ pub fn attention_head(
     backend_scalar::attention_head(q, k, v, kv_len, head_dim, scale, scores, out);
 }
 
-/// Multi-token F32-KV variant of [`attention_head`] for up to four tokens of
+/// Multi-token F32-KV variant of [`attention_head`] for up to eight tokens of
 /// one head. Token `i` reads the `kv_lens[i]`-row prefix of the shared `k`/`v`
 /// blocks (`max(kv_lens) * head_dim` elements each), its query row starts at
 /// `q[i * q_stride]`, its scores are written at `scores[i * scores_stride]`
@@ -707,7 +837,7 @@ pub fn attention_head_batch(
     out_stride: usize,
 ) {
     assert_eq!(kv_lens.len(), n);
-    assert!(n <= 4);
+    assert!(n <= 8);
     // Checked: a wrapped length would let the unsafe kernel read or write
     // outside the slices in release builds.
     let need = |stride: usize, last: usize| {
@@ -794,14 +924,102 @@ pub fn attention_head_f16(
     #[cfg(not(target_arch = "aarch64"))]
     let _ = backend;
     #[cfg(target_arch = "aarch64")]
-    if backend.fp16() {
+    if backend.fp16() && kv_len > 0 {
         // SAFETY: `neon` and `fp16` are set and shapes are validated above.
         unsafe {
-            neon::attention_head_f16_fp16(q, k, v, kv_len, head_dim, scale, scores, out);
+            neon::attention_head_f16_batch(
+                1,
+                q,
+                0,
+                k,
+                v,
+                &[kv_len],
+                head_dim,
+                scale,
+                scores,
+                0,
+                out,
+                0,
+            );
         }
         return;
     }
     backend_scalar::attention_head_f16(q, k, v, kv_len, head_dim, scale, scores, out);
+}
+
+/// F16-KV variant of [`attention_head_batch`]: each token's result is
+/// bit-identical to [`attention_head_f16`] on its own prefix.
+#[allow(clippy::too_many_arguments)]
+pub fn attention_head_f16_batch(
+    backend: &Aarch64,
+    n: usize,
+    q: &[f32],
+    q_stride: usize,
+    k: &[u16],
+    v: &[u16],
+    kv_lens: &[usize],
+    head_dim: usize,
+    scale: f32,
+    scores: &mut [f32],
+    scores_stride: usize,
+    out: &mut [f32],
+    out_stride: usize,
+) {
+    assert_eq!(kv_lens.len(), n);
+    assert!(n <= 8);
+    let need = |stride: usize, last: usize| {
+        n.saturating_sub(1)
+            .checked_mul(stride)
+            .and_then(|x| x.checked_add(last))
+            .expect("attention_head_f16_batch: length overflow")
+    };
+    let max_kv = kv_lens.iter().copied().max().unwrap_or(0);
+    let kv_len = max_kv
+        .checked_mul(head_dim)
+        .expect("attention_head_f16_batch: length overflow");
+    assert!(q.len() >= need(q_stride, head_dim));
+    assert_eq!(k.len(), kv_len);
+    assert_eq!(v.len(), kv_len);
+    assert!(scores.len() >= need(scores_stride, max_kv));
+    assert!(out.len() >= need(out_stride, head_dim));
+    if n == 0 {
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    if backend.fp16() {
+        // SAFETY: `neon` and `fp16` are set and shapes are validated above.
+        unsafe {
+            neon::attention_head_f16_batch(
+                n,
+                q,
+                q_stride,
+                k,
+                v,
+                kv_lens,
+                head_dim,
+                scale,
+                scores,
+                scores_stride,
+                out,
+                out_stride,
+            );
+        }
+        return;
+    }
+    for (i, &kv_len) in kv_lens.iter().enumerate() {
+        let (q_off, s_off, o_off) = (i * q_stride, i * scores_stride, i * out_stride);
+        attention_head_f16(
+            backend,
+            &q[q_off..q_off + head_dim],
+            &k[..kv_len * head_dim],
+            &v[..kv_len * head_dim],
+            kv_len,
+            head_dim,
+            scale,
+            &mut scores[s_off..s_off + kv_len],
+            &mut out[o_off..o_off + head_dim],
+        );
+    }
 }
 
 /// Q8_0-KV variant of [`attention_head`]: `k`/`v` are GGML `Q8_0` rows

@@ -226,6 +226,114 @@ impl Backend for PagedBackend<'_> {
     fn lost(&self) -> bool {
         self.inner.lost()
     }
+    fn wants_wide_rows(&self, w: &WeightMatrix<'_>) -> bool {
+        self.inner.wants_wide_rows(w)
+    }
+    fn conv_silu(&self, data: &mut [f32], state: &mut [f32], weights: &[f32], channels: usize) {
+        self.inner.conv_silu(data, state, weights, channels)
+    }
+    fn attention_head_f16_batch(
+        &self,
+        n: usize,
+        q: &[f32],
+        q_stride: usize,
+        k: &[u16],
+        v: &[u16],
+        kv_lens: &[usize],
+        head_dim: usize,
+        scale: f32,
+        scores: &mut [f32],
+        scores_stride: usize,
+        out: &mut [f32],
+        out_stride: usize,
+    ) {
+        self.inner.attention_head_f16_batch(
+            n,
+            q,
+            q_stride,
+            k,
+            v,
+            kv_lens,
+            head_dim,
+            scale,
+            scores,
+            scores_stride,
+            out,
+            out_stride,
+        )
+    }
+    fn attention_head_f16(
+        &self,
+        q: &[f32],
+        k: &[u16],
+        v: &[u16],
+        kv_len: usize,
+        head_dim: usize,
+        scale: f32,
+        scores: &mut [f32],
+        out: &mut [f32],
+    ) {
+        self.inner
+            .attention_head_f16(q, k, v, kv_len, head_dim, scale, scores, out)
+    }
+    fn attention_head_q8(
+        &self,
+        q: &[f32],
+        k: &[u8],
+        v: &[u8],
+        kv_len: usize,
+        head_dim: usize,
+        scale: f32,
+        scores: &mut [f32],
+        out: &mut [f32],
+    ) {
+        self.inner
+            .attention_head_q8(q, k, v, kv_len, head_dim, scale, scores, out)
+    }
+    fn attention_head_batch(
+        &self,
+        n: usize,
+        q: &[f32],
+        q_stride: usize,
+        k: &[f32],
+        v: &[f32],
+        kv_lens: &[usize],
+        head_dim: usize,
+        scale: f32,
+        scores: &mut [f32],
+        scores_stride: usize,
+        out: &mut [f32],
+        out_stride: usize,
+    ) {
+        self.inner.attention_head_batch(
+            n,
+            q,
+            q_stride,
+            k,
+            v,
+            kv_lens,
+            head_dim,
+            scale,
+            scores,
+            scores_stride,
+            out,
+            out_stride,
+        )
+    }
+    fn delta_net_step(
+        &self,
+        state: &mut [f32],
+        q: &[f32],
+        k: &[f32],
+        v: &[f32],
+        beta: f32,
+        gate: f32,
+        delta: &mut [f32],
+        out: &mut [f32],
+    ) {
+        self.inner
+            .delta_net_step(state, q, k, v, beta, gate, delta, out)
+    }
     fn quantize_row_q8_0(&self, x: &[f32], out: &mut [u8]) {
         self.inner.quantize_row_q8_0(x, out)
     }

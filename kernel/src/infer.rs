@@ -509,6 +509,13 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
                 return false;
             }
         }
+        if let Some(p) = &proofs.kx4 {
+            if let Err(e) = model.adopt_kx4(p) {
+                println!("BMLLM: INFER FAIL: repack adopt {:?}", e);
+                emit_infer_profile(platform, &prof, accel_prov);
+                return false;
+            }
+        }
     }
     let mut ledger_bytes = [0u64; inference_core::memory::LEDGER_LEN];
     inference_core::memory::fill_model_weights(&mut model, &mut ledger_bytes);
@@ -529,8 +536,20 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
     // admit the sequence against the configured budget and the kernel heap's
     // largest free extent before Session::new allocates any state.
     let heap = crate::board::heap::stats();
-    let plan = match Session::plan(&model, &session_opts) {
-        Ok(plan) => plan,
+    // An explicit accelerator request needs the default chunk of 16.
+    let planned = if matches!(accel_request, crate::AccelRequest::None) {
+        crate::session_plan(
+            &model,
+            &session_opts,
+            model.weight_bytes(),
+            platform.workers.workers(),
+            heap.largest_free_block,
+        )
+    } else {
+        Session::plan(&model, &session_opts).map(|plan| (16, plan))
+    };
+    let (batch, plan) = match planned {
+        Ok(planned) => planned,
         Err(e) => {
             println!("BMLLM: INFER FAIL: session plan {:?}", e);
             return false;
@@ -547,7 +566,8 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
         );
         return false;
     }
-    let mut session = match Session::new(&model, session_opts) {
+    println!("BMLLM: INFER prefill_batch={}", batch);
+    let mut session = match Session::new_with_prefill_batch(&model, session_opts, batch) {
         Ok(s) => s,
         Err(e) => {
             println!("BMLLM: INFER FAIL: session {:?}", e);
@@ -1068,6 +1088,11 @@ pub fn soak(platform: &mut KernelPlatform, seconds: u64) -> bool {
                 return fail("repack adopt");
             }
         }
+        if let Some(p) = &proofs.kx4 {
+            if model.adopt_kx4(p).is_err() {
+                return fail("repack adopt");
+            }
+        }
     }
     let config = model.config;
     drop(loading);
@@ -1078,7 +1103,13 @@ pub fn soak(platform: &mut KernelPlatform, seconds: u64) -> bool {
         max_bytes: 512 * 1024 * 1024,
     };
     let heap = crate::board::heap::stats();
-    let Ok(plan) = Session::plan(&model, &session_opts) else {
+    let Ok((batch, plan)) = crate::session_plan(
+        &model,
+        &session_opts,
+        model.weight_bytes(),
+        platform.workers.workers(),
+        heap.largest_free_block,
+    ) else {
         return fail("session plan");
     };
     if let Err(refusal) = inference_core::memory::admit_session_plan(
@@ -1092,7 +1123,7 @@ pub fn soak(platform: &mut KernelPlatform, seconds: u64) -> bool {
         );
         return false;
     }
-    let Ok(mut session) = Session::new(&model, session_opts) else {
+    let Ok(mut session) = Session::new_with_prefill_batch(&model, session_opts, batch) else {
         return fail("session");
     };
     let mut prompt: Vec<u32> = Vec::new();

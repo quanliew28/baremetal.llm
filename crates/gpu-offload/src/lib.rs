@@ -13,6 +13,7 @@
 
 extern crate alloc;
 
+mod choice;
 mod interleave;
 mod kernels;
 mod load;
@@ -35,6 +36,7 @@ use compute::{
 };
 use gpu_runner::gpu::{load, Device, Job, Loaded, Runner, MAX_WORDS};
 
+pub use choice::{gpu_wins, MIN_WEIGHTS};
 pub use kernels::{Format, Texel, FORMATS};
 pub use load::{load_split, Build, Gate, Kept, Lent, Life, Loading, Parts, Source};
 pub use profile::{Profile, Rounds};
@@ -897,6 +899,8 @@ pub struct GpuBackend<'a, D: Device> {
     decode_percent: AtomicU8,
     head_percent: AtomicU8,
     balance: bool,
+    /// [`Self::set_choice`].
+    choice: AtomicBool,
     /// The phase of the last [`Backend::begin_phase`].
     phase: AtomicU8,
     /// CPU calls on matrices; apart from `state`, so that workers never wait
@@ -982,6 +986,7 @@ where
             decode_percent: AtomicU8::new(config.decode_percent.min(100)),
             head_percent: AtomicU8::new(config.head_percent.min(100)),
             balance: config.balance,
+            choice: AtomicBool::new(false),
             phase: AtomicU8::new(Phase::Prefill as u8),
             cpu_records: Mutex::new(Cpu::new(config.record)),
             restore: Mutex::new(None),
@@ -1121,6 +1126,25 @@ where
             .store(prefill.min(100), Ordering::Relaxed);
         self.decode_percent
             .store(decode.min(100), Ordering::Relaxed);
+    }
+
+    /// Leave to the CPU the matmuls [`gpu_wins`] says it finishes sooner, of
+    /// matrices whose rows the CPU all holds (not after a split load). Off by
+    /// default. The words are the same either way.
+    pub fn set_choice(&self, on: bool) {
+        self.choice.store(on, Ordering::Relaxed);
+    }
+
+    fn cpu_instead(&self, w: &WeightMatrix<'_>) -> bool {
+        self.choice.load(Ordering::Relaxed)
+            && w.first_held() == 0
+            && !gpu_wins(w.ty(), w.rows(), w.cols())
+    }
+
+    /// Read the sensors while the GPU is still at a submission
+    /// (`Runner::heat_beside`). Off by default.
+    pub fn set_heat_beside(&self, on: bool) {
+        self.state().run.heat_beside = on;
     }
 
     /// Change the `Q3_K` share, before anything is uploaded.
@@ -1492,7 +1516,7 @@ where
         rows: Range<usize>,
         out: &mut [f32],
     ) -> bool {
-        if self.is_off() || tokens == 0 {
+        if self.is_off() || tokens == 0 || self.cpu_instead(w) {
             return false;
         }
         // Shared matrices go through `start_matmul`, and worker threads must
@@ -1660,6 +1684,9 @@ where
     fn lost(&self) -> bool {
         self.lost.load(Ordering::Acquire)
     }
+    fn wants_wide_rows(&self, w: &WeightMatrix<'_>) -> bool {
+        self.cpu.wants_wide_rows(w)
+    }
 
     fn begin_phase(&self, phase: Phase) {
         // A new prefill starts from good state only, so a GPU that has cooled
@@ -1675,6 +1702,7 @@ where
     fn takes_whole(&self, w: &WeightMatrix<'_>) -> bool {
         self.percent(w.ty()) == 100
             && !self.is_off()
+            && !self.cpu_instead(w)
             && self
                 .state()
                 .matrices
@@ -1687,6 +1715,7 @@ where
         percent > 0
             && percent < 100
             && !self.is_off()
+            && !self.cpu_instead(w)
             && share_of(w.rows(), percent) > 0
             && self.state().matrices.contains_key(&key(w))
     }
@@ -1843,6 +1872,38 @@ where
 
     fn conv_silu(&self, data: &mut [f32], state: &mut [f32], weights: &[f32], channels: usize) {
         self.cpu.conv_silu(data, state, weights, channels);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn attention_head_f16_batch(
+        &self,
+        n: usize,
+        q: &[f32],
+        q_stride: usize,
+        k: &[u16],
+        v: &[u16],
+        kv_lens: &[usize],
+        head_dim: usize,
+        scale: f32,
+        scores: &mut [f32],
+        scores_stride: usize,
+        out: &mut [f32],
+        out_stride: usize,
+    ) {
+        self.cpu.attention_head_f16_batch(
+            n,
+            q,
+            q_stride,
+            k,
+            v,
+            kv_lens,
+            head_dim,
+            scale,
+            scores,
+            scores_stride,
+            out,
+            out_stride,
+        );
     }
 
     fn attention_head_f16(

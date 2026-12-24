@@ -45,7 +45,7 @@ use exec_graph::{
     ScheduledBackends, Scheduler, Shape, SiluMulOp, TensorId, TensorRole, TensorSpec, MAX_BACKENDS,
 };
 use model_format::{Gguf, GgufError, GraniteMoeConfig, LlamaConfig, ModelArch, Qwen35Config};
-use platform_api::WorkerPool;
+use platform_api::{InlinePool, WorkerPool};
 
 pub use backend_api::{FallbackCounts, FallbackReason};
 pub use exec_graph::{BackendCosts, OpTimingSample, ScheduleStatsSnapshot, ThermalSnapshot};
@@ -70,7 +70,7 @@ mod qwen35;
 pub mod weights;
 pub use weights::WeightRef;
 pub mod repack;
-pub use repack::{repack_q4_0x4, repack_q8_0x4, Q4x4Repacked, Q8x4Repacked};
+pub use repack::{repack_kx4, repack_q4_0x4, repack_q8_0x4, KRepacked, Q4x4Repacked, Q8x4Repacked};
 pub mod sampler;
 pub mod speech;
 pub mod vision;
@@ -1135,7 +1135,7 @@ fn paged_matrix(
     if desc.rows as usize != rows || desc.cols as usize != cols {
         return Err(InferenceError::Model(GgufError::BadTensorShape));
     }
-    if matches!(desc.ty, GgmlType::Q4_0x4 | GgmlType::Q8_0x4) {
+    if desc.ty.is_interleaved() {
         return Err(InferenceError::Model(GgufError::UnsupportedTensorType {
             ggml_type: desc.ty.id(),
         }));
@@ -1688,6 +1688,107 @@ pub(crate) fn store_q8_0_row(src: &[f32], dst: &mut [u8]) {
     }
 }
 
+/// `compute::f16::f32_to_f16` of every element, eight at a time with `FCVTN`
+/// where the target has NEON. NaNs are first made the one NaN the scalar
+/// function returns, so the bits are the same for every input.
+#[allow(unsafe_code)]
+fn f32_to_f16_row(src: &[f32], dst: &mut [u16]) {
+    assert_eq!(src.len(), dst.len());
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    let done = {
+        let done = src.len() / 8 * 8;
+        if done != 0 {
+            // SAFETY: the loop reads `done` floats from `src` and writes
+            // `done` halves to `dst`, both at least that long; NEON is on.
+            unsafe {
+                core::arch::asm!(
+                    "movi v6.4s, #0x80, lsl #24",
+                    "movi v7.4s, #0x7f, lsl #24",
+                    "movi v5.4s, #0xc0, lsl #16",
+                    "orr v7.16b, v7.16b, v5.16b",
+                    "2:",
+                    "ld1 {{v0.4s, v1.4s}}, [{s}], #32",
+                    // All ones where the value is not a NaN.
+                    "fcmeq v2.4s, v0.4s, v0.4s",
+                    "fcmeq v3.4s, v1.4s, v1.4s",
+                    "and v4.16b, v0.16b, v6.16b",
+                    "and v5.16b, v1.16b, v6.16b",
+                    "orr v4.16b, v4.16b, v7.16b",
+                    "orr v5.16b, v5.16b, v7.16b",
+                    "bsl v2.16b, v0.16b, v4.16b",
+                    "bsl v3.16b, v1.16b, v5.16b",
+                    "fcvtn v0.4h, v2.4s",
+                    "fcvtn2 v0.8h, v3.4s",
+                    "st1 {{v0.8h}}, [{d}], #16",
+                    "subs {n}, {n}, #8",
+                    "b.ne 2b",
+                    s = inout(reg) src.as_ptr() => _,
+                    d = inout(reg) dst.as_mut_ptr() => _,
+                    n = inout(reg) done => _,
+                    out("v0") _, out("v1") _, out("v2") _, out("v3") _,
+                    out("v4") _, out("v5") _, out("v6") _, out("v7") _,
+                    options(nostack),
+                );
+            }
+        }
+        done
+    };
+    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+    let done = 0;
+    for (d, &s) in dst[done..].iter_mut().zip(&src[done..]) {
+        *d = compute::f16::f32_to_f16(s);
+    }
+}
+
+#[cfg(test)]
+mod f16_row_tests {
+    use super::f32_to_f16_row;
+
+    #[test]
+    fn rows_convert_as_the_scalar_function_does() {
+        // Zeros, subnormals, ties, the overflow edge, infinities and NaNs of
+        // both signs, then a spread of bit patterns.
+        let mut bits = alloc::vec![
+            0u32,
+            1,
+            0x007F_FFFF,
+            0x3300_0000,
+            0x3300_0001,
+            0x3380_0000,
+            0x387F_C000,
+            0x3880_0000,
+            0x3F80_1000,
+            0x3F80_3000,
+            0x477F_EFFF,
+            0x477F_F000,
+            0x4780_0000,
+            0x7F7F_FFFF,
+            0x7F80_0000,
+            0x7F80_0001,
+            0x7FC0_0000,
+            0x7FFF_FFFF,
+        ];
+        let negated: alloc::vec::Vec<u32> = bits.iter().map(|b| b | 0x8000_0000).collect();
+        bits.extend(negated);
+        let mut x = 0x9E37_79B9u32;
+        for _ in 0..100_000 {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            bits.push(x);
+        }
+        let src: alloc::vec::Vec<f32> = bits.iter().map(|&b| f32::from_bits(b)).collect();
+        // Every length modulo eight, at the start and across the data.
+        for (at, len) in (0..24).map(|n| (0, n)).chain([(0, src.len()), (3, 1001)]) {
+            let mut got = alloc::vec![0u16; len];
+            f32_to_f16_row(&src[at..at + len], &mut got);
+            for (g, &s) in got.iter().zip(&src[at..at + len]) {
+                assert_eq!(*g, compute::f16::f32_to_f16(s), "{:08x}", s.to_bits());
+            }
+        }
+    }
+}
+
 /// Layout/dispatch for a KV cache type: maps an element-row index to the
 /// underlying storage range, converts stored rows, and calls the matching
 /// attention kernel. Every row boundary is a whole Q8 block because callers
@@ -1716,7 +1817,7 @@ pub(crate) trait KvLayout: 'static + Sync {
         out: &mut [f32],
     );
 
-    /// Multi-token variant of [`KvLayout::attention_head`] for `n` (1..=4)
+    /// Multi-token variant of [`KvLayout::attention_head`] for `n` (1..=8)
     /// consecutive tokens of one head. Token `i` attends to the first
     /// `kv_lens[i]` rows of the shared `k`/`v` blocks; outputs must be
     /// bit-identical to the per-token calls. The default loops per token.
@@ -1826,10 +1927,7 @@ impl KvLayout for F16Layout {
     }
 
     fn store_slice(kv: &mut [u16], dst_elem: usize, src: &[f32]) {
-        let dst = &mut kv[dst_elem..dst_elem + src.len()];
-        for (d, &s) in dst.iter_mut().zip(src) {
-            *d = compute::f16::f32_to_f16(s);
-        }
+        f32_to_f16_row(src, &mut kv[dst_elem..dst_elem + src.len()]);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1845,6 +1943,38 @@ impl KvLayout for F16Layout {
         out: &mut [f32],
     ) {
         backend.attention_head_f16(q, k, v, kv_len, head_dim, scale, scores, out);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn attention_head_batch(
+        backend: &dyn Backend,
+        n: usize,
+        q: &[f32],
+        q_stride: usize,
+        k: &[u16],
+        v: &[u16],
+        kv_lens: &[usize],
+        head_dim: usize,
+        scale: f32,
+        scores: &mut [f32],
+        scores_stride: usize,
+        out: &mut [f32],
+        out_stride: usize,
+    ) {
+        backend.attention_head_f16_batch(
+            n,
+            q,
+            q_stride,
+            k,
+            v,
+            kv_lens,
+            head_dim,
+            scale,
+            scores,
+            scores_stride,
+            out,
+            out_stride,
+        );
     }
 }
 
@@ -3078,6 +3208,8 @@ fn eligible_weight_request(
         | GgmlType::Q4_K
         | GgmlType::Q5_K
         | GgmlType::Q6_K
+        | GgmlType::Q4_Kx4
+        | GgmlType::Q6_Kx4
         | GgmlType::Q2_K
         | GgmlType::Q3_K
         | GgmlType::TQ1_0 => return None,
@@ -4330,6 +4462,23 @@ const PREFILL_BATCH: usize = 16;
 /// [`Session::plan_with_prefill_batch`]. Keeps the stack staging tile in
 /// `matmul_pooled` bounded.
 pub const MAX_PREFILL_BATCH: usize = 128;
+/// Largest chunk [`prefill_batch_for`] picks: the hosted setting, and as many
+/// tokens as the tiled kernels unpack a row for.
+const POLICY_PREFILL_BATCH: usize = 64;
+/// Bytes of one layer's weights times chunk tokens, per worker, that the
+/// policy lets pass between two [`StepHook`] calls.
+const POLICY_LAYER_BYTE_TOKENS_PER_WORKER: u64 = 1 << 29;
+
+/// Prefill chunk for a model of `model_bytes` in `n_layers` run by `workers`:
+/// a multiple of 16, from 16 to 64. The hook (Stop, thermal check) runs once
+/// per layer of a chunk, so models with larger layers get smaller chunks.
+/// Mirrored by `model_store::prefill_batch_for`.
+pub fn prefill_batch_for(model_bytes: u64, n_layers: usize, workers: usize) -> usize {
+    let layer = (model_bytes / n_layers.max(1) as u64).max(1);
+    let budget = POLICY_LAYER_BYTE_TOKENS_PER_WORKER * workers.clamp(1, 4) as u64;
+    let tokens = (budget / layer).min(POLICY_PREFILL_BATCH as u64) as usize;
+    (tokens / PREFILL_BATCH * PREFILL_BATCH).max(PREFILL_BATCH)
+}
 
 #[derive(Debug)]
 struct Scratch {
@@ -5361,6 +5510,8 @@ fn weight_contract_reason(
         | GgmlType::Q4_K
         | GgmlType::Q5_K
         | GgmlType::Q6_K
+        | GgmlType::Q4_Kx4
+        | GgmlType::Q6_Kx4
         | GgmlType::Q2_K
         | GgmlType::Q3_K
         | GgmlType::TQ1_0 => return Err(FallbackReason::UnsupportedDType),
@@ -6029,15 +6180,209 @@ struct LlamaLayerExecutor<'a, 'w> {
     moe: Option<&'a moe::MoeLayerWeights<'w>>,
     /// Granite MoE branch output scratch (`cfg.dim` floats; empty for Llama).
     moe_out: &'a mut [f32],
+    /// Last node that [`Self::join_rounding`] ran ahead of its turn.
+    done_to: Option<NodeIndex>,
+}
+
+/// Longest row the joined steps hold on a pool task's stack.
+const JOINED_MAX_COLS: usize = 2048;
+
+impl<'p> LlamaLayerExecutor<'p, '_> {
+    /// The pool for the per-row steps of this chunk (norms, adds, rounding,
+    /// RoPE). Each costs about a nanosecond a value, so under a few thousand
+    /// values a round of the pool takes longer than the step: a one-token step
+    /// and very short chunks run them inline.
+    fn row_pool(&self) -> &'p dyn WorkerPool {
+        let values = (self.tokens as u64).saturating_mul(self.cfg.dim as u64);
+        if self.tokens > 1 && values >= self.pool.inline_work_threshold() / ROW_STEP_SHARE {
+            self.pool
+        } else {
+            &InlinePool
+        }
+    }
+
+    /// Runs `node` and the rounding of its result, the next node or the one
+    /// after, in one round of the pool instead of two or three: a norm, a
+    /// residual add and the norm after it, or `silu(gate) * up`, each followed
+    /// row by row by the rounding the matrices read. The same kernels on the
+    /// same rows, so the same bits and op counts. Returns `false`, having done
+    /// nothing, for anything else and for one token or one worker.
+    fn join_rounding(
+        &mut self,
+        graph: &Graph,
+        at: NodeIndex,
+        node: &Node,
+    ) -> Result<bool, ExecError> {
+        let n = self.tokens;
+        if self.row_pool().workers() < 2 {
+            return Ok(false);
+        }
+        let nodes = graph.nodes();
+        let at = at as usize;
+        // The residual add's factor, the norm, and the last node before the
+        // rounding.
+        let (add, norm, last) = match node.op {
+            NodeOp::RmsNorm(op) => (None, Some((op, node)), at),
+            NodeOp::Axpy(op) if node.inputs[0] == Some(LXB) && node.outputs[0] == Some(LX) => {
+                match nodes.get(at + 1).map(|next| (next.op, next)) {
+                    Some((NodeOp::RmsNorm(norm), next)) => (
+                        Some(f32::from_bits(op.alpha_bits)),
+                        Some((norm, next)),
+                        at + 1,
+                    ),
+                    _ => return Ok(false),
+                }
+            }
+            NodeOp::SiluMul(_) if node.inputs[1].is_some() => (None, None, at),
+            _ => return Ok(false),
+        };
+        let Some(round) = nodes.get(last + 1) else {
+            return Ok(false);
+        };
+        let (cols, required_by, count, k) = match round.op {
+            NodeOp::QuantizeRowQ8_0(op) => (op.cols, op.required_by, op.required_by_count, false),
+            NodeOp::QuantizeRowQ8_K(op) => (op.cols, op.required_by, op.required_by_count, true),
+            _ => return Ok(false),
+        };
+        let cols = cols as usize;
+        let needed = required_by.iter().take(usize::from(count)).any(|&slot| {
+            self.weights.get(usize::from(slot)).is_some_and(|w| {
+                if k {
+                    needs_q8_k(w.ty())
+                } else {
+                    needs_q8(w.ty())
+                }
+            })
+        });
+        let (block, block_bytes) = if k {
+            (QK_K, Q8_K_BLOCK_BYTES)
+        } else {
+            (QK, Q8_0_BLOCK_BYTES)
+        };
+        let result = if norm.is_some() { LXB } else { LGATE };
+        // Rows of whole vectors, so that a row alone meets the same vector
+        // lanes as in one add over the chunk.
+        if !needed
+            || cols == 0
+            || cols > JOINED_MAX_COLS
+            || !cols.is_multiple_of(block)
+            || !cols.is_multiple_of(16)
+            || round.inputs[0] != Some(result)
+        {
+            return Ok(false);
+        }
+        let len = n.saturating_mul(cols);
+        let qrow = cols / block * block_bytes;
+        let norm = match norm {
+            Some((op, next)) => {
+                let weight = *self
+                    .norms
+                    .get(usize::from(op.weight))
+                    .ok_or(ExecError::InvalidBinding)?;
+                if op.cols as usize != cols
+                    || weight.len() != cols
+                    || next.inputs[0] != Some(LX)
+                    || next.outputs[0] != Some(LXB)
+                {
+                    return Ok(false);
+                }
+                Some((weight, f32::from_bits(op.eps_bits)))
+            }
+            None => None,
+        };
+        let kernel = self.backend;
+        let exec = CpuExecutor::new(self.backend, self.counters);
+        let out = if k { &mut *self.q8_k } else { &mut *self.q8 };
+        let out = out
+            .get_mut(..n.saturating_mul(qrow))
+            .ok_or(ExecError::InvalidBinding)?;
+        let round_row = |row: &[f32], out: &mut [u8]| {
+            if k {
+                kernel.quantize_row_q8_k(row, out);
+            } else {
+                kernel.quantize_row_q8_0(row, out);
+            }
+        };
+        let load = |to: &mut [f32], from: &[AtomicU32]| {
+            for (x, a) in to.iter_mut().zip(from) {
+                *x = f32::from_bits(a.load(Ordering::Relaxed));
+            }
+        };
+        let store = |to: &[AtomicU32], from: &[f32]| {
+            for (a, x) in to.iter().zip(from) {
+                a.store(x.to_bits(), Ordering::Relaxed);
+            }
+        };
+        // Task `t` reads and writes only row `t` of each buffer.
+        if let Some((weight, eps)) = norm {
+            let (Some(x), Some(xb)) = (self.x.get_mut(..len), self.xb.get_mut(..len)) else {
+                return Err(ExecError::InvalidBinding);
+            };
+            let (x, xb) = (as_atomic_bits(x), as_atomic_bits(xb));
+            self.pool.run_chunked_bytes(out, qrow, &|t, out| {
+                let rows = t * cols..(t + 1) * cols;
+                let (mut a, mut b) = ([0.0f32; JOINED_MAX_COLS], [0.0f32; JOINED_MAX_COLS]);
+                let (a, b) = (&mut a[..cols], &mut b[..cols]);
+                load(a, &x[rows.clone()]);
+                if let Some(alpha) = add {
+                    load(b, &xb[rows.clone()]);
+                    kernel.axpy(alpha, b, a);
+                    store(&x[rows.clone()], a);
+                }
+                kernel.rmsnorm(b, a, weight, eps);
+                store(&xb[rows], b);
+                round_row(b, out);
+            });
+            if add.is_some() {
+                exec.record(OpKind::Axpy);
+            }
+            for _ in 0..n {
+                exec.record(OpKind::RmsNorm);
+            }
+        } else {
+            let (Some(gate), Some(up)) = (self.gate.get_mut(..len), self.up.get(..len)) else {
+                return Err(ExecError::InvalidBinding);
+            };
+            let gate = as_atomic_bits(gate);
+            self.pool.run_chunked_bytes(out, qrow, &|t, out| {
+                let rows = t * cols..(t + 1) * cols;
+                let mut a = [0.0f32; JOINED_MAX_COLS];
+                let a = &mut a[..cols];
+                load(a, &gate[rows.clone()]);
+                kernel.silu_mul(a, &up[rows.clone()]);
+                store(&gate[rows], a);
+                round_row(a, out);
+            });
+            for _ in 0..n {
+                exec.record(OpKind::SiluMul);
+            }
+        }
+        for _ in 0..n {
+            exec.record(if k {
+                OpKind::QuantizeRowQ8_K
+            } else {
+                OpKind::QuantizeRowQ8_0
+            });
+        }
+        self.done_to = Some((last + 1) as NodeIndex);
+        Ok(true)
+    }
 }
 
 impl NodeExecutor for LlamaLayerExecutor<'_, '_> {
     fn execute(
         &mut self,
-        _graph: &Graph,
-        _node_index: NodeIndex,
+        graph: &Graph,
+        node_index: NodeIndex,
         node: &Node,
     ) -> Result<(), ExecError> {
+        if self.done_to.is_some_and(|done| node_index <= done) {
+            return Ok(());
+        }
+        if self.join_rounding(graph, node_index, node)? {
+            return Ok(());
+        }
+        let row_pool = self.row_pool();
         match node.op {
             NodeOp::RmsNorm(op) => {
                 let cols = op.cols as usize;
@@ -6050,13 +6395,11 @@ impl NodeExecutor for LlamaLayerExecutor<'_, '_> {
                 }
                 let eps = f32::from_bits(op.eps_bits);
                 let exec = CpuExecutor::new(self.backend, self.counters);
-                for t in 0..self.tokens {
-                    let r = t * cols..(t + 1) * cols;
-                    let (Some(dst), Some(src)) = (self.xb.get_mut(r.clone()), self.x.get(r)) else {
-                        return Err(ExecError::InvalidBinding);
-                    };
-                    exec.rmsnorm(dst, src, weight, eps);
-                }
+                let len = self.tokens.saturating_mul(cols);
+                let (Some(dst), Some(src)) = (self.xb.get_mut(..len), self.x.get(..len)) else {
+                    return Err(ExecError::InvalidBinding);
+                };
+                qwen35::rmsnorm_rows(row_pool, &exec, dst, src, weight, eps);
                 Ok(())
             }
             NodeOp::QuantizeRowQ8_0(op) => {
@@ -6083,17 +6426,16 @@ impl NodeExecutor for LlamaLayerExecutor<'_, '_> {
                     return Err(ExecError::InvalidBinding);
                 }
                 let exec = CpuExecutor::new(self.backend, self.counters);
-                let q8 = &mut self.q8[..total];
-                for t in 0..self.tokens {
-                    let r = t * cols..(t + 1) * cols;
-                    let src: &[f32] = match input {
-                        LXB => self.xb.get(r.clone()).ok_or(ExecError::InvalidBinding)?,
-                        LQ => self.q.get(r.clone()).ok_or(ExecError::InvalidBinding)?,
-                        LGATE => self.gate.get(r.clone()).ok_or(ExecError::InvalidBinding)?,
-                        _ => return Err(ExecError::InvalidBinding),
-                    };
-                    exec.quantize_row_q8_0(src, &mut q8[t * qrow..(t + 1) * qrow]);
+                let len = self.tokens.saturating_mul(cols);
+                let src: &[f32] = match input {
+                    LXB => self.xb.get(..len),
+                    LQ => self.q.get(..len),
+                    LGATE => self.gate.get(..len),
+                    _ => None,
                 }
+                .ok_or(ExecError::InvalidBinding)?;
+                let out = &mut self.q8[..total];
+                qwen35::quantize_rows_pooled(&exec, row_pool, src, cols, qrow, false, out);
                 Ok(())
             }
             NodeOp::QuantizeRowQ8_K(op) => {
@@ -6120,17 +6462,16 @@ impl NodeExecutor for LlamaLayerExecutor<'_, '_> {
                     return Err(ExecError::InvalidBinding);
                 }
                 let exec = CpuExecutor::new(self.backend, self.counters);
-                let q8_k = &mut self.q8_k[..total];
-                for t in 0..self.tokens {
-                    let r = t * cols..(t + 1) * cols;
-                    let src: &[f32] = match input {
-                        LXB => self.xb.get(r.clone()).ok_or(ExecError::InvalidBinding)?,
-                        LQ => self.q.get(r.clone()).ok_or(ExecError::InvalidBinding)?,
-                        LGATE => self.gate.get(r.clone()).ok_or(ExecError::InvalidBinding)?,
-                        _ => return Err(ExecError::InvalidBinding),
-                    };
-                    exec.quantize_row_q8_k(src, &mut q8_k[t * qrow..(t + 1) * qrow]);
+                let len = self.tokens.saturating_mul(cols);
+                let src: &[f32] = match input {
+                    LXB => self.xb.get(..len),
+                    LQ => self.q.get(..len),
+                    LGATE => self.gate.get(..len),
+                    _ => None,
                 }
+                .ok_or(ExecError::InvalidBinding)?;
+                let out = &mut self.q8_k[..total];
+                qwen35::quantize_rows_pooled(&exec, row_pool, src, cols, qrow, true, out);
                 Ok(())
             }
             NodeOp::MatMul(op) => {
@@ -6237,6 +6578,21 @@ impl NodeExecutor for LlamaLayerExecutor<'_, '_> {
                         let len2 = tokens.saturating_mul(r2);
                         if len0 > self.q.len() || len1 > self.k.len() || len2 > self.v.len() {
                             return Err(ExecError::InvalidBinding);
+                        }
+                        if matmul_joined(
+                            &exec,
+                            self.pool,
+                            &mats[..3],
+                            x,
+                            xq,
+                            tokens,
+                            &mut [
+                                &mut self.q[..len0],
+                                &mut self.k[..len1],
+                                &mut self.v[..len2],
+                            ],
+                        ) {
+                            return Ok(());
                         }
                         matmul_pooled(
                             &exec,
@@ -6374,6 +6730,17 @@ impl NodeExecutor for LlamaLayerExecutor<'_, '_> {
                             return Err(ExecError::InvalidBinding);
                         }
                         let x = &self.xb[..x_len];
+                        if matmul_joined(
+                            &exec,
+                            self.pool,
+                            &mats[..2],
+                            x,
+                            xq,
+                            tokens,
+                            &mut [&mut self.gate[..len0], &mut self.up[..len1]],
+                        ) {
+                            return Ok(());
+                        }
                         matmul_pooled(
                             &exec,
                             self.pool,
@@ -6469,30 +6836,60 @@ impl NodeExecutor for LlamaLayerExecutor<'_, '_> {
                 }
                 let theta_scale = f32::from_bits(op.theta_scale_bits);
                 let exec = CpuExecutor::new(self.backend, self.counters);
-                for t in 0..self.tokens {
-                    let pos = self.base_pos + t;
-                    rope_table(pos, head_dim, theta_scale, &mut self.rope[..head_dim]);
-                    let q_row = t * d..(t + 1) * d;
-                    let k_row = t * kv_dim..(t + 1) * kv_dim;
-                    if q_row.end > self.q.len() || k_row.end > self.k.len() {
-                        return Err(ExecError::InvalidBinding);
+                let n = self.tokens;
+                let (Some(q), Some(k)) = (
+                    self.q.get_mut(..n.saturating_mul(d)),
+                    self.k.get_mut(..n.saturating_mul(kv_dim)),
+                ) else {
+                    return Err(ExecError::InvalidBinding);
+                };
+                if row_pool.workers() > 1 && d > 0 && head_dim <= POOLED_ROPE_MAX {
+                    let base_pos = self.base_pos;
+                    // Turns the `heads` heads of token `t`'s query row, then those
+                    // of its key row, with that position's table.
+                    let turn = |t: usize, q: &mut [f32], k: &[AtomicU32], rope: &mut [f32]| {
+                        rope_table(base_pos + t, head_dim, theta_scale, rope);
+                        for head in q.chunks_exact_mut(head_dim).take(heads) {
+                            apply_rope_table(head, head_dim, rope);
+                        }
+                        let keys = &k[t * kv_dim..(t + 1) * kv_dim];
+                        for head in keys.chunks_exact(head_dim).take(kv_heads) {
+                            for pair in 0..head_dim / 2 {
+                                let load =
+                                    |i: usize| f32::from_bits(head[i].load(Ordering::Relaxed));
+                                let mut x = [load(2 * pair), load(2 * pair + 1)];
+                                apply_rope_table(
+                                    &mut x,
+                                    2,
+                                    &[rope[pair], rope[head_dim / 2 + pair]],
+                                );
+                                head[2 * pair].store(x[0].to_bits(), Ordering::Relaxed);
+                                head[2 * pair + 1].store(x[1].to_bits(), Ordering::Relaxed);
+                            }
+                        }
+                    };
+                    // A task writes its own token's query and key rows only.
+                    let k = as_atomic_bits(k);
+                    row_pool.run_chunked(q, d, &|t, q| {
+                        turn(t, q, k, &mut [0.0f32; POOLED_ROPE_MAX][..head_dim]);
+                    });
+                } else {
+                    let rope = &mut self.rope[..head_dim];
+                    for (t, (q, k)) in q
+                        .chunks_exact_mut(d)
+                        .zip(k.chunks_exact_mut(kv_dim))
+                        .enumerate()
+                    {
+                        rope_table(self.base_pos + t, head_dim, theta_scale, rope);
+                        for head in q.chunks_exact_mut(head_dim).take(heads) {
+                            apply_rope_table(head, head_dim, rope);
+                        }
+                        for head in k.chunks_exact_mut(head_dim).take(kv_heads) {
+                            apply_rope_table(head, head_dim, rope);
+                        }
                     }
-                    for head in 0..heads {
-                        let off = head * head_dim;
-                        apply_rope_table(
-                            &mut self.q[q_row.start + off..q_row.start + off + head_dim],
-                            head_dim,
-                            &self.rope[..head_dim],
-                        );
-                    }
-                    for head in 0..kv_heads {
-                        let off = head * head_dim;
-                        apply_rope_table(
-                            &mut self.k[k_row.start + off..k_row.start + off + head_dim],
-                            head_dim,
-                            &self.rope[..head_dim],
-                        );
-                    }
+                }
+                for _ in 0..n {
                     exec.rope();
                 }
                 Ok(())
@@ -6618,11 +7015,19 @@ impl NodeExecutor for LlamaLayerExecutor<'_, '_> {
                     return Err(ExecError::InvalidBinding);
                 }
                 let exec = CpuExecutor::new(self.backend, self.counters);
-                exec.axpy(
-                    f32::from_bits(op.alpha_bits),
-                    &self.xb[..len],
-                    &mut self.x[..len],
-                );
+                let alpha = f32::from_bits(op.alpha_bits);
+                let (xb, x) = (&self.xb[..len], &mut self.x[..len]);
+                // A row a task where every value keeps its place in the
+                // kernel's vectors; one logical add either way.
+                if row_pool.workers() > 1 && len > cols && cols.is_multiple_of(16) {
+                    exec.record(OpKind::Axpy);
+                    let kernel = self.backend;
+                    row_pool.run_chunked(x, cols, &|t, y| {
+                        kernel.axpy(alpha, &xb[t * cols..(t + 1) * cols], y);
+                    });
+                } else {
+                    exec.axpy(alpha, xb, x);
+                }
                 Ok(())
             }
             NodeOp::SiluMul(op) => {
@@ -7202,6 +7607,9 @@ pub struct Session<'m, 'a> {
     matmul_ops_per_backend: [u64; MAX_BACKENDS],
     /// The backend lost rows in the last step: there are no logits.
     lost: bool,
+    /// Set by [`Self::prefill_part`] while more of the prompt follows the
+    /// chunk being computed: the Llama path then leaves the output layer out.
+    skip_output: bool,
     /// Rows that stand for the tokens of a picture, and the first's position.
     media: Option<(usize, Vec<f32>)>,
 }
@@ -7325,7 +7733,7 @@ fn apply_rope_table(v: &mut [f32], head_dim: usize, rope: &[f32]) {
 /// `context_len + head_dim` floats).
 pub(crate) const ATTN_MAX_SLOTS: usize = 8;
 /// Consecutive tokens of one head processed together per attention task.
-pub(crate) const ATTN_MAX_BATCH: usize = 4;
+pub(crate) const ATTN_MAX_BATCH: usize = 8;
 
 /// Per-layer attention geometry for [`attention_pooled`].
 struct AttnGeometry {
@@ -7344,10 +7752,12 @@ struct AttnGeometry {
 /// [`ATTN_MAX_BATCH`] consecutive tokens of the same head: executors claim
 /// groups from a shared counter (fast cores take more), run them with the
 /// same batched per-token-order kernel as the serial path into a private
-/// scratch slot, and stage the head output in `staging`; the caller then
-/// copies it into `q`. Results are therefore bit-identical to the per-token
-/// serial loop. Returns `false` (doing nothing) when the work is too small or
-/// the pool has one executor, so the caller runs the serial loop.
+/// scratch slot, and write the head output over its queries in `q`: a group
+/// first copies its queries to its own stack. One token's heads are staged in
+/// `staging` and copied back here instead. Results are bit-identical to the
+/// per-token serial loop. Returns `false` (doing nothing) when the work is too
+/// small, the pool has one executor or a head is too long for that stack, so
+/// the caller runs the serial loop.
 #[allow(clippy::too_many_arguments)]
 fn attention_pooled<L: KvLayout>(
     exec: &CpuExecutor<'_, dyn Backend + '_>,
@@ -7370,12 +7780,16 @@ fn attention_pooled<L: KvLayout>(
         .saturating_mul(g.n_heads as u64)
         .saturating_mul(2 * g.head_dim as u64);
     let threshold = pool.inline_work_threshold();
-    if slots <= 1 || (threshold > 0 && work < threshold) {
+    if slots <= 1
+        || (threshold > 0 && work < threshold)
+        || g.head_dim > POOLED_QUERY_MAX / ATTN_MAX_BATCH
+    {
         return false;
     }
     debug_assert!(slot_len >= g.base_pos + c + g.head_dim);
-    debug_assert!(staging.len() >= c * g.d);
-    let q_ro: &[f32] = q;
+    // A group reads and writes the values of its own tokens and head only.
+    let q = as_atomic_bits(q);
+    let to = if c > 1 { q } else { &staging[..g.d] };
     let next = AtomicUsize::new(0);
     // One logical attention_head per (token, head) pair, recorded on the
     // dispatch thread so worker tasks never touch the counters.
@@ -7389,6 +7803,7 @@ fn attention_pooled<L: KvLayout>(
     let batch_len = lanes * slot_len;
     pool.run_chunked(&mut scores[..slots * batch_len], batch_len, &|_, slot| {
         let (sc, out) = slot.split_at_mut(lanes * ctx_cap);
+        let mut queries = [0.0f32; POOLED_QUERY_MAX];
         loop {
             let gi = next.fetch_add(1, Ordering::Relaxed);
             if gi >= groups {
@@ -7407,12 +7822,19 @@ fn attention_pooled<L: KvLayout>(
             let kb = g.k_base + kvh * g.head_stride;
             let vb = g.v_base + kvh * g.head_stride;
             let q_off0 = t0 * g.d + head * g.head_dim;
+            // The group's queries side by side, before its outputs replace them.
+            for (i, query) in queries.chunks_exact_mut(g.head_dim).take(n).enumerate() {
+                let at = q_off0 + i * g.d;
+                for (x, a) in query.iter_mut().zip(&q[at..at + g.head_dim]) {
+                    *x = f32::from_bits(a.load(Ordering::Relaxed));
+                }
+            }
             let k_slice = &kv_cache[L::slot_range(kb, kv_len_max * g.head_dim)];
             let v_slice = &kv_cache[L::slot_range(vb, kv_len_max * g.head_dim)];
             if n == 1 {
                 L::attention_head(
                     kernel,
-                    &q_ro[q_off0..q_off0 + g.head_dim],
+                    &queries[..g.head_dim],
                     k_slice,
                     v_slice,
                     kv_len_max,
@@ -7425,8 +7847,8 @@ fn attention_pooled<L: KvLayout>(
                 L::attention_head_batch(
                     kernel,
                     n,
-                    &q_ro[q_off0..],
-                    g.d,
+                    &queries,
+                    g.head_dim,
                     k_slice,
                     v_slice,
                     &kv_lens[..n],
@@ -7442,15 +7864,14 @@ fn attention_pooled<L: KvLayout>(
                 let q_off = (t0 + i) * g.d + head * g.head_dim;
                 let o = &out[i * g.head_dim..(i + 1) * g.head_dim];
                 for (j, &val) in o.iter().enumerate() {
-                    staging[q_off + j].store(val.to_bits(), Ordering::Relaxed);
+                    to[q_off + j].store(val.to_bits(), Ordering::Relaxed);
                 }
             }
         }
     });
-    for p in 0..pairs {
-        let q_off = (p / g.n_heads) * g.d + (p % g.n_heads) * g.head_dim;
-        for (i, o) in q[q_off..q_off + g.head_dim].iter_mut().enumerate() {
-            *o = f32::from_bits(staging[q_off + i].load(Ordering::Relaxed));
+    if c == 1 {
+        for (q, staged) in q.iter().zip(to) {
+            q.store(staged.load(Ordering::Relaxed), Ordering::Relaxed);
         }
     }
     true
@@ -7562,6 +7983,17 @@ fn store_kv_rows<L: KvLayout>(
 const TASKS_PER_WORKER: usize = 4;
 /// Lower bound on rows per task, so task-claim overhead stays negligible.
 const MIN_ROWS_PER_TASK: usize = 16;
+/// Values of the queries of one attention group that a pool task holds on its
+/// stack: [`ATTN_MAX_BATCH`] heads of up to 512.
+const POOLED_QUERY_MAX: usize = 4096;
+
+/// [`WorkerPool::inline_work_threshold`] is in multiply-adds of a matvec; a
+/// per-row step is worth a round from this fraction of it in values.
+const ROW_STEP_SHARE: u64 = 64;
+
+/// Longest head whose rotary table a pool task holds on its stack.
+const POOLED_ROPE_MAX: usize = 512;
+
 /// Row-range alignment for pooled matmul/matvec tasks: the interleaved
 /// `Q4_0x4` / `Q8_0x4` kernels work on aligned groups of four rows.
 const ROW_GROUP: usize = 4;
@@ -7631,7 +8063,14 @@ fn matmul_pooled(
     // atomics or copy-back. Only used when the MATMUL_BATCH-sized tiles divide
     // evenly across the workers (hosted chunk 64 on 2/4 workers); smaller
     // kernel-default chunks keep the dynamically claimed row split below.
+    // K-quant rows are unpacked once for all tokens of a call, so they take
+    // the row split, where one task has every token.
+    let unpacked = matches!(
+        w.ty(),
+        GgmlType::Q4_K | GgmlType::Q6_K | GgmlType::Q4_Kx4 | GgmlType::Q6_Kx4
+    );
     if workers > 1
+        && !unpacked
         && tokens >= 16 * workers
         && tokens.is_multiple_of(16)
         && (tokens / 16).is_multiple_of(workers)
@@ -7709,8 +8148,13 @@ fn split_rows(
     // to ROW_GROUP rows and each kernel call covers as many whole row groups as
     // the stack buffer (MAX_PREFILL_BATCH * ROW_GROUP f32) allows. Keep the
     // original single-token decode tile unchanged (fit = 64).
+    // A kernel that interleaves the activations once a call gets more rows
+    // a call, at the price of a larger buffer on the worker's stack.
+    let wide = tokens > 1 && kernel.wants_wide_rows(w);
     let tile_f32 = if tokens == 1 {
         64
+    } else if wide {
+        WIDE_TILE_F32
     } else {
         MAX_PREFILL_BATCH * ROW_GROUP
     };
@@ -7730,20 +8174,123 @@ fn split_rows(
         } else {
             first + (ti * base + ti.min(rem) + base + usize::from(ti < rem)) * ROW_GROUP
         };
-        let mut r = start;
-        let mut buf = [0.0f32; MAX_PREFILL_BATCH * ROW_GROUP];
-        while r < end {
-            let n = core::cmp::min(local_rows, end - r);
-            let n_elems = tokens * n;
-            kernel.matmul(w, x, xq, xq_k, tokens, r..r + n, &mut buf[..n_elems]);
-            for t in 0..tokens {
-                for i in 0..n {
-                    shared[t * rows + r + i].store(buf[t * n + i].to_bits(), Ordering::Relaxed);
-                }
-            }
-            r += n;
-        }
+        let run = if wide {
+            row_task::<WIDE_TILE_F32>
+        } else {
+            row_task::<{ MAX_PREFILL_BATCH * ROW_GROUP }>
+        };
+        run(
+            kernel,
+            w,
+            x,
+            xq,
+            xq_k,
+            tokens,
+            rows,
+            start..end,
+            local_rows,
+            shared,
+        );
     });
+}
+
+/// Output values a [`row_task`] buffer holds for a kernel that wants wide
+/// row chunks (16 KiB).
+const WIDE_TILE_F32: usize = 4096;
+
+/// Rows `range` of one prompt matmul, `local_rows` a kernel call, through a
+/// stack buffer of `N` values into their places in `shared`.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn row_task<const N: usize>(
+    kernel: &dyn Backend,
+    w: &WeightMatrix<'_>,
+    x: &[f32],
+    xq: Option<&[u8]>,
+    xq_k: Option<&[u8]>,
+    tokens: usize,
+    rows: usize,
+    range: core::ops::Range<usize>,
+    local_rows: usize,
+    shared: &[AtomicU32],
+) {
+    let mut r = range.start;
+    let mut buf = [0.0f32; N];
+    while r < range.end {
+        let n = core::cmp::min(local_rows, range.end - r);
+        let n_elems = tokens * n;
+        kernel.matmul(w, x, xq, xq_k, tokens, r..r + n, &mut buf[..n_elems]);
+        for t in 0..tokens {
+            for i in 0..n {
+                shared[t * rows + r + i].store(buf[t * n + i].to_bits(), Ordering::Relaxed);
+            }
+        }
+        r += n;
+    }
+}
+
+/// The token-split prompt matmuls of several matrices reading the same
+/// activations (Q/K/V, gate/up) as one pool dispatch: a task is one matrix's
+/// 16-token slice, so the workers join once instead of once a matrix, and
+/// there are more tasks than workers to even them out. The same kernel calls
+/// as [`matmul_pooled`] makes for each. Returns `false`, having done nothing,
+/// where `matmul_pooled` would not split by tokens.
+#[allow(clippy::too_many_arguments, unsafe_code)]
+fn matmul_joined(
+    exec: &CpuExecutor<'_, dyn Backend + '_>,
+    pool: &dyn WorkerPool,
+    mats: &[&WeightMatrix<'_>],
+    x: &[f32],
+    xq: Option<&[u8]>,
+    tokens: usize,
+    outs: &mut [&mut [f32]],
+) -> bool {
+    let workers = pool.workers().max(1);
+    let n = mats.len();
+    let kernel = exec.kernel();
+    if workers == 1
+        || tokens < 16 * workers
+        || !tokens.is_multiple_of(16)
+        || !(tokens / 16).is_multiple_of(workers)
+        || !(2..=3).contains(&n)
+        || outs.len() != n
+        || mats.iter().any(|w| {
+            needs_q8_k(w.ty()) || kernel.takes_whole(w) || kernel.shares(w) || w.cols() == 0
+        })
+    {
+        return false;
+    }
+    let cols = mats[0].cols();
+    let qrow = cols / QK * Q8_0_BLOCK_BYTES;
+    let mut shared: [&[AtomicU32]; 3] = [&[]; 3];
+    for ((slot, out), w) in shared.iter_mut().zip(outs.iter_mut()).zip(mats) {
+        if w.cols() != cols || out.len() != tokens * w.rows() {
+            return false;
+        }
+        *slot = as_atomic_bits(out);
+    }
+    for _ in mats {
+        exec.record(OpKind::MatMul);
+    }
+    let slices = tokens / 16;
+    pool.run(n * slices, &|ti| {
+        // Matrix by matrix, so that the first tasks claimed are the first
+        // matrix's, the largest one for Q/K/V.
+        let (m, t0) = (ti / slices, ti % slices * 16);
+        let w = mats[m];
+        let rows = w.rows();
+        let slab = &shared[m][t0 * rows..(t0 + 16) * rows];
+        // SAFETY: `slab` is this task's own part of an exclusively borrowed
+        // `f32` slice (no other task has these matrix and tokens), viewed as
+        // cells; nothing else reads or writes it until `run` returns.
+        let slab = unsafe {
+            core::slice::from_raw_parts_mut(slab.as_ptr().cast::<f32>().cast_mut(), slab.len())
+        };
+        let xs = &x[t0 * cols..(t0 + 16) * cols];
+        let xqs = xq.map(|q| &q[t0 * qrow..(t0 + 16) * qrow]);
+        kernel.matmul(w, xs, xqs, None, 16, 0..rows, slab);
+    });
+    true
 }
 
 /// Rows per task for a fused single-token matvec over matrices with
@@ -8035,6 +8582,34 @@ impl<'m, 'a> Session<'m, 'a> {
         }
     }
 
+    /// The chunk [`prefill_batch_for`] picks, made smaller while its plan
+    /// does not fit `opts.max_bytes` or `largest_free_block`, with that
+    /// chunk's plan. At 16 the plan is returned as [`Session::plan`] would, for
+    /// the caller's admission gate to judge. Paged models keep 16.
+    pub fn plan_for_policy(
+        model: &Model<'_>,
+        opts: &SessionOptions,
+        model_bytes: u64,
+        workers: usize,
+        largest_free_block: Option<u64>,
+    ) -> Result<(usize, SessionPlan), InferenceError> {
+        let mut batch = match model.paged_frame_bytes {
+            Some(_) => PREFILL_BATCH,
+            None => prefill_batch_for(model_bytes, model.config.n_layers, workers),
+        };
+        while batch > PREFILL_BATCH {
+            if let Ok(plan) = Self::plan_with_prefill_batch(model, opts, batch) {
+                if memory::admit_session_plan(&plan, Some(opts.max_bytes), largest_free_block)
+                    .is_ok()
+                {
+                    return Ok((batch, plan));
+                }
+            }
+            batch -= PREFILL_BATCH;
+        }
+        Ok((batch, Self::plan(model, opts)?))
+    }
+
     /// Creates a session with the kernel default prefill chunk size (16).
     pub fn new(model: &'m Model<'a>, opts: SessionOptions) -> Result<Self, InferenceError> {
         Self::new_with_prefill_batch(model, opts, PREFILL_BATCH)
@@ -8078,6 +8653,7 @@ impl<'m, 'a> Session<'m, 'a> {
                 node_ops_per_backend: [0; MAX_BACKENDS],
                 matmul_ops_per_backend: [0; MAX_BACKENDS],
                 lost: false,
+                skip_output: false,
                 media: None,
             });
         }
@@ -8149,6 +8725,7 @@ impl<'m, 'a> Session<'m, 'a> {
             node_ops_per_backend: [0; MAX_BACKENDS],
             matmul_ops_per_backend: [0; MAX_BACKENDS],
             lost: false,
+            skip_output: false,
             media: None,
         })
     }
@@ -8981,17 +9558,32 @@ impl<'m, 'a> Session<'m, 'a> {
     /// Tokens are processed in chunks of [`PREFILL_BATCH`]: projections and
     /// FFN matmuls use the backend's batched `matmul` (weights streamed once
     /// per chunk), attention uses the vectorised per-head `attention_head`,
-    /// and the output projection runs only for the last completed token of
-    /// each chunk (intermediate logits are never observable). `StepHook` is
+    /// and the output projection runs only for the last token of the prompt
+    /// (intermediate logits are never observable). `StepHook` is
     /// called before each layer of the chunk while it is computed (one call
     /// per layer, interleaved with the forward pass), so a thermal/UI check
     /// sees state between layers rather than once per chunk. Cancellation
     /// commits earlier completed chunks; the interrupted chunk is discarded
     /// and retried from its start, matching the single-token contract at
-    /// chunk granularity.
+    /// chunk granularity. After a cancelled call `logits()` is unspecified
+    /// until the rest of the prompt has been processed.
     pub fn prefill(
         &mut self,
         tokens: &[u32],
+        backend: &dyn Backend,
+        pool: &dyn WorkerPool,
+        hook: &mut dyn StepHook,
+    ) -> Result<(), InferenceError> {
+        self.prefill_part(tokens, true, backend, pool, hook)
+    }
+
+    /// [`Self::prefill`] for a part of a prompt. With `last` false more of the
+    /// prompt follows, so models that can skip the output layer do, and
+    /// `logits()` is unspecified until a call with `last` set.
+    pub fn prefill_part(
+        &mut self,
+        tokens: &[u32],
+        last: bool,
         backend: &dyn Backend,
         pool: &dyn WorkerPool,
         hook: &mut dyn StepHook,
@@ -9018,7 +9610,7 @@ impl<'m, 'a> Session<'m, 'a> {
             while done < tokens.len() {
                 let chunk_len = core::cmp::min(self.prefill_batch, tokens.len() - done);
                 let base_pos = self.pos;
-                let last = done + chunk_len == tokens.len();
+                let last = last && done + chunk_len == tokens.len();
                 self.forward_qwen35(
                     &tokens[done..done + chunk_len],
                     PlacementPhase::Prefill,
@@ -9041,7 +9633,7 @@ impl<'m, 'a> Session<'m, 'a> {
             if self.model.is_lfm3() {
                 self.forward_lfm3(
                     &tokens[done..done + chunk_len],
-                    done + chunk_len == tokens.len(),
+                    last && done + chunk_len == tokens.len(),
                     backend,
                     pool,
                     &mut |layer| hook.between_layers(layer),
@@ -9050,7 +9642,8 @@ impl<'m, 'a> Session<'m, 'a> {
                 self.pos += chunk_len;
                 continue;
             }
-            self.forward(
+            self.skip_output = !(last && done + chunk_len == tokens.len());
+            let r = self.forward(
                 &tokens[done..done + chunk_len],
                 PlacementPhase::Prefill,
                 base_pos,
@@ -9058,7 +9651,9 @@ impl<'m, 'a> Session<'m, 'a> {
                 pool,
                 &mut |layer| hook.between_layers(layer),
                 None,
-            )?;
+            );
+            self.skip_output = false;
+            r?;
             self.pos = base_pos + chunk_len;
             done += chunk_len;
         }
@@ -9565,6 +10160,7 @@ impl<'m, 'a> Session<'m, 'a> {
                 head_out: &mut *head_out,
                 moe: None,
                 moe_out: &mut [],
+                done_to: None,
             };
             let (layer_graph, layer_plan) = if c == 1 {
                 (&graphs.decode_layer, &graphs.decode_layer_plan)
@@ -9595,6 +10191,9 @@ impl<'m, 'a> Session<'m, 'a> {
             }
         }
 
+        if self.skip_output {
+            return Ok(());
+        }
         let last = c - 1;
         let output_weight = *model.output.resident().ok_or_else(graph_error)?;
         let mut head_exec = LlamaHeadExecutor {
@@ -9749,6 +10348,7 @@ impl<'m, 'a> Session<'m, 'a> {
                 head_out: &mut *head_out,
                 moe: Some(&layer.moe),
                 moe_out: &mut *moe_out,
+                done_to: None,
             };
             let (layer_graph, layer_plan) = if c == 1 {
                 (&graphs.decode_layer, &graphs.decode_layer_plan)
@@ -10517,15 +11117,7 @@ impl<'m, 'a> Session<'m, 'a> {
                     head_out,
                 ),
                 KvStorage::Q8_0(kv) => attention_forward::<Q8Layout>(
-                    &exec,
-                    pool,
-                    &geom,
-                    c,
-                    q,
-                    kv,
-                    scores,
-                    staging.as_slice(),
-                    head_out,
+                    &exec, pool, &geom, c, q, kv, scores, staging, head_out,
                 ),
             }
 
@@ -10879,6 +11471,48 @@ mod plan_tests {
                 requested: plan.total_bytes()
             }
         );
+    }
+
+    #[test]
+    fn prefill_batch_shrinks_with_layer_size_and_fewer_workers() {
+        let mib = 1u64 << 20;
+        assert_eq!(prefill_batch_for(500 * mib, 24, 4), 64);
+        assert_eq!(prefill_batch_for(1200 * mib, 24, 4), 32);
+        assert_eq!(prefill_batch_for(2500 * mib, 32, 4), 16);
+        assert_eq!(prefill_batch_for(8000 * mib, 40, 4), 16);
+        assert_eq!(prefill_batch_for(500 * mib, 24, 1), 16);
+        assert_eq!(
+            prefill_batch_for(500 * mib, 24, 8),
+            prefill_batch_for(500 * mib, 24, 4)
+        );
+        assert_eq!(prefill_batch_for(u64::MAX, 0, 0), 16);
+    }
+
+    #[test]
+    fn policy_plan_is_what_is_allocated_and_falls_back_to_16() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let Some(path) = model_path(&root, "qwen3.5-0.8b-q4_0.gguf") else {
+            std::println!("skipping policy plan test: model not found");
+            return;
+        };
+        let bytes = std::fs::read(&path).unwrap();
+        let gguf = Gguf::parse(&bytes, &Limits::default()).unwrap();
+        let model = Model::load(&gguf).unwrap();
+        let mut opts = SessionOptions {
+            kv_type: crate::KvType::F32,
+            context_len: 512,
+            max_bytes: u64::MAX,
+        };
+        let size = bytes.len() as u64;
+        let (batch, plan) = Session::plan_for_policy(&model, &opts, size, 4, None).unwrap();
+        assert_eq!(batch, 64);
+        let session = Session::new_with_prefill_batch(&model, opts, batch).unwrap();
+        assert_eq!(session.memory().scratch_bytes, plan.scratch_bytes());
+        assert_eq!(session.memory().kv_cache_bytes, plan.state_bytes());
+        // Room for 16 only.
+        opts.max_bytes = Session::plan(&model, &opts).unwrap().total_bytes();
+        let (batch, plan) = Session::plan_for_policy(&model, &opts, size, 4, None).unwrap();
+        assert_eq!((batch, plan.total_bytes()), (16, opts.max_bytes));
     }
 
     #[test]

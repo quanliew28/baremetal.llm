@@ -129,10 +129,16 @@ pub enum DType {
     Q3_K,
     /// Ternary super-block; pairs with `Q8_K` activations.
     TQ1_0,
+    /// Interleaved four-row group layout of repacked Q4_K weights (same bytes
+    /// per row and block as Q4_K, rows not individually contiguous). Declared
+    /// last so existing [`Self::bit`] values do not move.
+    Q4_Kx4,
+    /// The same for repacked Q6_K weights.
+    Q6_Kx4,
 }
 
 impl DType {
-    pub const ALL: [DType; 12] = [
+    pub const ALL: [DType; 14] = [
         Self::F32,
         Self::F16,
         Self::Q4_0,
@@ -145,6 +151,8 @@ impl DType {
         Self::Q2_K,
         Self::Q3_K,
         Self::TQ1_0,
+        Self::Q4_Kx4,
+        Self::Q6_Kx4,
     ];
 
     /// Whether this is a weight dtype consumed with `Q8_K` activations.
@@ -173,6 +181,8 @@ impl DType {
             Self::Q2_K => "Q2_K",
             Self::Q3_K => "Q3_K",
             Self::TQ1_0 => "TQ1_0",
+            Self::Q4_Kx4 => "Q4_Kx4",
+            Self::Q6_Kx4 => "Q6_Kx4",
         }
     }
 
@@ -191,6 +201,8 @@ impl DType {
             Self::Q2_K => GgmlType::Q2_K,
             Self::Q3_K => GgmlType::Q3_K,
             Self::TQ1_0 => GgmlType::TQ1_0,
+            Self::Q4_Kx4 => GgmlType::Q4_Kx4,
+            Self::Q6_Kx4 => GgmlType::Q6_Kx4,
         }
     }
 
@@ -208,6 +220,8 @@ impl DType {
             GgmlType::Q2_K => Self::Q2_K,
             GgmlType::Q3_K => Self::Q3_K,
             GgmlType::TQ1_0 => Self::TQ1_0,
+            GgmlType::Q4_Kx4 => Self::Q4_Kx4,
+            GgmlType::Q6_Kx4 => Self::Q6_Kx4,
         }
     }
 }
@@ -261,17 +275,38 @@ pub const fn validate_matmul_contract(
             BackendError::InvalidArgument("quantized activation requires quantized weights"),
         ),
         (
-            DType::Q4_K | DType::Q5_K | DType::Q6_K | DType::Q2_K | DType::Q3_K | DType::TQ1_0,
+            DType::Q4_K
+            | DType::Q5_K
+            | DType::Q6_K
+            | DType::Q4_Kx4
+            | DType::Q6_Kx4
+            | DType::Q2_K
+            | DType::Q3_K
+            | DType::TQ1_0,
             MatMulActivation::Q8_KQuantized,
         ) => Ok(()),
         (
-            DType::Q4_K | DType::Q5_K | DType::Q6_K | DType::Q2_K | DType::Q3_K | DType::TQ1_0,
+            DType::Q4_K
+            | DType::Q5_K
+            | DType::Q6_K
+            | DType::Q4_Kx4
+            | DType::Q6_Kx4
+            | DType::Q2_K
+            | DType::Q3_K
+            | DType::TQ1_0,
             MatMulActivation::F32,
         ) => Err(BackendError::InvalidArgument(
             "K-quant matmul requires Q8_K activation, not f32",
         )),
         (
-            DType::Q4_K | DType::Q5_K | DType::Q6_K | DType::Q2_K | DType::Q3_K | DType::TQ1_0,
+            DType::Q4_K
+            | DType::Q5_K
+            | DType::Q6_K
+            | DType::Q4_Kx4
+            | DType::Q6_Kx4
+            | DType::Q2_K
+            | DType::Q3_K
+            | DType::TQ1_0,
             MatMulActivation::Q8_0Quantized,
         ) => Err(BackendError::InvalidArgument(
             "K-quant matmul requires Q8_K activation, not Q8_0",

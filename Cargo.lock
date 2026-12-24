@@ -162,6 +162,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "exec-planner"
+version = "0.1.0"
+
+[[package]]
 name = "fb-drivers"
 version = "0.1.0"
 dependencies = [
@@ -460,6 +464,7 @@ dependencies = [
  "backend-scalar",
  "benchmark",
  "compute",
+ "exec-planner",
  "gpu-offload",
  "inference-core",
  "kgsl",

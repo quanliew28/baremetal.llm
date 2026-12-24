@@ -90,6 +90,7 @@ impl BootModel {
 pub struct RepackProofs {
     pub q4_0x4: Option<inference_core::Q4x4Repacked>,
     pub q8_0x4: Option<inference_core::Q8x4Repacked>,
+    pub kx4: Option<inference_core::KRepacked>,
 }
 
 /// True when Q4_0/Q8_0 weights should be interleaved at load: the DotProd
@@ -98,6 +99,14 @@ pub fn repack_enabled(platform: &KernelPlatform) -> bool {
     let off = platform
         .bootargs()
         .is_some_and(|args| args.split_whitespace().any(|a| a == "bmllm.repack=off"));
+    // `bmllm.gemm4x4=off`: the 8-token `Q4_0x4` / `Q8_0x4` prompt kernels
+    // (same results). Read here because every load path asks this first.
+    if platform
+        .bootargs()
+        .is_some_and(|args| args.split_whitespace().any(|a| a == "bmllm.gemm4x4=off"))
+    {
+        backend_aarch64::set_x4_interleaved(false);
+    }
     platform.info.cpu_features.dotprod && !off
 }
 
@@ -137,9 +146,26 @@ pub fn repack_buffers(
     } else {
         None
     };
+    // Q4_K and Q6_K likewise; an accelerator that wants plain Q8_0 reads the
+    // file's K layouts too.
+    let kx4 = if q8_enabled {
+        let t0 = clock.now_ns();
+        let proof = inference_core::repack_kx4(shards, &limits, &mut || true)
+            .map_err(|e| format!("repack {:?}", e))?;
+        println!(
+            "BMLLM: REPACK kx4 tensors={} bytes={} ms={}",
+            proof.tensors(),
+            proof.bytes,
+            clock.now_ns().saturating_sub(t0) / 1_000_000
+        );
+        Some(proof)
+    } else {
+        None
+    };
     Ok(Some(RepackProofs {
         q4_0x4: Some(q4),
         q8_0x4: q8,
+        kx4,
     }))
 }
 
@@ -201,6 +227,30 @@ fn from_file(
     Ok((model, timing))
 }
 
+/// The loader's estimate, redone for the prefill chunk the session will
+/// take (the loader assumes 16). Keeps the loader's if the header cannot be
+/// read again.
+fn session_estimate(
+    store: &mut dyn FileStore,
+    path: &str,
+    workers: usize,
+    loaded: MemoryEstimate,
+) -> MemoryEstimate {
+    let Ok(info) = model_store::inspect_file(store, path, &model_store::InspectLimits::default())
+    else {
+        return loaded;
+    };
+    let cap = KERNEL_ESTIMATE_CONTEXT_CAP;
+    let context_len = info
+        .context_len
+        .map_or(cap, |max| max.min(cap as u64) as usize);
+    let layers = info.layers.unwrap_or(0) as usize;
+    let batch = crate::prefill_batch(info.file_size, layers, workers);
+    let runtime = model_store::RuntimeConfig::new(context_len, INFERENCE_RESERVE)
+        .with_prefill_batch(batch);
+    model_store::estimate(&info, &runtime).unwrap_or(loaded)
+}
+
 #[cfg(not(feature = "alioth"))]
 fn load_from_disk(
     platform: &KernelPlatform,
@@ -235,7 +285,11 @@ fn load_from_disk(
             policy,
         );
         timing.read_verify_ns = clock.now_ns().saturating_sub(t_mounted);
-        result
+        result.map(|(model, integrity, estimate)| {
+            let workers = platform_api::WorkerPool::workers(&platform.workers);
+            let estimate = session_estimate(store, path, workers, estimate);
+            (model, integrity, estimate)
+        })
     }) {
         Ok(Ok((model, integrity, estimate))) => Ok((model, integrity, estimate, timing)),
         Ok(Err(err)) => Err(err.to_string()),
@@ -275,7 +329,11 @@ fn load_from_disk(
             policy,
         );
         timing.read_verify_ns = clock.now_ns().saturating_sub(t_mounted);
-        result
+        result.map(|(model, integrity, estimate)| {
+            let workers = platform_api::WorkerPool::workers(&platform.workers);
+            let estimate = session_estimate(store, path, workers, estimate);
+            (model, integrity, estimate)
+        })
     }) {
         Ok(Ok((model, integrity, estimate))) => Ok((model, integrity, estimate, timing)),
         Ok(Err(err)) => Err(err.to_string()),

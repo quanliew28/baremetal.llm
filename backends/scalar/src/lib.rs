@@ -208,12 +208,43 @@ pub fn dot_row_q4_k(w: &[u8], x: &[u8]) -> f32 {
     for b in 0..nb {
         let wb = &w[b * Q4_K_BLOCK_BYTES..(b + 1) * Q4_K_BLOCK_BYTES];
         let xb = &x[b * Q8_K_BLOCK_BYTES..(b + 1) * Q8_K_BLOCK_BYTES];
-        let (qsum, bias) = dot_block_q4_k_integers(wb, xb);
-        let yd = read_f32(xb, 0);
-        let wd = f16_to_f32(u16::from_le_bytes([wb[0], wb[1]])) * yd;
-        let wmin = f16_to_f32(u16::from_le_bytes([wb[2], wb[3]])) * yd;
-        sumf += wd * (qsum as f32);
-        sumf -= wmin * (bias as f32);
+        add_block_q4_k(&mut sumf, wb, xb);
+    }
+    sumf
+}
+
+/// One `Q4_K` super-block's two f32 updates of a row's sum.
+fn add_block_q4_k(sumf: &mut f32, wb: &[u8], xb: &[u8]) {
+    let (qsum, bias) = dot_block_q4_k_integers(wb, xb);
+    let yd = read_f32(xb, 0);
+    let wd = f16_to_f32(u16::from_le_bytes([wb[0], wb[1]])) * yd;
+    let wmin = f16_to_f32(u16::from_le_bytes([wb[2], wb[3]])) * yd;
+    *sumf += wd * (qsum as f32);
+    *sumf -= wmin * (bias as f32);
+}
+
+/// One `Q6_K` super-block's f32 update of a row's sum.
+fn add_block_q6_k(sumf: &mut f32, wb: &[u8], xb: &[u8]) {
+    let qsum = dot_block_q6_k_integers(wb, xb);
+    let yd = read_f32(xb, 0);
+    let wd = f16_to_f32(u16::from_le_bytes([wb[208], wb[209]])) * yd;
+    *sumf += wd * (qsum as f32);
+}
+
+/// Row `r` of a `Q4_Kx4` or `Q6_Kx4` matrix against one `Q8_K` row: each
+/// block is put back into the GGUF layout, then summed as for the plain type.
+fn dot_row_kx4(w: &WeightMatrix<'_>, r: usize, x: &[u8]) -> f32 {
+    let mut sumf = 0.0f32;
+    for (b, xb) in x.chunks_exact(Q8_K_BLOCK_BYTES).enumerate() {
+        if w.ty() == GgmlType::Q4_Kx4 {
+            let mut wb = [0u8; Q4_K_BLOCK_BYTES];
+            w.k_block(r, b, &mut wb);
+            add_block_q4_k(&mut sumf, &wb, xb);
+        } else {
+            let mut wb = [0u8; Q6_K_BLOCK_BYTES];
+            w.k_block(r, b, &mut wb);
+            add_block_q6_k(&mut sumf, &wb, xb);
+        }
     }
     sumf
 }
@@ -246,10 +277,7 @@ pub fn dot_row_q6_k(w: &[u8], x: &[u8]) -> f32 {
     for b in 0..nb {
         let wb = &w[b * Q6_K_BLOCK_BYTES..(b + 1) * Q6_K_BLOCK_BYTES];
         let xb = &x[b * Q8_K_BLOCK_BYTES..(b + 1) * Q8_K_BLOCK_BYTES];
-        let qsum = dot_block_q6_k_integers(wb, xb);
-        let yd = read_f32(xb, 0);
-        let wd = f16_to_f32(u16::from_le_bytes([wb[208], wb[209]])) * yd;
-        sumf += wd * (qsum as f32);
+        add_block_q6_k(&mut sumf, wb, xb);
     }
     sumf
 }
@@ -508,6 +536,13 @@ impl Backend for Scalar {
                         s += dot_block_q8_0(&w.q8_0_block(r, b), xb);
                     }
                     *o = s;
+                }
+            }
+            GgmlType::Q4_Kx4 | GgmlType::Q6_Kx4 => {
+                let xq = x.q8_k.expect("K-quant matvec requires Q8_K activation");
+                assert_eq!(xq.len(), w.cols() / QK_K * Q8_K_BLOCK_BYTES);
+                for (o, r) in out.iter_mut().zip(rows) {
+                    *o = dot_row_kx4(w, r, xq);
                 }
             }
             GgmlType::Q4_K

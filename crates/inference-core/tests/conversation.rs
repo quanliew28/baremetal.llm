@@ -263,7 +263,12 @@ fn three_turn_conversation_matches_fresh_full_sequence() {
                 fresh
                     .prefill(&prefix, &backend, &pool, &mut NoHook)
                     .unwrap();
-                assert_logits_eq(conv.session(), &fresh);
+                // The scores are only worked out at the end of a prompt.
+                if conv.has_pending_prefill() {
+                    assert_eq!(conv.session().position(), fresh.position());
+                } else {
+                    assert_logits_eq(conv.session(), &fresh);
+                }
             }
             assert_eq!(prefilled, user.len());
             assert_eq!(conv.prefill_step(4).unwrap(), 0);

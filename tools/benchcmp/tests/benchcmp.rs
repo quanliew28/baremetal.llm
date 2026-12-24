@@ -421,6 +421,10 @@ fn roundtrip_benchmark_to_json_is_parsed_by_benchcmp() {
         failure: None,
         provenance: benchmark::provenance::Provenance::all_unavailable("synthetic roundtrip"),
         workload: None,
+        kv_type: None,
+        prefill_batch: None,
+        prefill_workers: None,
+        decode_workers: None,
     };
     let text = to_json(&rec);
     let parsed = Record::from_json_str("roundtrip.json", &text).expect("benchcmp parses to_json");

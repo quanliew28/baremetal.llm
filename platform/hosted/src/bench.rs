@@ -1,13 +1,14 @@
 //! `bmllm bench` — hosted benchmark CLI writing schema-v2 JSON.
 //! OWNER: Agent F.
 
+use crate::tune::Asked;
 use backend_aarch64::Aarch64;
 use backend_scalar::Scalar;
 use benchmark::alloc_counter::CountingAlloc;
 use benchmark::json::to_json;
 use benchmark::prompt::build_prompt;
 use benchmark::provenance::ProvenanceField;
-use benchmark::runner::{build_record, run_with_prefill_batch, RecordMeta, RunEnv, RunOutput};
+use benchmark::runner::{build_record, run_stepper, BenchStepper, RecordMeta, RunEnv, RunOutput};
 use benchmark::sha256::Sha256;
 use benchmark::stats::summarize;
 use benchmark::{
@@ -18,7 +19,8 @@ use compute::Backend;
 use inference_core::{Model, NoHook, SamplerConfig};
 use model_format::{Gguf, Limits, MetaValue};
 use model_store::ModelIdentity;
-use platform_api::{Clock, ModelStore};
+use platform_api::{Clock, ModelStore, WorkerPool, WorkerStat};
+use platform_hosted::placement::PhaseWorkers;
 use platform_hosted::{
     detect_cpu_features, platform_info, FileModelStore, HostClock, HostCpuTopology, ThreadPool,
 };
@@ -45,11 +47,18 @@ usage:
           [--prefill-backend cpu|gpu|share|auto] [--decode-backend ...]
           [--prefill-gpu-share PERCENT] [--decode-gpu-share PERCENT]
           [--gpu-balance] [--affinity auto|fast|none] [--worker-spin US]
+          [--prefill-workers N] [--decode-workers N] [--batch 16..128]
+          [--cpus auto|all|topN|LIST] [--pin] [--tuned FILE] [--worker-stats]
+          [--kv f32|f16|q8_0]
           [--gpu-ternary tq1|t2|auto] [--gpu-loads texel|global|texel-batches]
   --gpu runs the large matmuls on an Adreno 650 (see bmllm --help); the record
   then names the backend a650-kgsl+cpu. Check the `gpu:` line on stderr: a run
   that fell back to the CPU is not a GPU measurement.
-  --repack interleaves Q4_0/Q8_0 weights at load, as the Android app and the
+  --cpus binds to CPUs picked from the topology, fastest first; --pin gives
+  each worker its own, the caller the fastest. --batch: prefill chunk
+  (default 64). --tuned FILE: a `bmllm tune` profile. --worker-stats: each
+  worker's tasks, busy and waiting time on stderr.
+  --repack interleaves Q4_0/Q8_0/Q4_K/Q6_K weights at load, as the Android app and the
   bare-metal kernel do by default on DotProd CPUs; the record names the layout.
   Desktop hosted measurements are EvidenceLevel::HostDevelopment, never
   hardware claims. Android-targeted hosted builds record PhysicalDevice with
@@ -154,6 +163,10 @@ struct BenchOpts {
     stop_at_eos: bool,
     repack: bool,
     gpu: platform_hosted::gpu::GpuOptions,
+    asked: Asked,
+    worker_stats: bool,
+    /// `F32` unless `--kv` says otherwise.
+    kv_type: inference_core::KvType,
     help: bool,
 }
 
@@ -173,6 +186,9 @@ impl Default for BenchOpts {
             stop_at_eos: false,
             repack: false,
             gpu: Default::default(),
+            asked: Asked::default(),
+            worker_stats: false,
+            kv_type: inference_core::KvType::F32,
             help: false,
         }
     }
@@ -227,7 +243,12 @@ fn parse_opts(args: &[String]) -> Result<BenchOpts, String> {
             }
             "--stop-at-eos" => o.stop_at_eos = true,
             "--repack" => o.repack = true,
+            "--batch" => o.asked.batch = Some(parse_usize(a, &take(a)?)?),
+            "--tuned" => o.asked.tuned = Some(take(a)?),
+            "--worker-stats" => o.worker_stats = true,
+            "--kv" => o.kv_type = crate::parse_kv_type(&take(a)?)?,
             flag if o.gpu.flag(flag, &mut || take(flag))? => {}
+            flag if o.asked.placement.flag(flag, &mut || take(flag))? => {}
             other => return Err(format!("unknown bench option: {other}\n{USAGE}")),
         }
         i += 1;
@@ -251,7 +272,7 @@ fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(benchmark::sha256::hex(&hasher.finalize()))
 }
 
-fn detect_quantization(gguf: &Gguf<'_>) -> String {
+pub fn detect_quantization(gguf: &Gguf<'_>) -> String {
     let mut names: BTreeSet<String> = BTreeSet::new();
     for t in gguf.tensors() {
         names.insert(t.ty.name().to_ascii_lowercase());
@@ -336,6 +357,41 @@ fn engineering_summary(rec: &benchmark::BenchRecord) -> String {
     lines
 }
 
+/// One line per thread; thread 0 is the caller, whose waiting is the time the
+/// last worker finished after it ran out of tasks.
+fn print_worker_stats(pool: &ThreadPool) {
+    let mut stats = [WorkerStat::default(); 64];
+    let n = pool.worker_stats(&mut stats);
+    for s in &stats[..n] {
+        eprintln!(
+            "worker {}: runs={} tasks={} busy_ms={:.1} wait_ms={:.1}",
+            s.worker,
+            s.runs,
+            s.tasks,
+            s.busy_ns.unwrap_or(0) as f64 / 1e6,
+            s.wait_ns.unwrap_or(0) as f64 / 1e6
+        );
+    }
+}
+
+/// The benchmark prompt of `len` tokens.
+pub fn corpus_prompt(tokenizer: &tokenizer::Tokenizer, len: usize) -> Result<Vec<u32>, String> {
+    let mut corpus_tokens = Vec::new();
+    let max_corpus_tokens = CORPUS.len().saturating_mul(8).saturating_add(64);
+    tokenizer
+        .encode(CORPUS, false, max_corpus_tokens, &mut corpus_tokens)
+        .map_err(|e| format!("corpus tokenize error: {e:?}"))?;
+    if corpus_tokens.is_empty() {
+        return Err("benchmark corpus tokenized to zero tokens".to_string());
+    }
+    let bos = if tokenizer.add_bos {
+        tokenizer.bos
+    } else {
+        None
+    };
+    Ok(build_prompt(&corpus_tokens, bos, len))
+}
+
 pub fn run(args: &[String]) -> Result<(), String> {
     let opts = parse_opts(args)?;
     if opts.help {
@@ -397,6 +453,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
     } else {
         None
     };
+    // With `--repack`, Q4_K and Q6_K too unless `BMLLM_KREPACK=0`.
+    let k_proof = if proofs.is_some() && platform_hosted::krepack_enabled() {
+        let mut shards = [&mut repacked_bytes[..]];
+        let p = inference_core::repack_kx4(&mut shards, &limits, &mut || true)
+            .map_err(|e| format!("repack error: {e:?}"))?;
+        Some(p)
+    } else {
+        None
+    };
     let bytes: &[u8] = if proofs.is_some() {
         &repacked_bytes
     } else {
@@ -416,6 +481,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
             .map(|t| match t {
                 "q4_0" if q4.tensors() > 0 => "q4_0x4",
                 "q8_0" if q8.tensors() > 0 => "q8_0x4",
+                "q4_k" if k_proof.as_ref().is_some_and(|p| p.tensors() > 0) => "q4_kx4",
+                "q6_k" if k_proof.as_ref().is_some_and(|p| p.tensors() > 0) => "q6_kx4",
                 other => other,
             })
             .collect::<Vec<_>>()
@@ -433,22 +500,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
             .and_then(|()| model.adopt_q8_0x4(q8))
             .map_err(|e| format!("repack adopt error: {e:?}"))?;
     }
+    if let Some(p) = &k_proof {
+        model
+            .adopt_kx4(p)
+            .map_err(|e| format!("repack adopt error: {e:?}"))?;
+    }
     let model_load_ns = clock.now_ns().saturating_sub(load_t0);
 
-    let mut corpus_tokens = Vec::new();
-    let max_corpus_tokens = CORPUS.len().saturating_mul(8).saturating_add(64);
-    tokenizer
-        .encode(CORPUS, false, max_corpus_tokens, &mut corpus_tokens)
-        .map_err(|e| format!("corpus tokenize error: {e:?}"))?;
-    if corpus_tokens.is_empty() {
-        return Err("benchmark corpus tokenized to zero tokens".to_string());
-    }
-    let bos = if tokenizer.add_bos {
-        tokenizer.bos
-    } else {
-        None
-    };
-    let prompt_tokens = build_prompt(&corpus_tokens, bos, opts.prompt_tokens);
+    let prompt_tokens = corpus_prompt(&tokenizer, opts.prompt_tokens)?;
 
     let context_len = opts.ctx.unwrap_or(model.config.max_seq_len);
     let needed = prompt_tokens.len().saturating_add(opts.gen);
@@ -486,7 +545,20 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .flatten();
     let backend: &dyn Backend = gpu.as_ref().map_or(backend, |g| g.backend());
     let effective_backend = backend.name();
-    let workers = gpu_options.place(gpu.is_some(), opts.workers);
+    let asked = Asked {
+        workers: opts.workers,
+        ..opts.asked
+    };
+    let settled = crate::tune::settle(
+        &asked,
+        asked.tuned.as_deref().map(Path::new),
+        model_path,
+        &quantization,
+        backend.name(),
+    )?;
+    let chosen = settled.place(&mut gpu_options, gpu.is_some())?;
+    let placing = settled.placement.chooses_cpus();
+    let workers = chosen.threads();
 
     let cfg = BenchConfig {
         prompt_tokens: prompt_tokens.clone(),
@@ -499,7 +571,22 @@ pub fn run(args: &[String]) -> Result<(), String> {
         stop_at_eos: opts.stop_at_eos,
         ui_enabled: false,
     };
-    let pool = ThreadPool::new(workers);
+    let pool = settled.placement.start_pool(&chosen)?;
+    let phased = PhaseWorkers {
+        inner: backend,
+        pool: &pool,
+        prefill: chosen.prefill,
+        decode: chosen.decode,
+    };
+    let backend: &dyn Backend = if chosen.prefill == chosen.decode {
+        backend
+    } else {
+        &phased
+    };
+    eprintln!(
+        "workers: prefill={} decode={} batch={} cpus={:?} pin={}",
+        chosen.prefill, chosen.decode, settled.batch, chosen.cpus, settled.placement.pin
+    );
     if let Some(us) = gpu_options.worker_spin_us {
         pool.set_worker_spin(std::time::Duration::from_micros(u64::from(us)));
     }
@@ -545,14 +632,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut hook = NoHook;
     // Same prefill chunk as `bmllm run` (`HOSTED_PREFILL_BATCH`), so the
     // measured prefill is the one the chat path gets.
-    let mut rec = match run_with_prefill_batch(
-        &model,
-        &cfg,
-        &env,
-        &mut hook,
-        tokenizer.eos,
-        platform_hosted::HOSTED_PREFILL_BATCH,
-    ) {
+    let stepper = BenchStepper::new(&model, &cfg, tokenizer.eos)
+        .with_prefill_batch(settled.batch)
+        .with_kv_type(opts.kv_type);
+    eprintln!("kv_type: {}", opts.kv_type.name());
+    let mut rec = match run_stepper(stepper, &env, &mut hook) {
         Ok(out) => build_record(meta, &cfg, out),
         Err(e) => {
             let mut r = build_record(meta, &cfg, RunOutput::default());
@@ -561,6 +645,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     };
     rec.backend = effective_backend.to_string();
+    // Also for a run that failed before the engine reported them.
+    rec.kv_type = Some(opts.kv_type.name().to_string());
+    rec.prefill_batch = u32::try_from(settled.batch).ok();
+    rec.prefill_workers = u32::try_from(chosen.prefill).ok();
+    rec.decode_workers = u32::try_from(chosen.decode).ok();
+    if opts.worker_stats {
+        print_worker_stats(&pool);
+    }
     // The record names the backend chosen before the run.
     if gpu.as_ref().is_some_and(platform_hosted::gpu::Gpu::off) && rec.failure.is_none() {
         rec.failure = Some("the GPU was turned off during the run".to_string());
@@ -595,9 +687,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
     rec.provenance.set_backend(Some(effective_backend));
     rec.provenance.set_backend_fallback(Some(backend_fallback));
     rec.provenance.set_weight_layout(Some(&weight_layout));
-    rec.provenance.cpu_affinity = ProvenanceField::unavailable(
-        "cores are set for the whole process if at all (--affinity); this record does not say",
-    );
+    rec.provenance.cpu_affinity = if placing {
+        ProvenanceField::measured(format!(
+            "cpus {:?}, pin {}, prefill {} and decode {} workers",
+            chosen.cpus, settled.placement.pin, chosen.prefill, chosen.decode
+        ))
+    } else {
+        ProvenanceField::unavailable(
+            "cores are set for the whole process if at all (--affinity); this record does not say",
+        )
+    };
     rec.provenance.thermal_sensor = ProvenanceField::unavailable(
         "hosted bench RunEnv has no thermal sensor configured (thermal: None)",
     );

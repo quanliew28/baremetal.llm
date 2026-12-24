@@ -126,6 +126,9 @@ impl MatvecCase {
                 }
                 v
             }
+            GgmlType::Q4_Kx4 | GgmlType::Q6_Kx4 => {
+                panic!("the interleaved K layouts are not benchmarked here")
+            }
             GgmlType::Q4_0x4 => {
                 // Same weights as the Q4_0 case of this seed, repacked.
                 let mut v = Self::new(GgmlType::Q4_0, rows, cols, seed).data;
@@ -254,6 +257,8 @@ impl MatvecCase {
             GgmlType::Q4_K
             | GgmlType::Q5_K
             | GgmlType::Q6_K
+            | GgmlType::Q4_Kx4
+            | GgmlType::Q6_Kx4
             | GgmlType::Q2_K
             | GgmlType::Q3_K
             | GgmlType::TQ1_0 => self.xq_k.len(),

@@ -52,6 +52,20 @@ fn zero_allocations_per_token() {
         .unwrap();
     session.decode(432, &backend, &pool, &mut NoHook).unwrap();
 
+    // A pool thread frees its start-up data when it is first scheduled, which
+    // can be after the warm-up on a busy machine. Wait until the count rests.
+    let mut live = ALLOC.live_bytes();
+    let mut quiet = 0;
+    for _ in 0..500 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let now = ALLOC.live_bytes();
+        quiet = if now == live { quiet + 1 } else { 0 };
+        live = now;
+        if quiet == 10 {
+            break;
+        }
+    }
+
     session.reset();
     let live_before = ALLOC.live_bytes();
     let calls_before = ALLOC.alloc_calls();

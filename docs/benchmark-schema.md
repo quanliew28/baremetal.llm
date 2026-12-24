@@ -49,6 +49,10 @@ bytes. Temperature is millicelsius (`°C * 1000`). CPU frequency is kHz.
 | `evidence` | string enum | `host-development`, `emulated` (QEMU), `physical-device`. Never upgrade a record's evidence level. Host/QEMU are never hardware claims. |
 | `failure` | string \| null | `null` on success; short failure description otherwise. Android runner unavailable records use `"unavailable: <reason>"` with `runs: []`. Runner cancellation sets `"cancelled"` in `build_record`; when a thermal guard terminated the run, the kernel records `"thermal stop: <ThermalReason>"` (for example `OverTemperature`, `RapidRise`, `SensorLost`, `TimeBudget`) via `runner::note_thermal_stop`. |
 | `workload` | object \| null | Additive Phase 18 workload descriptor (optional; `null` in legacy records): `{ "name", "runner", "variant", "affinity", "load_mode", "thermal_precondition", "battery_precondition" }`, each string or `null`. `load_mode` is `"cold"` or `"warm"`. Comparable work identity stays in `model_sha256`, `quantization`, `config.prompt_tokens`, `config.context_len` and `config.output_tokens`. |
+| `kv_type` | string \| null | K/V cache type: `f32`, `f16` or `q8_0`. This and the next three fields are additive (schema version unchanged): older records omit them, older readers ignore them. |
+| `prefill_batch` | integer \| null | Prompt tokens the session computes at once. |
+| `prefill_workers` | integer \| null | Threads reading the prompt, the caller included. |
+| `decode_workers` | integer \| null | Threads writing the reply. |
 
 ## `config` object
 

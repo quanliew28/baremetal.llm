@@ -36,6 +36,7 @@ use crate::{
     KvStorage, MemoryUsage, PlacementMode, PlacementPhase, PlacementPolicy, Q8Layout, RealGraph,
     SessionBufferClass, SessionOptions, SessionPlan, ShapeGraph, TemplateSizing,
 };
+use crate::{as_atomic_bits, ATTN_MAX_BATCH};
 
 fn oom() -> InferenceError {
     InferenceError::OutOfMemoryBudget {
@@ -233,6 +234,58 @@ fn rotated_row<'s>(
     };
     let dst = buf.get_mut(..src.len())?;
     rotate_row(src, dst, rotation).then_some(dst)
+}
+
+/// Rounds the rows of `x` to `Q8_K` (or `Q8_0`) rows of `qrow` bytes, sharing
+/// a chunk's rows out over the pool. Rows are independent.
+pub(crate) fn quantize_rows_pooled<B: Backend + ?Sized>(
+    exec: &CpuExecutor<'_, B>,
+    pool: &dyn WorkerPool,
+    x: &[f32],
+    cols: usize,
+    qrow: usize,
+    k: bool,
+    out: &mut [u8],
+) {
+    /// Below this many rows a round of the pool costs more than it saves.
+    const MIN_ROWS: usize = 8;
+    let n = x.len() / cols;
+    let per = if n < MIN_ROWS {
+        n
+    } else {
+        n.div_ceil(pool.workers().max(1))
+    };
+    if per == 0 {
+        return;
+    }
+    let op = if k {
+        OpKind::QuantizeRowQ8_K
+    } else {
+        OpKind::QuantizeRowQ8_0
+    };
+    for _ in 0..n {
+        exec.record(op);
+    }
+    let kernel = exec.kernel();
+    let rows = |x: &[f32], out: &mut [u8]| {
+        for (x, out) in x.chunks_exact(cols).zip(out.chunks_exact_mut(qrow)) {
+            if k {
+                kernel.quantize_row_q8_k(x, out);
+            } else {
+                kernel.quantize_row_q8_0(x, out);
+            }
+        }
+    };
+    let whole = n / per * per;
+    let (head, tail) = out[..n * qrow].split_at_mut(whole * qrow);
+    if per == n {
+        rows(x, head);
+        return;
+    }
+    pool.run_chunked_bytes(head, per * qrow, &|i, out| {
+        rows(&x[i * per * cols..(i + 1) * per * cols], out);
+    });
+    rows(&x[whole * cols..n * cols], tail);
 }
 
 /// [`crate::quantize_activation_rows`] of the rotated rows.
@@ -2592,12 +2645,13 @@ impl Layout {
             let r = if rec_layers > 0 { inner } else { 0 };
             a.max(r)
         };
-        // One `ctx + head_dim` slot per pooled attention worker (prefill
-        // runs (token, head) pairs in parallel, see `attention_chunk`).
+        // `ATTN_MAX_BATCH` tokens of `ctx + head_dim` per pooled attention
+        // worker (prefill runs groups of tokens of one head in parallel, see
+        // `attention_chunk`).
         let scores_len = if attn_layers > 0 {
             mul(
                 ctx.checked_add(attn_head_dim).ok_or_else(oom)?,
-                crate::ATTN_MAX_SLOTS,
+                crate::ATTN_MAX_SLOTS * ATTN_MAX_BATCH,
             )?
         } else {
             0
@@ -2836,9 +2890,72 @@ fn worth_a_round(pool: &dyn WorkerPool, work: usize) -> bool {
     threshold == 0 || work as u64 >= threshold
 }
 
+/// RMSNorm of each row of `x` into `out`, a row a task.
+pub(crate) fn rmsnorm_rows(
+    pool: &dyn WorkerPool,
+    exec: &CpuExecutor<'_, dyn Backend + '_>,
+    out: &mut [f32],
+    x: &[f32],
+    weight: &[f32],
+    eps: f32,
+) {
+    let cols = weight.len();
+    let tokens = out.len() / cols;
+    if pool.workers() > 1 && tokens > 1 {
+        for _ in 0..tokens {
+            exec.record(OpKind::RmsNorm);
+        }
+        let kernel = exec.kernel();
+        pool.run_chunked(out, cols, &|t, out| {
+            kernel.rmsnorm(out, &x[t * cols..(t + 1) * cols], weight, eps);
+        });
+    } else {
+        for (out, x) in out.chunks_exact_mut(cols).zip(x.chunks_exact(cols)) {
+            exec.rmsnorm(out, x, weight, eps);
+        }
+    }
+}
+
+/// `y += alpha * x` over rows of `cols`, a row a task.
+pub(crate) fn axpy_rows(
+    pool: &dyn WorkerPool,
+    exec: &CpuExecutor<'_, dyn Backend + '_>,
+    alpha: f32,
+    x: &[f32],
+    y: &mut [f32],
+    cols: usize,
+) {
+    let tokens = y.len() / cols;
+    if pool.workers() > 1 && tokens > 1 {
+        for _ in 0..tokens {
+            exec.record(OpKind::Axpy);
+        }
+        let kernel = exec.kernel();
+        pool.run_chunked(y, cols, &|t, y| {
+            kernel.axpy(alpha, &x[t * cols..(t + 1) * cols], y);
+        });
+    } else {
+        for (y, x) in y.chunks_exact_mut(cols).zip(x.chunks_exact(cols)) {
+            exec.axpy(alpha, x, y);
+        }
+    }
+}
+
+/// `mix *= silu(z)` with the backend's vector [`Backend::silu_mul`], which
+/// gives the same bits as the scalar `z / (1 + expf(-z))` times `mix`.
+fn gate_row(kernel: &dyn Backend, mix: &mut [f32], z: &[f32]) {
+    let mut buf = [0.0f32; 256];
+    for (mix, z) in mix.chunks_mut(buf.len()).zip(z.chunks(buf.len())) {
+        let buf = &mut buf[..z.len()];
+        buf.copy_from_slice(z);
+        kernel.silu_mul(buf, mix);
+        mix.copy_from_slice(buf);
+    }
+}
+
 /// `gate = silu(gate) * up` over rows of `cols`: a row a task, or a single
 /// row in pieces.
-fn silu_mul_rows(
+pub(crate) fn silu_mul_rows(
     pool: &dyn WorkerPool,
     exec: &CpuExecutor<'_, dyn Backend + '_>,
     gate: &mut [f32],
@@ -2871,10 +2988,6 @@ fn silu_mul_rows(
             exec.silu_mul(gate, up);
         }
     }
-}
-
-fn qwen_silu(x: f32) -> f32 {
-    x / (1.0 + expf(-x))
 }
 
 fn qwen_sigmoid(x: f32) -> f32 {
@@ -3227,10 +3340,14 @@ impl QwenRecurrentExecutor<'_, '_> {
         }
         let eps = f32::from_bits(op.eps_bits);
         let exec = CpuExecutor::new(self.backend, self.counters);
-        for t in 0..self.tokens {
-            let r = t * cols..(t + 1) * cols;
-            exec.rmsnorm(&mut self.xb[r.clone()], &self.x[r], weight, eps);
-        }
+        rmsnorm_rows(
+            self.pool,
+            &exec,
+            &mut self.xb[..need],
+            &self.x[..need],
+            weight,
+            eps,
+        );
         #[cfg(test)]
         {
             if op.weight == 0 {
@@ -3265,24 +3382,30 @@ impl QwenRecurrentExecutor<'_, '_> {
             return Err(ExecError::InvalidBinding);
         }
         let exec = CpuExecutor::new(self.backend, self.counters);
+        let src = match input {
+            QRXB => &*self.xb,
+            QRMIX => &*self.mix,
+            QRGATE => &*self.gate,
+            _ => return Err(ExecError::InvalidBinding),
+        };
+        let src = src
+            .get(..self.tokens.saturating_mul(cols))
+            .ok_or(ExecError::InvalidBinding)?;
+        let site = match input {
+            QRXB if op.required_by[0] == 3 => SITE_FFN,
+            QRXB => SITE_INPUT,
+            QRMIX => SITE_MIX,
+            _ => SITE_DOWN,
+        };
+        if self.rotations[site].is_none() {
+            quantize_rows_pooled(&exec, self.pool, src, cols, qrow, false, self.q8);
+            return Ok(());
+        }
         for t in 0..self.tokens {
-            let r = t * cols..(t + 1) * cols;
-            let src = match input {
-                QRXB => self.xb.get(r.clone()).ok_or(ExecError::InvalidBinding)?,
-                QRMIX => self.mix.get(r.clone()).ok_or(ExecError::InvalidBinding)?,
-                QRGATE => self.gate.get(r.clone()).ok_or(ExecError::InvalidBinding)?,
-                _ => return Err(ExecError::InvalidBinding),
-            };
-            let site = match input {
-                QRXB if op.required_by[0] == 3 => SITE_FFN,
-                QRXB => SITE_INPUT,
-                QRMIX => SITE_MIX,
-                _ => SITE_DOWN,
-            };
+            let src = &src[t * cols..(t + 1) * cols];
             let src = rotated_row(self.rotations[site].as_ref(), src, self.rotated)
                 .ok_or(ExecError::InvalidBinding)?;
-            let qr = t * qrow..(t + 1) * qrow;
-            exec.quantize_row_q8_0(src, &mut self.q8[qr]);
+            exec.quantize_row_q8_0(src, &mut self.q8[t * qrow..(t + 1) * qrow]);
         }
         let _ = need;
         Ok(())
@@ -3310,24 +3433,30 @@ impl QwenRecurrentExecutor<'_, '_> {
             return Err(ExecError::InvalidBinding);
         }
         let exec = CpuExecutor::new(self.backend, self.counters);
+        let src = match input {
+            QRXB => &*self.xb,
+            QRMIX => &*self.mix,
+            QRGATE => &*self.gate,
+            _ => return Err(ExecError::InvalidBinding),
+        };
+        let src = src
+            .get(..self.tokens.saturating_mul(cols))
+            .ok_or(ExecError::InvalidBinding)?;
+        let site = match input {
+            QRXB if op.required_by[0] == 3 => SITE_FFN,
+            QRXB => SITE_INPUT,
+            QRMIX => SITE_MIX,
+            _ => SITE_DOWN,
+        };
+        if self.rotations[site].is_none() {
+            quantize_rows_pooled(&exec, self.pool, src, cols, qrow, true, self.q8_k);
+            return Ok(());
+        }
         for t in 0..self.tokens {
-            let r = t * cols..(t + 1) * cols;
-            let src = match input {
-                QRXB => self.xb.get(r.clone()).ok_or(ExecError::InvalidBinding)?,
-                QRMIX => self.mix.get(r.clone()).ok_or(ExecError::InvalidBinding)?,
-                QRGATE => self.gate.get(r.clone()).ok_or(ExecError::InvalidBinding)?,
-                _ => return Err(ExecError::InvalidBinding),
-            };
-            let site = match input {
-                QRXB if op.required_by[0] == 3 => SITE_FFN,
-                QRXB => SITE_INPUT,
-                QRMIX => SITE_MIX,
-                _ => SITE_DOWN,
-            };
+            let src = &src[t * cols..(t + 1) * cols];
             let src = rotated_row(self.rotations[site].as_ref(), src, self.rotated)
                 .ok_or(ExecError::InvalidBinding)?;
-            let qr = t * qrow..(t + 1) * qrow;
-            exec.quantize_row_q8_k(src, &mut self.q8_k[qr]);
+            exec.quantize_row_q8_k(src, &mut self.q8_k[t * qrow..(t + 1) * qrow]);
         }
         Ok(())
     }
@@ -3688,33 +3817,27 @@ impl QwenRecurrentExecutor<'_, '_> {
             && (n > 1 || worth_a_round(self.pool, channels * kernel))
             && conv_prev > 0
             && tasks > 1
-            && self.staging.len() >= n.saturating_mul(channels)
         {
             let backend = self.backend;
             let pool = self.pool;
-            let staging = self.staging;
-            let proj_ro: &[f32] = self.proj;
+            // Each task reads and writes only its own channels of every row.
+            let proj = as_atomic_bits(self.proj);
             let conv_state = &mut self.conv_state[..channels * conv_prev];
             pool.run_chunked(conv_state, chunk_ch * conv_prev, &|task, chunk| {
                 let c_start = task * chunk_ch;
                 let w = &conv_weights[c_start * kernel..(c_start + chunk_ch) * kernel];
                 let mut buf = [0.0f32; MAX_CONV_CHUNK];
                 for t in 0..n {
-                    let src = &proj_ro[t * rows + c_start..t * rows + c_start + chunk_ch];
-                    buf[..chunk_ch].copy_from_slice(src);
+                    let at = &proj[t * rows + c_start..t * rows + c_start + chunk_ch];
+                    for (b, a) in buf.iter_mut().zip(at) {
+                        *b = f32::from_bits(a.load(Ordering::Relaxed));
+                    }
                     backend.conv_silu(&mut buf[..chunk_ch], chunk, w, chunk_ch);
-                    let base = t * channels + c_start;
-                    for i in 0..chunk_ch {
-                        staging[base + i].store(buf[i].to_bits(), Ordering::Relaxed);
+                    for (a, b) in at.iter().zip(&buf) {
+                        a.store(b.to_bits(), Ordering::Relaxed);
                     }
                 }
             });
-            for t in 0..n {
-                let row = &mut self.proj[t * rows..(t + 1) * rows];
-                for c in 0..channels {
-                    row[c] = f32::from_bits(staging[t * channels + c].load(Ordering::Relaxed));
-                }
-            }
             for _ in 0..n {
                 exec.conv_silu();
             }
@@ -3809,7 +3932,6 @@ impl QwenRecurrentExecutor<'_, '_> {
             || self.ba.len() < n.saturating_mul(2 * v_heads)
             || self.rec_state.len() < v_heads * state * state
             || self.mix.len() < n.saturating_mul(inner)
-            || self.staging.len() < n.saturating_mul(inner)
         {
             return Err(ExecError::InvalidBinding);
         }
@@ -3820,8 +3942,7 @@ impl QwenRecurrentExecutor<'_, '_> {
             .unwrap_or(1);
         let pooled = slots > 1
             && (n > 1 || worth_a_round(self.pool, 4 * v_heads * state * state))
-            && state <= POOLED_DELTA_MAX_STATE
-            && self.staging.len() >= n * inner;
+            && state <= POOLED_DELTA_MAX_STATE;
         let exec = CpuExecutor::new(self.backend, self.counters);
         if !pooled {
             if self.delta.len() < state || self.head_out.len() < state {
@@ -3863,7 +3984,8 @@ impl QwenRecurrentExecutor<'_, '_> {
         let kernel = exec.kernel();
         let proj_ro: &[f32] = self.proj;
         let ba_ro: &[f32] = self.ba;
-        let staging = self.staging;
+        // Head `h` alone writes its `state` values of every token's row.
+        let mix = as_atomic_bits(self.mix);
         let rec_state: &mut [f32] = self.rec_state;
         self.pool.run_chunked(
             &mut rec_state[..v_heads * state * state],
@@ -3891,17 +4013,11 @@ impl QwenRecurrentExecutor<'_, '_> {
                     );
                     let so = t * inner + h * state;
                     for (i, &val) in out_buf[..state].iter().enumerate() {
-                        staging[so + i].store(val.to_bits(), Ordering::Relaxed);
+                        mix[so + i].store(val.to_bits(), Ordering::Relaxed);
                     }
                 }
             },
         );
-        for t in 0..n {
-            let dst = &mut self.mix[t * inner..(t + 1) * inner];
-            for (i, slot) in dst.iter_mut().enumerate() {
-                *slot = f32::from_bits(staging[t * inner + i].load(Ordering::Relaxed));
-            }
-        }
         Ok(())
     }
 
@@ -3992,27 +4108,16 @@ impl QwenRecurrentExecutor<'_, '_> {
             }
             let proj = &self.proj[..need_proj];
             let pool = self.pool;
+            let kernel = exec.kernel();
             pool.run_chunked(&mut self.mix[..need_mix], inner, &|t, mix_row| {
-                let z_base = t * z_row_stride + z_offset;
-                for h in 0..heads {
-                    let base = h * head_size;
-                    for i in 0..head_size {
-                        let z = proj[z_base + base + i];
-                        mix_row[base + i] *= qwen_silu(z);
-                    }
-                }
+                let z = &proj[t * z_row_stride + z_offset..][..inner];
+                gate_row(kernel, mix_row, z);
             });
         } else {
             for t in 0..n {
-                let mix_base = t * inner;
-                let z_base = t * z_row_stride + z_offset;
-                for h in 0..heads {
-                    let base = h * head_size;
-                    for i in 0..head_size {
-                        let z = self.proj[z_base + base + i];
-                        let norm = self.mix[mix_base + base + i];
-                        self.mix[mix_base + base + i] = norm * qwen_silu(z);
-                    }
+                let z = &self.proj[t * z_row_stride + z_offset..][..inner];
+                gate_row(exec.kernel(), &mut self.mix[t * inner..(t + 1) * inner], z);
+                for _ in 0..heads {
                     exec.gated_silu();
                 }
             }
@@ -4035,10 +4140,14 @@ impl QwenRecurrentExecutor<'_, '_> {
         }
         let alpha = f32::from_bits(op.alpha_bits);
         let exec = CpuExecutor::new(self.backend, self.counters);
-        for t in 0..self.tokens {
-            let r = t * cols..(t + 1) * cols;
-            exec.axpy(alpha, &self.xb[r.clone()], &mut self.x[r]);
-        }
+        axpy_rows(
+            self.pool,
+            &exec,
+            alpha,
+            &self.xb[..len],
+            &mut self.x[..len],
+            cols,
+        );
         self.axpy_count = self.axpy_count.saturating_add(1);
         #[cfg(test)]
         if self.axpy_count == 2 {
@@ -4292,10 +4401,14 @@ impl QwenAttentionExecutor<'_, '_> {
         }
         let eps = f32::from_bits(op.eps_bits);
         let exec = CpuExecutor::new(self.backend, self.counters);
-        for t in 0..self.tokens {
-            let r = t * cols..(t + 1) * cols;
-            exec.rmsnorm(&mut self.xb[r.clone()], &self.x[r], weight, eps);
-        }
+        rmsnorm_rows(
+            self.pool,
+            &exec,
+            &mut self.xb[..need],
+            &self.x[..need],
+            weight,
+            eps,
+        );
         #[cfg(test)]
         {
             if op.weight == 0 {
@@ -4326,24 +4439,30 @@ impl QwenAttentionExecutor<'_, '_> {
             return Err(ExecError::InvalidBinding);
         }
         let exec = CpuExecutor::new(self.backend, self.counters);
+        let src = match input {
+            QAXB => &*self.xb,
+            QAMIX => &*self.mix,
+            QAGATE => &*self.gate,
+            _ => return Err(ExecError::InvalidBinding),
+        };
+        let src = src
+            .get(..self.tokens.saturating_mul(cols))
+            .ok_or(ExecError::InvalidBinding)?;
+        let site = match input {
+            QAXB if op.required_by[0] == 4 => SITE_FFN,
+            QAXB => SITE_INPUT,
+            QAMIX => SITE_MIX,
+            _ => SITE_DOWN,
+        };
+        if self.rotations[site].is_none() {
+            quantize_rows_pooled(&exec, self.pool, src, cols, qrow, false, self.q8);
+            return Ok(());
+        }
         for t in 0..self.tokens {
-            let r = t * cols..(t + 1) * cols;
-            let src = match input {
-                QAXB => self.xb.get(r.clone()).ok_or(ExecError::InvalidBinding)?,
-                QAMIX => self.mix.get(r.clone()).ok_or(ExecError::InvalidBinding)?,
-                QAGATE => self.gate.get(r.clone()).ok_or(ExecError::InvalidBinding)?,
-                _ => return Err(ExecError::InvalidBinding),
-            };
-            let site = match input {
-                QAXB if op.required_by[0] == 4 => SITE_FFN,
-                QAXB => SITE_INPUT,
-                QAMIX => SITE_MIX,
-                _ => SITE_DOWN,
-            };
+            let src = &src[t * cols..(t + 1) * cols];
             let src = rotated_row(self.rotations[site].as_ref(), src, self.rotated)
                 .ok_or(ExecError::InvalidBinding)?;
-            let qr = t * qrow..(t + 1) * qrow;
-            exec.quantize_row_q8_0(src, &mut self.q8[qr]);
+            exec.quantize_row_q8_0(src, &mut self.q8[t * qrow..(t + 1) * qrow]);
         }
         Ok(())
     }
@@ -4367,24 +4486,30 @@ impl QwenAttentionExecutor<'_, '_> {
             return Err(ExecError::InvalidBinding);
         }
         let exec = CpuExecutor::new(self.backend, self.counters);
+        let src = match input {
+            QAXB => &*self.xb,
+            QAMIX => &*self.mix,
+            QAGATE => &*self.gate,
+            _ => return Err(ExecError::InvalidBinding),
+        };
+        let src = src
+            .get(..self.tokens.saturating_mul(cols))
+            .ok_or(ExecError::InvalidBinding)?;
+        let site = match input {
+            QAXB if op.required_by[0] == 4 => SITE_FFN,
+            QAXB => SITE_INPUT,
+            QAMIX => SITE_MIX,
+            _ => SITE_DOWN,
+        };
+        if self.rotations[site].is_none() {
+            quantize_rows_pooled(&exec, self.pool, src, cols, qrow, true, self.q8_k);
+            return Ok(());
+        }
         for t in 0..self.tokens {
-            let r = t * cols..(t + 1) * cols;
-            let src = match input {
-                QAXB => self.xb.get(r.clone()).ok_or(ExecError::InvalidBinding)?,
-                QAMIX => self.mix.get(r.clone()).ok_or(ExecError::InvalidBinding)?,
-                QAGATE => self.gate.get(r.clone()).ok_or(ExecError::InvalidBinding)?,
-                _ => return Err(ExecError::InvalidBinding),
-            };
-            let site = match input {
-                QAXB if op.required_by[0] == 4 => SITE_FFN,
-                QAXB => SITE_INPUT,
-                QAMIX => SITE_MIX,
-                _ => SITE_DOWN,
-            };
+            let src = &src[t * cols..(t + 1) * cols];
             let src = rotated_row(self.rotations[site].as_ref(), src, self.rotated)
                 .ok_or(ExecError::InvalidBinding)?;
-            let qr = t * qrow..(t + 1) * qrow;
-            exec.quantize_row_q8_k(src, &mut self.q8_k[qr]);
+            exec.quantize_row_q8_k(src, &mut self.q8_k[t * qrow..(t + 1) * qrow]);
         }
         Ok(())
     }
@@ -4762,7 +4887,6 @@ impl QwenAttentionExecutor<'_, '_> {
         let exec = CpuExecutor::new(self.backend, self.counters);
         let pool = self.pool;
         let base_pos = self.base_pos;
-        let staging = self.staging;
         let proj = &self.proj[..n * q_full_rows];
         let scores = &mut self.scores;
         let mix = &mut self.mix;
@@ -4777,7 +4901,6 @@ impl QwenAttentionExecutor<'_, '_> {
                     proj,
                     mix,
                     scores,
-                    staging,
                     n,
                     base_pos,
                     ctx,
@@ -4800,7 +4923,6 @@ impl QwenAttentionExecutor<'_, '_> {
                     proj,
                     mix,
                     scores,
-                    staging,
                     n,
                     base_pos,
                     ctx,
@@ -4823,7 +4945,6 @@ impl QwenAttentionExecutor<'_, '_> {
                     proj,
                     mix,
                     scores,
-                    staging,
                     n,
                     base_pos,
                     ctx,
@@ -4904,10 +5025,14 @@ impl QwenAttentionExecutor<'_, '_> {
         }
         let alpha = f32::from_bits(op.alpha_bits);
         let exec = CpuExecutor::new(self.backend, self.counters);
-        for t in 0..self.tokens {
-            let r = t * cols..(t + 1) * cols;
-            exec.axpy(alpha, &self.xb[r.clone()], &mut self.x[r]);
-        }
+        axpy_rows(
+            self.pool,
+            &exec,
+            alpha,
+            &self.xb[..len],
+            &mut self.x[..len],
+            cols,
+        );
         self.axpy_count = self.axpy_count.saturating_add(1);
         #[cfg(test)]
         if self.axpy_count == 2 {
@@ -5121,6 +5246,87 @@ impl AcceleratedNodeExecutor for QwenAttentionExecutor<'_, '_> {
     }
 }
 
+/// Workers that take attention groups of `n` tokens and `heads` heads.
+fn attention_slots(pool: &dyn WorkerPool, n: usize, heads: usize) -> usize {
+    pool.workers()
+        .min(crate::ATTN_MAX_SLOTS)
+        .min(n.div_ceil(ATTN_MAX_BATCH) * heads)
+}
+
+/// Attention of every (token, head) pair of a chunk, on the pool. A task is up
+/// to [`ATTN_MAX_BATCH`] consecutive tokens of one head, which share each read
+/// of the cache; the batched kernel gives every token the bits it has alone.
+/// `proj` holds each head's query in the first half of its `[q | gate]`; the
+/// outputs go to `out`, `heads * hd` a token. `scores` has a slot of
+/// `ATTN_MAX_BATCH * (ctx + hd)` for each of `slots` workers.
+#[allow(clippy::too_many_arguments)]
+fn attention_groups<L: KvLayout>(
+    pool: &dyn WorkerPool,
+    exec: &CpuExecutor<'_, dyn Backend + '_>,
+    kv: &[L::Elem],
+    proj: &[f32],
+    scores: &mut [f32],
+    out: &mut [f32],
+    n: usize,
+    base_pos: usize,
+    ctx: usize,
+    heads: usize,
+    kv_heads: usize,
+    hd: usize,
+    scale: f32,
+    q_stride: usize,
+    slots: usize,
+) {
+    const LANES: usize = ATTN_MAX_BATCH;
+    // Logical ops are recorded on this thread, so that tasks never touch the
+    // counters.
+    for _ in 0..n * heads {
+        exec.record(OpKind::AttentionHead);
+    }
+    let blocks = n.div_ceil(LANES);
+    let slot_len = LANES * (ctx + hd);
+    let kernel = exec.kernel();
+    let next = AtomicUsize::new(0);
+    // A task writes only its own tokens and head.
+    let out = as_atomic_bits(out);
+    pool.run_chunked(&mut scores[..slots * slot_len], slot_len, &|_, slot| {
+        let (sc, o) = slot.split_at_mut(LANES * ctx);
+        loop {
+            let g = next.fetch_add(1, Ordering::Relaxed);
+            if g >= blocks * heads {
+                break;
+            }
+            let (t0, h) = (g % blocks * LANES, g / blocks);
+            let lanes = (n - t0).min(LANES);
+            let kv_lens: [usize; LANES] = core::array::from_fn(|i| base_pos + t0 + i + 1);
+            let len = kv_lens[lanes - 1] * hd;
+            let kb = h / (heads / kv_heads) * ctx * hd;
+            let vb = ctx * kv_heads * hd + kb;
+            L::attention_head_batch(
+                kernel,
+                lanes,
+                &proj[t0 * q_stride + h * 2 * hd..],
+                q_stride,
+                &kv[L::slot_range(kb, len)],
+                &kv[L::slot_range(vb, len)],
+                &kv_lens[..lanes],
+                hd,
+                scale,
+                sc,
+                ctx,
+                o,
+                hd,
+            );
+            for i in 0..lanes {
+                let so = (t0 + i) * heads * hd + h * hd;
+                for (j, &val) in o[i * hd..(i + 1) * hd].iter().enumerate() {
+                    out[so + j].store(val.to_bits(), Ordering::Relaxed);
+                }
+            }
+        }
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn qwen_attention_layer<L: KvLayout>(
     pool: &dyn WorkerPool,
@@ -5129,7 +5335,6 @@ fn qwen_attention_layer<L: KvLayout>(
     proj: &[f32],
     mix: &mut [f32],
     scores: &mut [f32],
-    staging: &[AtomicU32],
     n: usize,
     base_pos: usize,
     ctx: usize,
@@ -5141,18 +5346,15 @@ fn qwen_attention_layer<L: KvLayout>(
     q_full_rows: usize,
     attn_heads_dim: usize,
 ) {
-    let pairs = n * heads;
-    let slot_len = ctx + head_dim;
-    let slots = pool.workers().min(crate::ATTN_MAX_SLOTS).min(pairs);
+    let slot_len = ATTN_MAX_BATCH * (ctx + head_dim);
+    let slots = attention_slots(pool, n, heads);
     let kv_total: u64 = (0..n).map(|t| (base_pos + t + 1) as u64).sum();
     let work = kv_total
         .saturating_mul(heads as u64)
         .saturating_mul(2 * head_dim as u64);
     let threshold = pool.inline_work_threshold();
-    let pooled = slots > 1
-        && !(threshold > 0 && work < threshold)
-        && scores.len() >= slots * slot_len
-        && staging.len() >= n * attn_heads_dim;
+    let pooled =
+        slots > 1 && !(threshold > 0 && work < threshold) && scores.len() >= slots * slot_len;
     if !pooled {
         let group = heads / kv_heads;
         for t in 0..n {
@@ -5182,51 +5384,23 @@ fn qwen_attention_layer<L: KvLayout>(
         }
         return;
     }
-    for _ in 0..pairs {
-        exec.record(OpKind::AttentionHead);
-    }
-    let group = heads / kv_heads;
-    let kernel = exec.kernel();
-    let proj_ro: &[f32] = proj;
-    let next = AtomicUsize::new(0);
-    pool.run_chunked(&mut scores[..slots * slot_len], slot_len, &|_, slot| {
-        let (sc, o) = slot.split_at_mut(slot_len - head_dim);
-        loop {
-            let p = next.fetch_add(1, Ordering::Relaxed);
-            if p >= pairs {
-                break;
-            }
-            let (t, h) = (p / heads, p % heads);
-            let kv_len = base_pos + t + 1;
-            let kvh = h / group;
-            let kb = kvh * ctx * head_dim;
-            let vb = ctx * kv_dim + kvh * ctx * head_dim;
-            let qo = t * q_full_rows + h * 2 * head_dim;
-            let k_slice = &kv[L::slot_range(kb, kv_len * head_dim)];
-            let v_slice = &kv[L::slot_range(vb, kv_len * head_dim)];
-            L::attention_head(
-                kernel,
-                &proj_ro[qo..qo + head_dim],
-                k_slice,
-                v_slice,
-                kv_len,
-                head_dim,
-                scale,
-                &mut sc[..kv_len],
-                o,
-            );
-            let so = t * attn_heads_dim + h * head_dim;
-            for (i, &val) in o.iter().enumerate() {
-                staging[so + i].store(val.to_bits(), Ordering::Relaxed);
-            }
-        }
-    });
-    for t in 0..n {
-        let dst = &mut mix[t * attn_heads_dim..(t + 1) * attn_heads_dim];
-        for (i, slot) in dst.iter_mut().enumerate() {
-            *slot = f32::from_bits(staging[t * attn_heads_dim + i].load(Ordering::Relaxed));
-        }
-    }
+    attention_groups::<L>(
+        pool,
+        exec,
+        kv,
+        proj,
+        scores,
+        &mut mix[..n * attn_heads_dim],
+        n,
+        base_pos,
+        ctx,
+        heads,
+        kv_heads,
+        head_dim,
+        scale,
+        q_full_rows,
+        slots,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6400,7 +6574,6 @@ impl Qwen35State {
                         rec_slice,
                         conv_slice,
                         &mut mix[..n * inner],
-                        staging,
                     );
                     #[cfg(test)]
                     trace::emit("final_output", Some(layer_idx), &mix[..n * inner], inner);
@@ -6540,7 +6713,6 @@ impl Qwen35State {
                                 head_out,
                                 rope,
                                 &mut mix[..n * attn_heads_dim],
-                                staging,
                             );
                         }
                         KvStorage::F16(kv) => {
@@ -6565,7 +6737,6 @@ impl Qwen35State {
                                 head_out,
                                 rope,
                                 &mut mix[..n * attn_heads_dim],
-                                staging,
                             );
                         }
                         KvStorage::Q8_0(kv) => {
@@ -6590,7 +6761,6 @@ impl Qwen35State {
                                 head_out,
                                 rope,
                                 &mut mix[..n * attn_heads_dim],
-                                staging,
                             );
                         }
                     }
@@ -7141,8 +7311,8 @@ fn attention_core<L: KvLayout>(
 
 /// Attention for a prefill chunk of `n` tokens at `base_pos..`. With a pool
 /// and enough work, the cheap per-token parts (q/k norms, RoPE, K/V store)
-/// run first in token order, then every (token, head) pair runs on the pool
-/// with the same `attention_head` inputs as the serial path (a token reads
+/// run first in token order, then groups of tokens of one head run on the pool
+/// with the same inputs as the serial path (a token reads
 /// only positions `..=pos`, so storing the whole chunk's K/V first changes
 /// nothing), then the sigmoid gate is applied in order. Results are
 /// bit-identical to calling [`attention_core`] token by token, which is the
@@ -7166,7 +7336,6 @@ fn attention_chunk<L: KvLayout>(
     head_tmp: &mut [f32],
     rope: &mut [f32],
     out: &mut [f32],
-    staging: &[AtomicU32],
 ) {
     let hd = cfg.head_dim;
     let nh = cfg.n_heads;
@@ -7174,18 +7343,15 @@ fn attention_chunk<L: KvLayout>(
     let qfr = 2 * nh * hd;
     let ahd = nh * hd;
     let kv_dim = nkv * hd;
-    let pairs = n * nh;
-    let slot_len = ctx + hd;
-    let slots = pool.workers().min(crate::ATTN_MAX_SLOTS).min(pairs);
+    let slot_len = ATTN_MAX_BATCH * (ctx + hd);
+    let slots = attention_slots(pool, n, nh);
     let kv_total: u64 = (0..n).map(|t| (base_pos + t + 1) as u64).sum();
     let work = kv_total
         .saturating_mul(nh as u64)
         .saturating_mul(2 * hd as u64);
     let threshold = pool.inline_work_threshold();
-    let pooled = slots > 1
-        && !(threshold > 0 && work < threshold)
-        && scores.len() >= slots * slot_len
-        && staging.len() >= n * ahd;
+    let pooled =
+        slots > 1 && !(threshold > 0 && work < threshold) && scores.len() >= slots * slot_len;
     if !pooled {
         for ti in 0..n {
             attention_core::<L>(
@@ -7258,49 +7424,25 @@ fn attention_chunk<L: KvLayout>(
             L::store_slice(kv, dst_v, &vrow[off..off + hd]);
         }
     }
-    // Phase 2: every (token, head) pair on the pool; logical ops recorded
-    // on this thread so pool tasks never touch the counters.
-    for _ in 0..pairs {
-        exec.record(OpKind::AttentionHead);
-    }
-    let group = nh / nkv;
-    let scale = 1.0 / sqrtf(hd as f32);
-    let kernel = exec.kernel();
+    // Phase 2: the heads on the pool.
+    attention_groups::<L>(
+        pool,
+        exec,
+        kv,
+        proj,
+        scores,
+        &mut out[..n * ahd],
+        n,
+        base_pos,
+        ctx,
+        nh,
+        nkv,
+        hd,
+        1.0 / sqrtf(hd as f32),
+        qfr,
+        slots,
+    );
     let proj_ro: &[f32] = proj;
-    let kv_ro: &[L::Elem] = kv;
-    let next = AtomicUsize::new(0);
-    pool.run_chunked(&mut scores[..slots * slot_len], slot_len, &|_, slot| {
-        let (sc, o) = slot.split_at_mut(slot_len - hd);
-        loop {
-            let p = next.fetch_add(1, Ordering::Relaxed);
-            if p >= pairs {
-                break;
-            }
-            let (t, h) = (p / nh, p % nh);
-            let kv_len = base_pos + t + 1;
-            let kvh = h / group;
-            let kb = kvh * head_stride;
-            let vb = v_base + kvh * head_stride;
-            let qo = t * qfr + h * 2 * hd;
-            let k_slice = &kv_ro[L::slot_range(kb, kv_len * hd)];
-            let v_slice = &kv_ro[L::slot_range(vb, kv_len * hd)];
-            L::attention_head(
-                kernel,
-                &proj_ro[qo..qo + hd],
-                k_slice,
-                v_slice,
-                kv_len,
-                hd,
-                scale,
-                &mut sc[..kv_len],
-                o,
-            );
-            let so = t * ahd + h * hd;
-            for (i, &val) in o.iter().enumerate() {
-                staging[so + i].store(val.to_bits(), Ordering::Relaxed);
-            }
-        }
-    });
     // Phase 3 (token order): out = attn * sigmoid(gate).
     for t in 0..n {
         for h in 0..nh {
@@ -7308,7 +7450,7 @@ fn attention_chunk<L: KvLayout>(
             let so = t * ahd + h * hd;
             for i in 0..hd {
                 let g = sigmoid(proj_ro[gate_off + i]);
-                out[so + i] = f32::from_bits(staging[so + i].load(Ordering::Relaxed)) * g;
+                out[so + i] *= g;
             }
         }
     }
@@ -7341,7 +7483,6 @@ fn delta_net_chunk(
     rec_state: &mut [f32],
     conv_state: &mut [f32],
     out: &mut [f32],
-    staging: &[AtomicU32],
 ) {
     let state = cfg.ssm.state_size;
     let groups = cfg.ssm.groups;
@@ -7356,8 +7497,7 @@ fn delta_net_chunk(
         .rev()
         .find(|s| v_heads.is_multiple_of(*s))
         .unwrap_or(1);
-    let pooled =
-        slots > 1 && n > 1 && state <= POOLED_DELTA_MAX_STATE && staging.len() >= n * inner;
+    let pooled = slots > 1 && n > 1 && state <= POOLED_DELTA_MAX_STATE;
     if !pooled {
         for ti in 0..n {
             delta_net_core(
@@ -7401,6 +7541,8 @@ fn delta_net_chunk(
     let kernel = exec.kernel();
     let heads_per_slot = v_heads / slots;
     let proj_ro: &[f32] = proj;
+    // A head alone writes its `state` values of every token's row.
+    let mix = as_atomic_bits(&mut out[..n * inner]);
     pool.run_chunked(
         &mut rec_state[..v_heads * state * state],
         heads_per_slot * state * state,
@@ -7430,7 +7572,7 @@ fn delta_net_chunk(
                     );
                     let so = t * inner + h * state;
                     for (i, &val) in out_buf[..state].iter().enumerate() {
-                        staging[so + i].store(val.to_bits(), Ordering::Relaxed);
+                        mix[so + i].store(val.to_bits(), Ordering::Relaxed);
                     }
                 }
             }
@@ -7442,7 +7584,7 @@ fn delta_net_chunk(
         for h in 0..v_heads {
             let base = h * state;
             for i in 0..state {
-                head_tmp[i] = f32::from_bits(staging[t * inner + base + i].load(Ordering::Relaxed));
+                head_tmp[i] = out[t * inner + base + i];
             }
             exec.rmsnorm(
                 &mut delta[..state],
@@ -9211,6 +9353,11 @@ mod tests {
     ) {
         assert_eq!(a.position(), b.position());
         assert_eq!(a.boundary(), b.boundary());
+        assert_eq!(a.has_pending_prefill(), b.has_pending_prefill());
+        if a.has_pending_prefill() {
+            // The scores are only worked out at the end of a prompt.
+            return;
+        }
         assert_eq!(a.session().logits().len(), b.session().logits().len());
         for (i, (x, y)) in a
             .session()

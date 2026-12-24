@@ -167,6 +167,23 @@ pub trait WorkerPool: Sync {
             f(i, chunk);
         }
     }
+
+    /// [`WorkerPool::run_chunked`] for bytes, such as quantized rows.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `chunk_len == 0`.
+    fn run_chunked_bytes(
+        &self,
+        data: &mut [u8],
+        chunk_len: usize,
+        f: &(dyn Fn(usize, &mut [u8]) + Sync),
+    ) {
+        assert!(chunk_len > 0, "run_chunked_bytes: chunk_len must be > 0");
+        for (i, chunk) in data.chunks_exact_mut(chunk_len).enumerate() {
+            f(i, chunk);
+        }
+    }
 }
 
 /// Measured activity of one pool worker since the last reset.

@@ -643,6 +643,34 @@ impl WorkerPoolTrait for WorkerPool {
         });
     }
 
+    fn run_chunked_bytes(
+        &self,
+        data: &mut [u8],
+        chunk_len: usize,
+        f: &(dyn Fn(usize, &mut [u8]) + Sync),
+    ) {
+        assert!(chunk_len > 0, "run_chunked_bytes: chunk_len must be > 0");
+        let n = data.len() / chunk_len;
+        if n <= 1 || self.workers() <= 1 {
+            for (i, chunk) in data.chunks_exact_mut(chunk_len).enumerate() {
+                f(i, chunk);
+            }
+            return;
+        }
+        let base = ChunkBase(data.as_mut_ptr());
+        self.run(n, &|i| {
+            // SAFETY: `run` calls this exactly once per `i in 0..n`, so the
+            // ranges `[i*chunk_len, (i+1)*chunk_len)` are handed out once,
+            // are disjoint and lie inside `data` (`n * chunk_len <=
+            // data.len()`); `data` stays exclusively borrowed until `run`
+            // returns, which is after every task has finished.
+            let chunk = unsafe {
+                core::slice::from_raw_parts_mut(base.get().add(i * chunk_len), chunk_len)
+            };
+            f(i, chunk);
+        });
+    }
+
     fn worker_stats(&self, out: &mut [WorkerStat]) -> usize {
         let online = POOL.admitted();
         let mut written = 0usize;
@@ -678,16 +706,16 @@ impl WorkerPoolTrait for WorkerPool {
 
 /// Base pointer of a `run_chunked` buffer, shared with pool tasks.
 #[derive(Clone, Copy)]
-struct ChunkBase(*mut f32);
+struct ChunkBase<T>(*mut T);
 
-impl ChunkBase {
-    fn get(self) -> *mut f32 {
+impl<T> ChunkBase<T> {
+    fn get(self) -> *mut T {
         self.0
     }
 }
 
 // SAFETY: only used inside `WorkerPool::run_chunked`, where every task
 // derives a disjoint sub-slice while the caller holds the `&mut` borrow.
-unsafe impl Sync for ChunkBase {}
+unsafe impl<T> Sync for ChunkBase<T> {}
 // SAFETY: as above.
-unsafe impl Send for ChunkBase {}
+unsafe impl<T> Send for ChunkBase<T> {}

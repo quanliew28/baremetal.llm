@@ -67,6 +67,10 @@ pub struct RunOutput {
     pub peak_engine_alloc_bytes: Option<u64>,
     /// The step hook returned false; `runs` holds completed reps.
     pub cancelled: bool,
+    /// The sessions' K/V cache type; `None` if no run was driven.
+    pub kv_type: Option<inference_core::KvType>,
+    /// The sessions' prefill chunk, likewise.
+    pub prefill_batch: Option<usize>,
 }
 
 /// Every metadata field of `BenchRecord` that the engine cannot know.
@@ -187,6 +191,7 @@ pub struct BenchStepper<'m, 'a> {
     /// Session prefill chunk (`Session::new_with_prefill_batch`); `None`
     /// keeps the engine default (`Session::new`).
     prefill_batch: Option<usize>,
+    kv_type: inference_core::KvType,
     /// Measured largest contiguous free block used by the admission gate;
     /// `None` leaves budget-only admission.
     largest_free_block: Option<u64>,
@@ -235,6 +240,7 @@ impl<'m, 'a> BenchStepper<'m, 'a> {
             eos_token,
             max_bytes: u64::MAX,
             prefill_batch: None,
+            kv_type: inference_core::KvType::F32,
             largest_free_block: None,
             last_admission_refusal: None,
             runs: Vec::with_capacity(cfg.measured_runs),
@@ -268,6 +274,12 @@ impl<'m, 'a> BenchStepper<'m, 'a> {
     pub fn with_prefill_batch(mut self, prefill_batch: usize) -> Self {
         self.prefill_batch = Some(prefill_batch);
         self.total_units = Self::units(&self.cfg, self.step_tokens());
+        self
+    }
+
+    /// Sets the KV cache's number type (default `F32`).
+    pub fn with_kv_type(mut self, kv_type: inference_core::KvType) -> Self {
+        self.kv_type = kv_type;
         self
     }
 
@@ -350,6 +362,9 @@ impl<'m, 'a> BenchStepper<'m, 'a> {
 
     fn build_output(&self) -> RunOutput {
         RunOutput {
+            kv_type: Some(self.kv_type),
+            // `Session::new`'s chunk is 16.
+            prefill_batch: Some(self.prefill_batch.unwrap_or(16)),
             runs: self.runs.clone(),
             engine_init_ns: self.engine_init_ns,
             kv_cache_bytes: self.kv_cache_bytes,
@@ -421,7 +436,7 @@ impl<'m, 'a> BenchStepper<'m, 'a> {
             }
             let init_start = env.clock.now_ns();
             let opts = SessionOptions {
-                kv_type: inference_core::KvType::F32,
+                kv_type: self.kv_type,
                 context_len: self.cfg.context_len,
                 max_bytes: self.max_bytes,
             };
@@ -532,10 +547,13 @@ impl<'m, 'a> BenchStepper<'m, 'a> {
                 if start == 0 {
                     rep.t0_ns = before;
                 }
-                match rep
-                    .session
-                    .prefill(&chunk[..n], env.backend, env.pool, hook)
-                {
+                match rep.session.prefill_part(
+                    &chunk[..n],
+                    start + n == prompt_len,
+                    env.backend,
+                    env.pool,
+                    hook,
+                ) {
                     Ok(()) => {
                         let after = env.clock.now_ns();
                         rep.measurement.prefill_ns = rep
@@ -625,7 +643,7 @@ pub fn run(
 }
 
 /// As [`run_with_eos`], with the session prefill chunk set through
-/// [`BenchStepper::with_prefill_batch`].
+/// [`BenchStepper::with_prefill_batch`], and an `F32` KV cache.
 pub fn run_with_prefill_batch(
     model: &Model<'_>,
     cfg: &BenchConfig,
@@ -634,7 +652,16 @@ pub fn run_with_prefill_batch(
     eos_token: Option<u32>,
     prefill_batch: usize,
 ) -> Result<RunOutput, InferenceError> {
-    let mut stepper = BenchStepper::new(model, cfg, eos_token).with_prefill_batch(prefill_batch);
+    let stepper = BenchStepper::new(model, cfg, eos_token).with_prefill_batch(prefill_batch);
+    run_stepper(stepper, env, hook)
+}
+
+/// Drives a configured [`BenchStepper`] to its end.
+pub fn run_stepper(
+    mut stepper: BenchStepper<'_, '_>,
+    env: &RunEnv<'_>,
+    hook: &mut dyn StepHook,
+) -> Result<RunOutput, InferenceError> {
     loop {
         match stepper.step(env, hook)? {
             StepOutcome::InProgress(_) => {}
@@ -725,6 +752,12 @@ pub fn build_record(meta: RecordMeta, cfg: &BenchConfig, out: RunOutput) -> Benc
         failure,
         provenance,
         workload: None,
+        kv_type: out.kv_type.map(|kv| String::from(kv.name())),
+        prefill_batch: out.prefill_batch.and_then(|n| u32::try_from(n).ok()),
+        // One pool size for both phases; a caller that sizes them apart
+        // overwrites these, as it does `backend`.
+        prefill_workers: u32::try_from(cfg.workers).ok(),
+        decode_workers: u32::try_from(cfg.workers).ok(),
     }
 }
 

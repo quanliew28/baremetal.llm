@@ -1,0 +1,16 @@
+{
+  "build_time_utc": "2026-12-24T15:13:53Z",
+  "cargo_features": [
+    "alioth"
+  ],
+  "cmdline": "bmllm.stage=2 bmllm.smp=on bmllm.usb=acm bmllm.smmu=usb-bypass bmllm.models=dsu bmllm.model=models/lfm3-omni-2b-q4_0.gguf bmllm.governor=on bmllm.cpufreq=10 bmllm.memclk=2092 bmllm.failsafe=reset bmllm.wdt=on bmllm.mode=infer bmllm.prompt=fox bmllm.deadline=120",
+  "dtb_sha256": "c9b91eadda631bc5932b928659f8db5039a97945139460b7fc072dd30d71ed9a",
+  "git_commit": "98ea212a7c9ebac0509f4e79b670c4f75bf05dee",
+  "git_dirty": false,
+  "image_sha256": "81c519af3fd92e88e68a75f2ba18ef4dd4d7d4876e1e4cc4b9eb0388367bf745",
+  "image_size_bytes": 11530240,
+  "kernel_image_sha256": "a079af6cb610f89a86c30819ed427032134305854c68f07e9c90f11b5a221232",
+  "kernel_manifest_sha256": "dad87d99fb77cd039630e46462052916345b79f399a7241dd2443550aa8eb2fd",
+  "platform": "alioth",
+  "schema": "bmllm-alioth-boot-image-manifest-v1"
+}

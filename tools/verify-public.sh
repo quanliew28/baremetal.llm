@@ -190,6 +190,13 @@ stage "device-write guard" python3 tools/ci/device-write-guard.py
 stage "deployment safety mocks" bash tests/deploy/run.sh
 stage "formatting" cargo fmt --all -- --check
 stage "clippy" cargo clippy --workspace --all-targets -- -D warnings
+# On an ARM host the stage above never compiles the code for other processors.
+x86=x86_64-unknown-linux-gnu
+if rustup target list --installed 2>/dev/null | grep -qx "$x86"; then
+    stage "x86_64 Linux lints" cargo clippy --workspace --all-targets --target "$x86" -- -D warnings
+else
+    record BLOCKED "x86_64 Linux lints" "rustup target add $x86"
+fi
 stage "workspace tests" cargo test --workspace
 stage "platform host tests" bash -c 'cd platform/qemu-virt && cargo test --quiet && cd ../alioth && cargo test --quiet'
 stage "version consistency" tools/release/check-version.sh

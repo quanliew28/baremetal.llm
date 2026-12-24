@@ -17,6 +17,7 @@ use model_format::lfm3::{Lfm3Config, Lfm3Op};
 use model_format::{Gguf, GgufError};
 use platform_api::WorkerPool;
 
+use crate::qwen35::{rmsnorm_rows, silu_mul_rows};
 use crate::{
     alloc_atomics, alloc_f32, alloc_u8, attention_forward, kv_bytes, kv_invalid_head_dim,
     layer_matrix, layer_norm, load_matrix, load_norm, math, matmul_pooled, needs_q8, needs_q8_k,
@@ -557,7 +558,15 @@ impl Lfm3State {
             if !hook(i) {
                 return Err(InferenceError::Cancelled);
             }
-            norm_rows(exec, &mut self.a, &self.x, &layer.op_norm, c, cfg.rms_eps);
+            norm_rows(
+                pool,
+                exec,
+                &mut self.a,
+                &self.x,
+                &layer.op_norm,
+                c,
+                cfg.rms_eps,
+            );
             // `a` in, `b` out.
             match &layer.op {
                 Op::Conv(op) => {
@@ -570,6 +579,7 @@ impl Lfm3State {
                 }
             }
             norm_rows(
+                pool,
                 exec,
                 &mut self.a,
                 &self.b,
@@ -577,9 +587,17 @@ impl Lfm3State {
                 c,
                 cfg.rms_eps,
             );
-            add(&mut self.x[..c * d], &self.a);
+            add(pool, &mut self.x[..c * d], &self.a, d);
 
-            norm_rows(exec, &mut self.a, &self.x, &layer.ffn_norm, c, cfg.rms_eps);
+            norm_rows(
+                pool,
+                exec,
+                &mut self.a,
+                &self.x,
+                &layer.ffn_norm,
+                c,
+                cfg.rms_eps,
+            );
             let h = cfg.hidden_dim;
             let input = &self.a[..c * d];
             let q = quantize(
@@ -607,7 +625,7 @@ impl Lfm3State {
                     &self.staging,
                 );
             }
-            exec.silu_mul(&mut self.wide[..c * h], &self.up[..c * h]);
+            silu_mul_rows(pool, exec, &mut self.wide[..c * h], &self.up[..c * h], h);
             project(
                 exec,
                 pool,
@@ -620,6 +638,7 @@ impl Lfm3State {
                 &self.staging,
             )?;
             norm_rows(
+                pool,
                 exec,
                 &mut self.a,
                 &self.b,
@@ -627,7 +646,7 @@ impl Lfm3State {
                 c,
                 cfg.rms_eps,
             );
-            add(&mut self.x[..c * d], &self.a);
+            add(pool, &mut self.x[..c * d], &self.a, d);
         }
         if want_logits {
             let last = &self.x[(c - 1) * d..c * d];
@@ -693,8 +712,10 @@ impl Lfm3State {
             }
         }
         next[slot * keep..(slot + 1) * keep].copy_from_slice(&window[c * d..]);
-        for t in 0..c {
-            let out = &mut self.a[t * d..(t + 1) * d];
+        let wide: &[f32] = &self.wide;
+        let window: &[f32] = window;
+        // Rows are independent: a row a task.
+        pool.run_chunked(&mut self.a[..c * d], d, &|t, out| {
             out.fill(0.0);
             for (row, kernel) in window[t * d..]
                 .chunks_exact(d)
@@ -704,11 +725,11 @@ impl Lfm3State {
                     *o += s * k;
                 }
             }
-            let gate = &self.wide[(3 * t + 1) * d..(3 * t + 2) * d];
+            let gate = &wide[(3 * t + 1) * d..(3 * t + 2) * d];
             for (o, g) in out.iter_mut().zip(gate) {
                 *o *= g;
             }
-        }
+        });
         project(
             exec,
             pool,
@@ -823,17 +844,16 @@ impl Lfm3State {
             KvStorage::F16(kv) => run.run::<F16Layout>(kv),
             KvStorage::Q8_0(kv) => run.run::<Q8Layout>(kv),
         }
-        for (row, gates) in self.b[..c * span]
-            .chunks_exact_mut(span)
-            .zip(self.gate.chunks_exact(cfg.n_heads))
-        {
+        let gates: &[f32] = &self.gate;
+        pool.run_chunked(&mut self.b[..c * span], span, &|t, row| {
+            let gates = &gates[t * cfg.n_heads..(t + 1) * cfg.n_heads];
             for (head, &g) in row.chunks_exact_mut(head).zip(gates) {
                 let open = 1.0 / (1.0 + compute::math::expf(-g));
                 for v in head {
                     *v *= open;
                 }
             }
-        }
+        });
         let (from, to) = (&mut self.wide, &mut self.b);
         from[..c * span].copy_from_slice(&to[..c * span]);
         project(
@@ -976,6 +996,7 @@ fn usage(plan: &SessionPlan) -> MemoryUsage {
 }
 
 fn norm_rows(
+    pool: &dyn WorkerPool,
     exec: &CpuExecutor<'_, dyn Backend + '_>,
     out: &mut [f32],
     x: &[f32],
@@ -983,15 +1004,22 @@ fn norm_rows(
     rows: usize,
     eps: f32,
 ) {
-    let d = weight.len();
-    for (o, i) in out.chunks_exact_mut(d).zip(x.chunks_exact(d)).take(rows) {
-        exec.rmsnorm(o, i, weight, eps);
-    }
+    let len = rows * weight.len();
+    rmsnorm_rows(pool, exec, &mut out[..len], &x[..len], weight, eps);
 }
 
-fn add(to: &mut [f32], from: &[f32]) {
-    for (a, b) in to.iter_mut().zip(from) {
-        *a += b;
+/// `to += from` over rows of `cols`, a row a task.
+fn add(pool: &dyn WorkerPool, to: &mut [f32], from: &[f32], cols: usize) {
+    if pool.workers() > 1 && to.len() > cols {
+        pool.run_chunked(to, cols, &|t, to| {
+            for (a, b) in to.iter_mut().zip(&from[t * cols..]) {
+                *a += b;
+            }
+        });
+    } else {
+        for (a, b) in to.iter_mut().zip(from) {
+            *a += b;
+        }
     }
 }
 

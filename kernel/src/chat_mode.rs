@@ -180,11 +180,17 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
                 return false;
             }
         }
+        if let Some(p) = &proofs.kx4 {
+            if let Err(e) = model.adopt_kx4(p) {
+                println!("BMLLM: CHAT FAIL: repack adopt {:?}", e);
+                return false;
+            }
+        }
     }
     drop(loading);
     prof.record_model_load(bytes.len() as u64, clock.now_ns().saturating_sub(load_t0));
     let backend = Aarch64::new(platform.info.cpu_features);
-    converse(platform, prof, &gguf, &model, &backend)
+    converse(platform, prof, &gguf, &model, &backend, false)
 }
 
 /// The chat loop over a loaded model; returns false only if it cannot start.
@@ -194,6 +200,7 @@ pub(crate) fn converse(
     gguf: &Gguf<'_>,
     model: &Model<'_>,
     backend: &dyn Backend,
+    accelerated: bool,
 ) -> bool {
     let clock = &platform.clock;
     let tokenizer = match Tokenizer::from_gguf(gguf) {
@@ -250,14 +257,26 @@ pub(crate) fn converse(
     // Contract-8 contiguous admission gate: plan every session buffer, then
     // admit the sequence against the configured budget and the kernel heap's
     // largest free extent before Session::new allocates any state.
-    let plan = match Session::plan(model, &session_opts) {
-        Ok(plan) => plan,
+    let heap = crate::board::heap::stats();
+    let planned = if accelerated {
+        // An accelerator takes the default chunk of 16.
+        Session::plan(model, &session_opts).map(|plan| (16, plan))
+    } else {
+        crate::session_plan(
+            model,
+            &session_opts,
+            model.weight_bytes(),
+            platform.workers.workers(),
+            heap.largest_free_block,
+        )
+    };
+    let (batch, plan) = match planned {
+        Ok(planned) => planned,
         Err(e) => {
             println!("BMLLM: CHAT FAIL: session plan {:?}", e);
             return false;
         }
     };
-    let heap = crate::board::heap::stats();
     if let Err(refusal) = inference_core::memory::admit_session_plan(
         &plan,
         Some(session_opts.max_bytes),
@@ -269,7 +288,7 @@ pub(crate) fn converse(
         );
         return false;
     }
-    let session = match Session::new(model, session_opts) {
+    let session = match Session::new_with_prefill_batch(model, session_opts, batch) {
         Ok(s) => s,
         Err(e) => {
             println!("BMLLM: CHAT FAIL: session {:?}", e);
@@ -313,14 +332,15 @@ pub(crate) fn converse(
 
     let mut console = platform.console;
     println!(
-        "BMLLM: CHAT ready model=\"{}\" template={} ctx={} temp={} workers={} think={} history={}",
+        "BMLLM: CHAT ready model=\"{}\" template={} ctx={} temp={} workers={} think={} history={} batch={}",
         model_name,
         template_name,
         context_len,
         temperature,
         pool.workers(),
         if thinking { "on" } else { "off" },
-        if template_history { "template" } else { "generated" }
+        if template_history { "template" } else { "generated" },
+        batch
     );
     println!("== baremetal.llm chat ==");
     if qwen35 {

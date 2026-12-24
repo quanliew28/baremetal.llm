@@ -150,6 +150,13 @@ impl<'a> Model<'a> {
     pub fn adopt_q8_0x4(&mut self, proof: &Q8x4Repacked) -> Result<(), InferenceError> {
         self.for_each_matrix_mut(&mut |w| adopt_q8(w, proof))
     }
+
+    /// Switches this model to the interleaved `Q4_K` / `Q6_K` layouts after
+    /// the buffers it borrows were rewritten by [`repack_kx4`]. Fails,
+    /// leaving the model unusable, if any such matrix was not repacked.
+    pub fn adopt_kx4(&mut self, proof: &KRepacked) -> Result<(), InferenceError> {
+        self.for_each_matrix_mut(&mut |w| adopt_k(w, proof))
+    }
 }
 
 /// Whether a GGUF tensor is rewritten by [`repack_q8_0x4`]: every 2-D Q8_0
@@ -262,6 +269,133 @@ fn adopt_q8(w: &mut WeightMatrix<'_>, proof: &Q8x4Repacked) -> Result<(), Infere
     *w = WeightMatrix::new(GgmlType::Q8_0x4, w.rows(), w.cols(), w.data()).ok_or(
         InferenceError::Model(model_format::GgufError::BadTensorShape),
     )?;
+    Ok(())
+}
+
+/// The interleaved layout of a GGUF K type, for the types that have one.
+fn kx4_of(ty: GgmlType) -> Option<GgmlType> {
+    match ty {
+        GgmlType::Q4_K => Some(GgmlType::Q4_Kx4),
+        GgmlType::Q6_K => Some(GgmlType::Q6_Kx4),
+        _ => None,
+    }
+}
+
+/// Whether a GGUF tensor is rewritten by [`repack_kx4`]: every 2-D `Q4_K` or
+/// `Q6_K` tensor with at least one whole group of four rows. 3-D expert
+/// stacks are skipped for the same reason as `Q4_0x4`.
+fn eligible_k(t: &TensorInfo<'_>) -> bool {
+    kx4_of(t.ty).is_some()
+        && t.n_dims == 2
+        && t.dims[1] >= 4
+        && t.dims[0] != 0
+        && t.dims[0].is_multiple_of(compute::QK_K as u64)
+}
+
+/// Proof of a completed `Q4_K` / `Q6_K` repack: the address ranges
+/// `(start, len)` of every rewritten tensor, sorted by start.
+#[derive(Debug, Default)]
+pub struct KRepacked {
+    ranges: Vec<(usize, usize)>,
+    /// Bytes rewritten (equal to the eligible tensors' total size).
+    pub bytes: u64,
+}
+
+impl KRepacked {
+    /// Number of tensors rewritten.
+    pub fn tensors(&self) -> usize {
+        self.ranges.len()
+    }
+
+    fn contains(&self, data: &[u8]) -> bool {
+        let key = (data.as_ptr() as usize, data.len());
+        self.ranges.binary_search(&key).is_ok()
+    }
+}
+
+/// Repacks every eligible `Q4_K` and `Q6_K` tensor of `shards` in place into
+/// the interleaved layouts; otherwise as [`repack_q4_0x4`].
+pub fn repack_kx4(
+    shards: &mut [&mut [u8]],
+    limits: &Limits,
+    keep_going: &mut dyn FnMut() -> bool,
+) -> Result<KRepacked, InferenceError> {
+    // Plan from an immutable parse: (type, shard, offset, len, rows, cols).
+    let mut plan: Vec<(GgmlType, usize, usize, usize, usize, usize)> = Vec::new();
+    {
+        let mut views: Vec<&[u8]> = Vec::new();
+        views
+            .try_reserve_exact(shards.len())
+            .map_err(|_| InferenceError::AllocFailed)?;
+        views.extend(shards.iter().map(|s| &**s));
+        let g = Gguf::parse_shards(&views, limits)?;
+        let n = g.tensors().iter().filter(|t| eligible_k(t)).count();
+        plan.try_reserve_exact(n)
+            .map_err(|_| InferenceError::AllocFailed)?;
+        for t in g.tensors().iter().filter(|t| eligible_k(t)) {
+            let shard = t.shard as usize;
+            let base = views[shard].as_ptr() as usize;
+            let off = (t.data.as_ptr() as usize)
+                .checked_sub(base)
+                .ok_or(InferenceError::Model(
+                    model_format::GgufError::TensorOutOfBounds,
+                ))?;
+            let rows = usize::try_from(t.dims[1]).map_err(|_| InferenceError::AllocFailed)?;
+            let cols = usize::try_from(t.dims[0]).map_err(|_| InferenceError::AllocFailed)?;
+            let ty = kx4_of(t.ty).ok_or(InferenceError::AllocFailed)?;
+            plan.push((ty, shard, off, t.data.len(), rows, cols));
+        }
+    }
+
+    let need = |p: &(GgmlType, usize, usize, usize, usize, usize)| {
+        compute::kx4_scratch_bytes(p.0, p.5).ok_or(InferenceError::AllocFailed)
+    };
+    let mut max = 0;
+    for p in &plan {
+        max = max.max(need(p)?);
+    }
+    let mut scratch = crate::alloc_u8(max)?;
+
+    let mut out = KRepacked::default();
+    out.ranges
+        .try_reserve_exact(plan.len())
+        .map_err(|_| InferenceError::AllocFailed)?;
+    for p in &plan {
+        if !keep_going() {
+            return Err(InferenceError::Cancelled);
+        }
+        let &(ty, shard, off, len, rows, cols) = p;
+        let buf = &mut shards[shard][off..off + len];
+        let n = need(p)?;
+        if !compute::repack_kx4(ty, buf, rows, cols, 0..rows / 4, &mut scratch[..n]) {
+            return Err(InferenceError::Model(
+                model_format::GgufError::BadTensorShape,
+            ));
+        }
+        out.ranges.push((buf.as_ptr() as usize, len));
+        out.bytes += len as u64;
+    }
+    out.ranges.sort_unstable();
+    Ok(out)
+}
+
+/// Retags `w` as interleaved if it is a repacked tensor; errors if it is an
+/// eligible K matrix that the proof does not cover.
+fn adopt_k(w: &mut WeightMatrix<'_>, proof: &KRepacked) -> Result<(), InferenceError> {
+    let Some(ty) = kx4_of(w.ty()) else {
+        return Ok(());
+    };
+    if w.rows() < 4 {
+        return Ok(());
+    }
+    if !proof.contains(w.data()) {
+        return Err(InferenceError::Model(
+            model_format::GgufError::InvalidConfig("kx4: matrix not repacked"),
+        ));
+    }
+    *w = WeightMatrix::new(ty, w.rows(), w.cols(), w.data()).ok_or(InferenceError::Model(
+        model_format::GgufError::BadTensorShape,
+    ))?;
     Ok(())
 }
 

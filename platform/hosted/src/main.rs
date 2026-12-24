@@ -9,6 +9,7 @@ mod bench;
 mod data;
 mod models;
 mod profile_mem;
+mod tune;
 
 use backend_aarch64::Aarch64;
 use backend_scalar::Scalar;
@@ -19,8 +20,9 @@ use inference_core::mtp::{MtpPlan, MTP_MAX_BATCH};
 use inference_core::{Model, NoHook, Sampler, SamplerConfig, Session, SessionOptions};
 use model_format::{Gguf, Limits, MetaValue};
 use platform_api::{Clock, Console, ModelStore, WorkerPool};
+use platform_hosted::placement::PhaseWorkers;
 use platform_hosted::{
-    detect_cpu_features, platform_info, FileModelStore, HostClock, StdoutConsole, ThreadPool,
+    detect_cpu_features, platform_info, FileModelStore, HostClock, StdoutConsole,
 };
 use std::process::ExitCode;
 use tokenizer::{Tokenizer, Utf8Stream};
@@ -65,6 +67,10 @@ usage:
           passed, comparing the tokens; decode tok/s every 30 s; stops if the
           GPU turns off; greedy only)
           [--worker-spin US] (idle workers spin this long; default 500)
+          [--prefill-workers N] [--decode-workers N] [--batch 16..128]
+          [--cpus auto|all|topN|LIST] [--pin] (CPUs by rank, fastest first;
+          --pin: one per worker) [--tuned FILE] [--no-tuned] (the profile of
+          `bmllm tune`; M.bmtune is used by itself while it matches)
           (--gpu runs the TQ1_0 matmuls on an Adreno 650 through KGSL, Android
           only, with the same tokens; --gpu-all also Q4_0 and Q8_0, which is
           slower than the CPU; --gpu-check also computes them on the CPU and
@@ -75,6 +81,7 @@ usage:
           the file is read; it never switches to paging. --max-bytes bounds
           the session only)
   bmllm bench --model M [options]       (bmllm bench --help for options)
+  bmllm tune --model M [--budget S]     (measure and store a profile)
   bmllm profile-mem [--workers N] [--affinity auto|fast|none] [--gpu-max-clock]
           (memory bandwidth of CPU, GPU and both, and synchronisation costs)
   bmllm data <dir> list|show [TARGET]|gc";
@@ -107,6 +114,8 @@ struct Opts {
     profile: Option<String>,
     /// `--soak`: seconds to repeat the run for.
     soak: Option<usize>,
+    asked: tune::Asked,
+    no_tuned: bool,
     help: bool,
     positional: Option<String>,
 }
@@ -175,7 +184,11 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
             "--gpu-stats" => o.gpu_stats = Some(take_value(a)?),
             "--profile" => o.profile = Some(take_value(a)?),
             "--soak" => o.soak = Some(parse_usize(a, &take_value(a)?)?),
+            "--batch" => o.asked.batch = Some(parse_usize(a, &take_value(a)?)?),
+            "--tuned" => o.asked.tuned = Some(take_value(a)?),
+            "--no-tuned" => o.no_tuned = true,
             flag if o.gpu.flag(flag, &mut || take_value(flag))? => {}
+            flag if o.asked.placement.flag(flag, &mut || take_value(flag))? => {}
             "--mtp" => {
                 o.mtp = Some(parse_usize(a, &take_value(a)?)?);
             }
@@ -332,12 +345,7 @@ fn cmd_run(o: &Opts) -> Result<(), String> {
     let top_k = o.top_k.unwrap_or(0);
     let top_p = o.top_p.unwrap_or(1.0);
     let seed = o.seed.unwrap_or(0);
-    let kv_type = match o.kv.as_deref().unwrap_or("f32") {
-        "f32" => inference_core::KvType::F32,
-        "f16" => inference_core::KvType::F16,
-        "q8_0" => inference_core::KvType::Q8_0,
-        other => return Err(format!("unknown kv type: {other} (use f32|f16|q8_0)")),
-    };
+    let kv_type = parse_kv_type(o.kv.as_deref().unwrap_or("f32"))?;
     // Whole-process gate from the header, before the file is read.
     if let Some(mib) = o.ram_budget_mib {
         platform_hosted::admission::resident(
@@ -388,6 +396,22 @@ fn cmd_run(o: &Opts) -> Result<(), String> {
     } else {
         None
     };
+    // Q4_K and Q6_K are interleaved too unless `BMLLM_KREPACK=0`. Never with
+    // the GPU, which reads the file's layout.
+    let k_proof = if interleave && !o.gpu.enabled() && platform_hosted::krepack_enabled() {
+        let t0 = std::time::Instant::now();
+        let p = inference_core::repack_kx4(&mut [&mut bytes[..]], &Limits::default(), &mut || true)
+            .map_err(|e| format!("repack error: {e:?}"))?;
+        eprintln!(
+            "repack: kx4 {} tensors, {} bytes, {} ms",
+            p.tensors(),
+            p.bytes,
+            t0.elapsed().as_millis()
+        );
+        Some(p)
+    } else {
+        None
+    };
     let gguf =
         Gguf::parse(&bytes, &Limits::default()).map_err(|e| format!("gguf parse error: {e:?}"))?;
     let tok = Tokenizer::from_gguf(&gguf).map_err(|e| format!("tokenizer error: {e:?}"))?;
@@ -398,6 +422,11 @@ fn cmd_run(o: &Opts) -> Result<(), String> {
             .map_err(|e| format!("repack adopt error: {e:?}"))?;
         model
             .adopt_q8_0x4(p8)
+            .map_err(|e| format!("repack adopt error: {e:?}"))?;
+    }
+    if let Some(p) = &k_proof {
+        model
+            .adopt_kx4(p)
             .map_err(|e| format!("repack adopt error: {e:?}"))?;
     }
     // Phase 20 D: capture model-weight categories while `model` is still
@@ -412,6 +441,34 @@ fn cmd_run(o: &Opts) -> Result<(), String> {
         .context
         .unwrap_or(model.config.max_seq_len.min(DEFAULT_MAX_CONTEXT));
     let max_bytes = o.max_bytes.unwrap_or(u64::MAX);
+    // Settled before the session, whose size depends on the chunk.
+    let asked = tune::Asked {
+        placement: o.asked.placement.clone(),
+        workers: o.workers,
+        batch: o.asked.batch,
+        tuned: o.asked.tuned.clone(),
+    };
+    let default_profile = tune::profile_path(path);
+    let profile_file = asked
+        .tuned
+        .as_deref()
+        .map(std::path::Path::new)
+        .or_else(|| default_profile.exists().then_some(&default_profile))
+        .filter(|_| !o.no_tuned);
+    let aarch64 = Aarch64::new(detect_cpu_features());
+    let kernels = if backend_name == "aarch64" {
+        aarch64.name()
+    } else {
+        "scalar"
+    };
+    let settled = tune::settle(
+        &asked,
+        profile_file,
+        path,
+        &bench::detect_quantization(&gguf),
+        kernels,
+    )?;
+    let batch = settled.batch;
     let session_opts = SessionOptions {
         kv_type,
         context_len,
@@ -422,11 +479,7 @@ fn cmd_run(o: &Opts) -> Result<(), String> {
     // no contiguous free extent, so do not invent either: keep relying on
     // Session::new's fallible allocation.
     if o.max_bytes.is_some() {
-        let plan = Session::plan_with_prefill_batch(
-            &model,
-            &session_opts,
-            platform_hosted::HOSTED_PREFILL_BATCH,
-        )
+        let plan = Session::plan_with_prefill_batch(&model, &session_opts, batch)
         .map_err(|e| {
             format!(
                 "session plan error: {e:?} (context_len={context_len}, max_bytes={max_bytes}, kv={})",
@@ -443,17 +496,13 @@ fn cmd_run(o: &Opts) -> Result<(), String> {
             ));
         }
     }
-    let mut session = Session::new_with_prefill_batch(
-        &model,
-        session_opts,
-        platform_hosted::HOSTED_PREFILL_BATCH,
-    )
-    .map_err(|e| {
-        format!(
+    let mut session =
+        Session::new_with_prefill_batch(&model, session_opts, batch).map_err(|e| {
+            format!(
             "session init error: {e:?} (context_len={context_len}, max_bytes={max_bytes}, kv={})",
             kv_type.name()
         )
-    })?;
+        })?;
 
     let mut prompt_tokens = Vec::new();
     let add_bos = tok.add_bos && !o.no_bos;
@@ -464,7 +513,6 @@ fn cmd_run(o: &Opts) -> Result<(), String> {
     }
 
     let scalar = Scalar;
-    let aarch64 = Aarch64::new(detect_cpu_features());
     let inner: &dyn Backend = match backend_name {
         "scalar" => &scalar,
         "aarch64" => &aarch64,
@@ -497,11 +545,22 @@ fn cmd_run(o: &Opts) -> Result<(), String> {
     let timing = compute::timing::TimingBackend::new(inner, &op_now);
     let timed = o.op_profile || o.gpu_stats.is_some();
     let backend: &dyn Backend = if timed { &timing } else { inner };
-    let workers = gpu_options.place(gpu.is_some(), o.workers);
-    let pool = ThreadPool::new(workers);
+    let chosen = settled.place(&mut gpu_options, gpu.is_some())?;
+    let pool = settled.placement.start_pool(&chosen)?;
     if let Some(us) = gpu_options.worker_spin_us {
         pool.set_worker_spin(std::time::Duration::from_micros(u64::from(us)));
     }
+    let phased = PhaseWorkers {
+        inner: backend,
+        pool: &pool,
+        prefill: chosen.prefill,
+        decode: chosen.decode,
+    };
+    let backend: &dyn Backend = if chosen.prefill == chosen.decode {
+        backend
+    } else {
+        &phased
+    };
     let rounds = profile.as_ref().map(|p| p.pool(&pool));
     let run_pool: &dyn WorkerPool = rounds.as_ref().map_or(&pool, |r| r);
     let mut sampler = Sampler::new(
@@ -604,7 +663,7 @@ fn cmd_run(o: &Opts) -> Result<(), String> {
             100.0 * stats.accepted as f64 / stats.drafted as f64
         };
         eprintln!("backend: {}", backend.name());
-        eprintln!("workers: {}", pool.workers());
+        eprintln!("workers: {}", workers_text(&chosen));
         eprintln!("kv_type: {}", kv_type.name());
         eprintln!("mtp_n_max: {n_max}");
         eprintln!(
@@ -760,7 +819,7 @@ fn cmd_run(o: &Opts) -> Result<(), String> {
     let mem = session.memory();
     let session_total = mem.kv_cache_bytes.saturating_add(mem.scratch_bytes);
     eprintln!("backend: {}", backend.name());
-    eprintln!("workers: {}", pool.workers());
+    eprintln!("workers: {}", workers_text(&chosen));
     eprintln!("kv_type: {}", kv_type.name());
     eprintln!(
         "prefill: {} tok/s ({} tokens in {:.3} ms)",
@@ -824,7 +883,7 @@ fn cmd_run(o: &Opts) -> Result<(), String> {
             "bmprof run system={} backend={} workers={}\n",
             std::env::consts::OS,
             backend.name(),
-            pool.workers()
+            chosen.threads()
         );
         profile.report(&phases, &mut |line| {
             text.push_str(&line.to_string());
@@ -883,6 +942,15 @@ fn cmd_run(o: &Opts) -> Result<(), String> {
     platform_hosted::gpu::check_outcome(&gpu_options, gpu.as_ref())
 }
 
+/// The count, or both where the phases differ.
+fn workers_text(chosen: &platform_hosted::placement::Resolved) -> String {
+    if chosen.prefill == chosen.decode {
+        chosen.prefill.to_string()
+    } else {
+        format!("prefill {}, decode {}", chosen.prefill, chosen.decode)
+    }
+}
+
 /// Prints one `memory_ledger:` line with every non-zero category plus the
 /// ledger live and peak totals (same shared definitions as the UI).
 fn print_memory_ledger(bytes: &[u64; inference_core::memory::LEDGER_LEN]) {
@@ -933,6 +1001,9 @@ fn run_cli() -> Result<(), String> {
         println!("{}", version_line());
         return Ok(());
     }
+    if cmd == "tune" {
+        return tune::run(&args[1..]);
+    }
     if cmd == "bench" {
         return bench::run(&args[1..]);
     }
@@ -970,7 +1041,26 @@ fn run_cli() -> Result<(), String> {
 /// Upper bound for the default `--context` when none is given.
 const DEFAULT_MAX_CONTEXT: usize = 4096;
 
+fn parse_kv_type(name: &str) -> Result<inference_core::KvType, String> {
+    match name {
+        "f32" => Ok(inference_core::KvType::F32),
+        "f16" => Ok(inference_core::KvType::F16),
+        "q8_0" => Ok(inference_core::KvType::Q8_0),
+        other => Err(format!("unknown kv type: {other} (use f32|f16|q8_0)")),
+    }
+}
+
 fn main() -> ExitCode {
+    // A/B switch back to the older Q4_K / Q6_K prompt kernels, for every
+    // command; results are the same bits either way.
+    if std::env::var_os("BMLLM_GEMM4X4").is_some_and(|v| v == "0") {
+        backend_aarch64::set_x4_interleaved(false);
+        eprintln!("gemm4x4: off, 8-token Q4_0/Q8_0 prompt kernels");
+    }
+    if std::env::var_os("BMLLM_KQUANT").is_some_and(|v| v == "old") {
+        backend_aarch64::set_fast_kquant(false);
+        eprintln!("kquant: old prompt kernels");
+    }
     match run_cli() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -1062,7 +1152,7 @@ fn print_scheduler_profile(
 /// code as the bare-metal `bmllm.mode=memprobe`. Pin cores with `taskset`.
 #[cfg(target_arch = "aarch64")]
 fn cmd_membench(o: &Opts) -> Result<(), String> {
-    let pool = ThreadPool::new(o.workers.unwrap_or(4));
+    let pool = platform_hosted::ThreadPool::new(o.workers.unwrap_or(4));
     let clock = HostClock::new();
     let mut buf = vec![1u64; (256 << 20) / 8];
     backend_aarch64::probe::mem_probe(
@@ -1092,6 +1182,13 @@ fn cmd_kbench(o: &Opts) -> Result<(), String> {
     } else {
         None
     };
+    let k_proof = if proofs.is_some() && platform_hosted::krepack_enabled() {
+        let p = inference_core::repack_kx4(&mut [&mut bytes[..]], &Limits::default(), &mut || true)
+            .map_err(|e| format!("repack error: {e:?}"))?;
+        Some(p)
+    } else {
+        None
+    };
     println!("kbench repacked={}", proofs.is_some());
     let gguf =
         Gguf::parse(&bytes, &Limits::default()).map_err(|e| format!("gguf parse error: {e:?}"))?;
@@ -1102,6 +1199,11 @@ fn cmd_kbench(o: &Opts) -> Result<(), String> {
             .map_err(|e| format!("repack adopt error: {e:?}"))?;
         model
             .adopt_q8_0x4(p8)
+            .map_err(|e| format!("repack adopt error: {e:?}"))?;
+    }
+    if let Some(p) = &k_proof {
+        model
+            .adopt_kx4(p)
             .map_err(|e| format!("repack adopt error: {e:?}"))?;
     }
     let backend = Aarch64::new(detect_cpu_features());

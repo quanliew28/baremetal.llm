@@ -62,6 +62,8 @@ fn record(
             scratch_bytes: 50,
             peak_engine_alloc_bytes: Some(200),
             cancelled: false,
+            kv_type: None,
+            prefill_batch: None,
         },
     );
     r.failure = failure.map(str::to_string);

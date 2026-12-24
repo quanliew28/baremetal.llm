@@ -662,6 +662,9 @@ mod on {
                     return None;
                 }
             };
+            backend.set_heat_beside(
+                std::env::var_os("BMLLM_GPU_HEAT_BESIDE").is_some_and(|v| v != "0"),
+            );
             let available = super::mem_available();
             let ternary = options.layout.pick(&backend, model, available);
             backend.set_ternary(ternary);

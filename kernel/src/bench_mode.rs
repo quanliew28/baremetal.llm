@@ -131,7 +131,7 @@ fn environment_class(boot_env: BootEnvironment) -> Option<EnvironmentClass> {
 /// Real weight layout of the loaded weights: rewrite `q4_0` -> `q4_0x4`
 /// and `q8_0` -> `q8_0x4` when that load-time repack proof actually rewrote
 /// tensors, otherwise keep the plain GGUF quantization layout.
-fn weight_layout_name(quantization: &str, q4_repacked: bool, q8_repacked: bool) -> String {
+fn weight_layout_name(quantization: &str, q4_repacked: bool, q8_repacked: bool, k_repacked: bool) -> String {
     if quantization.is_empty() {
         return String::from("unknown");
     }
@@ -143,6 +143,8 @@ fn weight_layout_name(quantization: &str, q4_repacked: bool, q8_repacked: bool) 
         match part {
             "q4_0" if q4_repacked => out.push_str("q4_0x4"),
             "q8_0" if q8_repacked => out.push_str("q8_0x4"),
+            "q4_k" if k_repacked => out.push_str("q4_kx4"),
+            "q6_k" if k_repacked => out.push_str("q6_kx4"),
             other => out.push_str(other),
         }
     }
@@ -179,6 +181,7 @@ fn fill_bench_provenance(
     platform: &KernelPlatform,
     q4_repacked: bool,
     q8_repacked: bool,
+    k_repacked: bool,
 ) {
     record.provenance.set_build_features(
         [
@@ -224,7 +227,7 @@ fn fill_bench_provenance(
     record
         .provenance
         .set_backend_fallback(Some(requested == "aarch64" && backend == "aarch64-scalar"));
-    let layout = weight_layout_name(&record.quantization, q4_repacked, q8_repacked);
+    let layout = weight_layout_name(&record.quantization, q4_repacked, q8_repacked, k_repacked);
     record.provenance.set_weight_layout(Some(&layout));
     let affinity = affinity_text(
         crate::board::worker::caller(),
@@ -291,6 +294,10 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
             return false;
         }
     };
+    let k_repacked = proofs
+        .as_ref()
+        .and_then(|p| p.kx4.as_ref())
+        .is_some_and(|proof| proof.tensors() > 0);
     let (q4_repacked, q8_repacked) = match &proofs {
         Some(p) => (
             p.q4_0x4.as_ref().is_some_and(|proof| proof.tensors() > 0),
@@ -330,6 +337,12 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
         }
         if let Some(p) = &proofs.q8_0x4 {
             if let Err(e) = model.adopt_q8_0x4(p) {
+                println!("BMLLM: BENCH FAIL: repack adopt {:?}", e);
+                return false;
+            }
+        }
+        if let Some(p) = &proofs.kx4 {
+            if let Err(e) = model.adopt_kx4(p) {
                 println!("BMLLM: BENCH FAIL: repack adopt {:?}", e);
                 return false;
             }
@@ -474,9 +487,24 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
     crate::thermal::phase(crate::thermal::Phase::Sustained);
     // Shares the single measurement implementation: `run` drives the
     // resumable `BenchStepper` (one prefill chunk / decode token per step).
+    let batch = crate::session_plan(
+        &model,
+        &inference_core::SessionOptions {
+            kv_type: inference_core::KvType::F32,
+            context_len: cfg.context_len,
+            max_bytes: u64::MAX,
+        },
+        model.weight_bytes(),
+        cfg.workers,
+        crate::board::heap::stats().largest_free_block,
+    )
+    // The runner plans again and reports a refusal or a bad context itself.
+    .map_or(16, |(batch, _)| batch);
+    println!("BMLLM: BENCH prefill_batch={}", batch);
     let run_result = {
         let mut hook = ProfileGuard::new(&mut guard, &mut prof, clock);
-        let r = benchmark::runner::run(&model, &cfg, &env, &mut hook);
+        let r =
+            benchmark::runner::run_with_prefill_batch(&model, &cfg, &env, &mut hook, None, batch);
         hook.finish_timing();
         r
     };
@@ -504,7 +532,7 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
     }
     crate::thermal::finish(&mut guard, "bench");
     record.backend = String::from(backend.name());
-    fill_bench_provenance(&mut record, platform, q4_repacked, q8_repacked);
+    fill_bench_provenance(&mut record, platform, q4_repacked, q8_repacked, k_repacked);
     prof.record_kv_cache(
         record.kv_cache_bytes,
         (record.config.prompt_tokens.len() + record.config.output_tokens) as u32,

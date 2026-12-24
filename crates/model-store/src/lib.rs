@@ -33,7 +33,7 @@ pub use cache::{BlockCache, CacheStats};
 pub use catalog::{CatalogEntry, ModelCatalog, ModelSource};
 pub use estimate::{
     estimate, estimate_paged, estimate_within_budget, paged_frame_budget, paged_min_cache_bytes,
-    EstimateError, KvPrecision, MemoryEstimate, RuntimeConfig,
+    prefill_batch_for, EstimateError, KvPrecision, MemoryEstimate, RuntimeConfig,
 };
 pub use identity::{split_fingerprint, ModelIdentity};
 pub use inspect::{

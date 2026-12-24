@@ -127,6 +127,9 @@ pub trait Device {
             }
         }
     }
+    /// The GPU's own busy time of the submission that just completed, for a
+    /// device that keeps count. Only with `Runner::timestamps`.
+    fn ran(&mut self, _busy: Duration) {}
     /// Submit `dwords` of `ib` and return without waiting. Nothing may be
     /// written or read until [`Self::end`].
     fn begin(&mut self, ib: Self::Buf, dwords: usize) -> Result<(), Text>;
@@ -305,6 +308,10 @@ pub struct Runner<D: Device> {
     /// the last reading, the last one was 55 C or more, or the submission
     /// failed. Zero: after every submission.
     pub heat_every: Duration,
+    /// Read the sensors before waiting for a submission, while the GPU is still
+    /// at it, instead of after: the same readings and limits, taken at most one
+    /// submission earlier, and hidden behind the GPU's run. Off by default.
+    pub heat_beside: bool,
     /// Time spent reading the sensors.
     pub heat_time: Duration,
     heat_read: Duration,
@@ -353,6 +360,7 @@ impl<D: Device> Runner<D> {
             timestamps: false,
             busy: Duration::ZERO,
             heat_every: Duration::ZERO,
+            heat_beside: false,
             heat_time: Duration::ZERO,
             heat_read,
             stream: Default::default(),
@@ -418,19 +426,28 @@ impl<D: Device> Runner<D> {
         }
     }
 
+    /// Whether a reading is due now.
+    fn heat_due(&mut self) -> bool {
+        self.dev.now().saturating_sub(self.heat_read) >= self.heat_every
+            || self.heat.last_mc.is_none_or(|t| t >= EVERY_TIME_MC)
+    }
+
+    fn read_heat(&mut self) -> Result<i64, HeatError> {
+        let start = self.dev.now();
+        let heat = heat::check(&self.dev.zones(), heat::RUN_LIMIT_MC);
+        self.heat_time += self.dev.now().saturating_sub(start);
+        self.heat_read = start;
+        heat
+    }
+
     fn end(&mut self) -> Result<Duration, Text> {
+        let early = (self.heat_beside && self.heat_due()).then(|| self.read_heat());
         let done = self.dev.end();
-        let due = done.is_err()
-            || self.dev.now().saturating_sub(self.heat_read) >= self.heat_every
-            || self.heat.last_mc.is_none_or(|t| t >= EVERY_TIME_MC);
-        let heat = if due {
-            let start = self.dev.now();
-            let heat = heat::check(&self.dev.zones(), heat::RUN_LIMIT_MC);
-            self.heat_time += self.dev.now().saturating_sub(start);
-            self.heat_read = start;
-            heat
-        } else {
-            Ok(self.heat.last_mc.unwrap_or_default())
+        // A failed submission is always followed by a fresh reading.
+        let heat = match early {
+            Some(heat) if done.is_ok() => heat,
+            _ if done.is_err() || self.heat_due() => self.read_heat(),
+            _ => Ok(self.heat.last_mc.unwrap_or_default()),
         };
         match heat {
             Ok(t) => self.heat.last_mc = Some(t),
@@ -688,7 +705,9 @@ impl<D: Device> Runner<D> {
             let ticks = at(END_WORD).saturating_sub(at(START_WORD));
             // A counter that did not advance sensibly is not reported.
             if ticks < TICK_HZ {
-                self.busy += Duration::from_nanos(ticks * 1_000_000_000 / TICK_HZ);
+                let busy = Duration::from_nanos(ticks * 1_000_000_000 / TICK_HZ);
+                self.busy += busy;
+                self.dev.ran(busy);
             }
         }
         if self.time_jobs {

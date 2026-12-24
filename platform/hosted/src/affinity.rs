@@ -55,6 +55,100 @@ fn frequencies() -> Vec<(u32, u64)> {
         .collect()
 }
 
+/// One CPU as sysfs describes it; 0 where it does not say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cpu {
+    pub id: u32,
+    /// `cpu_capacity`: the scheduler's measure of the core, 1024 the largest.
+    pub capacity: u32,
+    pub max_khz: u64,
+}
+
+/// The CPUs of this system; empty where sysfs has none.
+pub fn topology() -> Vec<Cpu> {
+    let read = |core: u32, file: &str| -> Option<u64> {
+        let path = format!("/sys/devices/system/cpu/cpu{core}/{file}");
+        std::fs::read_to_string(path).ok()?.trim().parse().ok()
+    };
+    (0..1024)
+        .take_while(|core| {
+            std::path::Path::new(&format!("/sys/devices/system/cpu/cpu{core}")).exists()
+        })
+        .map(|id| Cpu {
+            id,
+            capacity: read(id, "cpu_capacity").map_or(0, |c| c.min(u64::from(u32::MAX)) as u32),
+            max_khz: read(id, "cpufreq/cpuinfo_max_freq").unwrap_or(0),
+        })
+        .collect()
+}
+
+/// Fastest first: capacity, then clock, then number.
+pub fn ranked(cpus: &[Cpu]) -> Vec<u32> {
+    let mut sorted = cpus.to_vec();
+    sorted.sort_by_key(|c| (std::cmp::Reverse((c.capacity, c.max_khz)), c.id));
+    sorted.iter().map(|c| c.id).collect()
+}
+
+/// `--cpus` against a topology, fastest first: `auto` (the fast tiers of
+/// [`fast_cores`]), `all`, `topN`, or a list such as `4-7,0`.
+pub fn select(cpus: &[Cpu], spec: &str) -> Result<Vec<u32>, String> {
+    let order = ranked(cpus);
+    if order.is_empty() {
+        return Err("--cpus: this system does not list its CPUs".into());
+    }
+    let bad = || format!("invalid --cpus: {spec} (auto|all|topN|list such as 4-7,0)");
+    let chosen: Vec<u32> = match spec {
+        "all" => order.clone(),
+        "auto" => {
+            let clocks: Vec<(u32, u64)> = cpus.iter().map(|c| (c.id, c.max_khz)).collect();
+            let fast = fast_cores(&clocks);
+            order.iter().copied().filter(|c| fast.contains(c)).collect()
+        }
+        _ => {
+            if let Some(n) = spec.strip_prefix("top") {
+                let n: usize = n.parse().map_err(|_| bad())?;
+                if n == 0 || n > order.len() {
+                    return Err(format!("--cpus {spec}: there are {} CPUs", order.len()));
+                }
+                order[..n].to_vec()
+            } else {
+                let strict = spec.split(',').all(|part| {
+                    let (a, b) = part.split_once('-').unwrap_or((part, part));
+                    matches!((a.parse::<u32>(), b.parse::<u32>()), (Ok(a), Ok(b)) if a <= b)
+                });
+                let list = core_list(spec);
+                if !strict || list.is_empty() {
+                    return Err(bad());
+                }
+                if let Some(c) = list.iter().find(|c| !order.contains(c)) {
+                    return Err(format!("--cpus: there is no CPU {c}"));
+                }
+                order.iter().copied().filter(|c| list.contains(c)).collect()
+            }
+        }
+    };
+    if chosen.is_empty() {
+        return Err(bad());
+    }
+    Ok(chosen)
+}
+
+/// Bind the calling thread to `cpu`, saying so on stderr when it cannot.
+pub(crate) fn pin_thread(cpu: u32) {
+    if let Err(e) = set_mask(&[cpu]) {
+        eprintln!("affinity: thread not bound to CPU {cpu}: {e}");
+    }
+}
+
+/// The worker count without `--workers`: one per fast core where `auto` would
+/// bind to them (Android), else one per logical CPU.
+pub fn usual_workers() -> usize {
+    cfg!(target_os = "android")
+        .then(|| auto_cores(&frequencies(), &allowed(), None))
+        .flatten()
+        .map_or_else(crate::default_workers, |c| c.len())
+}
+
 /// Restrict this thread to the fast cores and say which. Fails, changing
 /// nothing, where they are unknown, fewer than two, or not allowed.
 pub fn pin_fast() -> Result<Vec<u32>, String> {
@@ -99,7 +193,7 @@ pub fn core_list(list: &str) -> Vec<u32> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn set_mask(cores: &[u32]) -> Result<(), String> {
+pub fn set_mask(cores: &[u32]) -> Result<(), String> {
     /// 1024 cores, aligned as the kernel's `unsigned long` mask.
     #[repr(C, align(8))]
     struct CpuSet([u8; 128]);
@@ -122,7 +216,7 @@ fn set_mask(cores: &[u32]) -> Result<(), String> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn set_mask(_cores: &[u32]) -> Result<(), String> {
+pub fn set_mask(_cores: &[u32]) -> Result<(), String> {
     Err("affinity is not supported on this system".into())
 }
 
@@ -141,6 +235,29 @@ mod tests {
         assert_eq!(fast_cores(&sm8250), [4, 5, 6, 7]);
         assert_eq!(fast_cores(&[(0, 100), (1, 100)]), [0, 1]);
         assert!(fast_cores(&[]).is_empty());
+    }
+
+    #[test]
+    fn cpus_are_ranked_and_selected_from_the_topology() {
+        // Numbered so that the fast cores are not the last ones.
+        let t: Vec<Cpu> = [(1024, 30), (400, 18), (870, 24), (870, 24), (400, 18)]
+            .into_iter()
+            .zip(0..)
+            .map(|((capacity, max_khz), id)| Cpu {
+                id,
+                capacity,
+                max_khz,
+            })
+            .collect();
+        assert_eq!(ranked(&t), [0, 2, 3, 1, 4]);
+        assert_eq!(select(&t, "top3").unwrap(), [0, 2, 3]);
+        assert_eq!(select(&t, "auto").unwrap(), [0, 2, 3]);
+        assert_eq!(select(&t, "all").unwrap(), [0, 2, 3, 1, 4]);
+        assert_eq!(select(&t, "4,1-2").unwrap(), [2, 1, 4]);
+        for bad in ["", "top0", "top6", "5", "2-1", "1,x", "topx"] {
+            assert!(select(&t, bad).is_err(), "{bad}");
+        }
+        assert!(select(&[], "all").is_err());
     }
 
     #[test]

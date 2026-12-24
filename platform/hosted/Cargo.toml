@@ -37,6 +37,7 @@ telemetry.workspace = true
 persist.workspace = true
 gpu-offload = { path = "../../crates/gpu-offload" }
 kgsl = { path = "../../crates/kgsl" }
+exec-planner = { path = "../../crates/exec-planner" }
 
 [lints]
 workspace = true

@@ -197,7 +197,9 @@ pub fn set_in_use(gpu: bool) {
 /// Why the GPU's model cannot answer, if it is the one in use. An old fault is
 /// no reason while a CPU model answers.
 pub fn fault_in_use() -> Option<String> {
-    fault().filter(|_| IN_USE.load(Ordering::Relaxed)).map(|f| f.why)
+    fault()
+        .filter(|_| IN_USE.load(Ordering::Relaxed))
+        .map(|f| f.why)
 }
 
 /// Whether this boot set the GPU up for a model, in any state.
@@ -274,7 +276,7 @@ pub fn chat(platform: &mut KernelPlatform) -> bool {
         Ok(gpu) => {
             let took = now().saturating_sub(start).as_nanos() as u64;
             prof.record_model_load(0, took);
-            crate::chat_mode::converse(platform, prof, &gpu.gguf, &gpu.model, &gpu.backend)
+            crate::chat_mode::converse(platform, prof, &gpu.gguf, &gpu.model, &gpu.backend, true)
         }
         Err(why) => {
             println!("BMLLM: CHAT FAIL: {}", why);
@@ -322,11 +324,24 @@ pub fn load(args: Option<&str>, features: CpuFeatures) -> Result<&'static GpuMod
     let serial = argument("bmllm.load=") == Some("serial");
     // Dropped after the last use of the gate: it ends in `rest`.
     let _loading = crate::thermal::loading();
-    let device = gate(|g| {
-        g.begin(|| start::device().map_err(|e| (String::from(e), start::available())))
-    })?;
+    let device =
+        gate(|g| g.begin(|| start::device().map_err(|e| (String::from(e), start::available()))))?;
     let done = load_into(cpu, device, path, (share, head_share), all_types, serial);
     gate(|g| g.finish(done.as_ref().map(drop).map_err(String::as_str)));
+    if let Ok(model) = &done {
+        let heat_beside = argument("bmllm.gpu_heat=") == Some("beside");
+        model.backend.set_heat_beside(heat_beside);
+        // Level 5 from 62 C and level 3 from 63.5 C, in place of 3 from 62 C.
+        let steps = argument("bmllm.gpu_pace=") == Some("steps");
+        model
+            .backend
+            .with_device(|d| d.device().pace_in_steps(steps));
+        println!(
+            "BMLLM: GPU_OPTIONS heat={} pace={}",
+            if heat_beside { "beside" } else { "after" },
+            if steps { "steps" } else { "half" }
+        );
+    }
     if done.is_err() {
         rest();
     }
@@ -567,9 +582,7 @@ fn generate(platform: &KernelPlatform, loaded: &'static GpuModel) -> Result<(), 
     println!("BMLLM: GPU_STATS prefill {:?}", prefill);
     println!("BMLLM: GPU_STATS all {:?}", gpu.stats());
     let [calls, ns, max_ns, rereads] = platform_alioth::gpu::temperature_cost();
-    println!(
-        "BMLLM: GPU_SENSOR calls={calls} ns={ns} max_ns={max_ns} rereads={rereads}"
-    );
+    println!("BMLLM: GPU_SENSOR calls={calls} ns={ns} max_ns={max_ns} rereads={rereads}");
     if let Some(profile) = &profile {
         println!(
             "BMLLM: bmprof run system=metal backend={} workers={}",
@@ -587,6 +600,10 @@ fn generate(platform: &KernelPlatform, loaded: &'static GpuModel) -> Result<(), 
         gpu.is_off(),
         platform_alioth::gpu::temperature(),
         platform.memory_breakdown().heap_free_bytes
+    );
+    println!(
+        "BMLLM: GPU_LEVELS {}",
+        gpu.with_device(|d| d.device().levels())
     );
     if let Some(f) = gpu.fault_now() {
         return Err(format!("the GPU failed: {}", f.why));

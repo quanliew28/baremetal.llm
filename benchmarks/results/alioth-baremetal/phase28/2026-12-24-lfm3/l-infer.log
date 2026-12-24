@@ -1,0 +1,100 @@
+BMLLM: usb-acm: INIT OK (DWC3 device mode; reusing ABL clock/PHY state; test VID:PID 1209:0001)
+
+BMLLM: alioth stage2 boot_el=1 image=0xa0080000..0xa18d6bc0 dtb=0xafdff000 size=844207
+BMLLM: alioth stage2 model="Qualcomm Technologies, Inc. xiaomi alioth" compatible="qcom,kona-mtp" ramoops=0xb0000000+0x400000
+BMLLM: alioth memory base=0x80000000 size=0x3bb00000
+BMLLM: alioth memory base=0xc0000000 size=0x1c0000000
+BMLLM: alioth stage2 reserved-memory nodes=22 (all excluded from heap)
+BMLLM: alioth cpu neon=true fp16=true dotprod=true i8mm=false sve=false pfr0=0x0000000011112222 isar0=0x0000100010211120 isar1=0x0000000000100001
+BMLLM: alioth dma-pool base=0x808a0000 size=0x8000
+BMLLM: alioth heap-extent base=0x80894000 size=0xc000
+BMLLM: alioth heap-extent base=0x808a8000 size=0x58000
+BMLLM: alioth heap-extent base=0x85e00000 size=0x400000
+BMLLM: alioth heap-extent base=0x8681c000 size=0xe4000
+BMLLM: alioth heap-extent base=0x92700000 size=0x8a42000
+BMLLM: alioth heap-extent base=0x9b144000 size=0xebc000
+BMLLM: alioth heap-extent base=0x9e400000 size=0x1c80000
+BMLLM: alioth heap-extent base=0xa18d6bc0 size=0xe528440
+BMLLM: alioth heap-extent base=0xafecd1af size=0x132e51
+BMLLM: alioth heap-extent base=0xb1400000 size=0xa700000
+BMLLM: alioth heap-extent base=0xc0000000 size=0x1c0000000
+BMLLM: alioth heap free=0x1e4821290 total=0x1e4821290 blocks=11 exclusions=29
+BMLLM: alioth gicv3 dist=0x17a00000+0x10000 redist=0x17a60000+0x100000
+BMLLM: alioth timer intid=27 cntfrq=19200000Hz (expected 19200000Hz on alioth)
+BMLLM: alioth psci method=Smc cpus_in_dtb=8
+BMLLM: failsafe reset_on_fatal=true deadline=120s wdt=armed (bite 13 s, pet 100 Hz)
+BMLLM: alioth smp secondaries ENABLED (PSCI CPU_ON over Smc)
+BMLLM: alioth core 0 online MIDR=0x51df805e Kryo 585 Silver (Cortex-A55)
+BMLLM: alioth core 1 online MIDR=0x51df805e Kryo 585 Silver (Cortex-A55)
+BMLLM: alioth core 2 online MIDR=0x51df805e Kryo 585 Silver (Cortex-A55)
+BMLLM: alioth core 3 online MIDR=0x51df805e Kryo 585 Silver (Cortex-A55)
+BMLLM: alioth core 4 online MIDR=0x411fd0d0 Kryo 585 Gold/Prime (Cortex-A77)
+BMLLM: alioth core 5 online MIDR=0x411fd0d0 Kryo 585 Gold/Prime (Cortex-A77)
+BMLLM: alioth core 6 online MIDR=0x411fd0d0 Kryo 585 Gold/Prime (Cortex-A77)
+BMLLM: alioth core 7 online MIDR=0x411fd0d0 Kryo 585 Gold/Prime (Cortex-A77)
+BMLLM: alioth smp online=8/8 workers=8
+BMLLM: cpufreq silver cpu0-3 enable=1 lut_rows=17 MHz: 300 403 518 614 691 787 883 979 1075 1171 1248 1344 1420 1516 1612 1708 1804
+BMLLM: cpufreq gold cpu4-6 enable=1 lut_rows=18 MHz: 710 825 940 1056 1171 1286 1382 1478 1574 1670 1766 1862 1958 2054 2150 2246 2342 2419
+BMLLM: cpufreq prime cpu7 enable=1 lut_rows=21 MHz: 844 960 1075 1190 1305 1401 1516 1632 1747 1862 1977 2073 2169 2265 2361 2457 2553 2649 2745 2841 3187
+BMLLM: cpufreq L3 cache enable=1 lut_rows=14 MHz: 300 403 518 614 729 825 921 1017 1132 1228 1324 1420 1516 1612
+BMLLM: cpufreq handoff silver cpu0-3: requested idx 13 = 1516 MHz, running 1516 MHz
+BMLLM: cpufreq handoff gold cpu4-6: requested idx 0 = 710 MHz, running 710 MHz
+BMLLM: cpufreq handoff prime cpu7: requested idx 0 = 844 MHz, running 844 MHz
+BMLLM: cpufreq handoff L3 cache: requested idx 10 = 1324 MHz, running 1324 MHz
+BMLLM: cpufreq handoff hottest CPU sensor 47 C
+BMLLM: cpufreq set silver cpu0-3: requested idx 1 = 403 MHz, running 403 MHz
+BMLLM: cpufreq set gold cpu4-6: requested idx 1 = 825 MHz, running 825 MHz
+BMLLM: cpufreq set prime cpu7: requested idx 1 = 960 MHz, running 960 MHz
+BMLLM: cpufreq set L3 cache: requested idx 1 = 403 MHz, running 403 MHz
+BMLLM: cpufreq set hottest CPU sensor 46 C
+BMLLM: memclk MC0 Bcm { addr: 50000, unit: 2932e0, width: 10, vcd: 0 }
+BMLLM: memclk ACV Bcm { addr: 5007c, unit: 1, width: 0, vcd: b }
+BMLLM: memclk SH0 Bcm { addr: 50004, unit: 3d0900, width: 40, vcd: 1 }
+BMLLM: memclk SH4 Bcm { addr: 50014, unit: 3d0900, width: 40, vcd: 1 }
+BMLLM: memclk votes MC0=12397 ACV=8 SH0=16000 SH4=8000
+BMLLM: memclk request 2092 MHz Ok(())
+BMLLM: usb-acm: enumerated (configured=1) events=75 event_errors=0 tx_dropped=0 rx_overflow=0 last_event=0x0000c040
+BMLLM: alioth thermal sensor: TSENS0 CPU hottest 46 C
+BMLLM: cores online_mask=0xff main_core=7
+BMLLM: pool mask=0xf0 caller=core 7 workers=4
+BMLLM: bmllm_main device=xiaomi-alioth env=physical-bare-metal cpus=8 clock_freq=19200000Hz
+BMLLM: bootargs: bmllm.stage=2 bmllm.smp=on bmllm.usb=acm bmllm.smmu=usb-bypass bmllm.models=dsu bmllm.model=models/lfm3-omni-2b-q4_0.gguf bmllm.governor=on bmllm.cpufreq=10 bmllm.memclk=2092 bmllm.failsafe=reset bmllm.wdt=on bmllm.mode=infer bmllm.prompt=fox bmllm.deadline=120 (+68 other)
+BMLLM: mode=infer prompt="The quick brown fox jumps over the lazy dog." tokens=64 label="Physical bare metal (unvalidated thermal)"
+BMLLM: ufs: attached (request list 0x9b142000, read-only)
+BMLLM: ufs: reads of 256 KiB
+BMLLM: dsu: system_gsi 6656 MiB in 124 extents (maps seen 1), read-only
+BMLLM: dsu: userdata_gsi 2048 MiB in 290 extents, read-only
+BMLLM: STORAGE fs=exfat source=dsu read_only=true sectors=13631488
+BMLLM: MODEL_SOURCE file path=models/lfm3-omni-2b-q4_0.gguf bytes=1049617920 integrity=verified sha256=6d2273a383b92dd7c5db0eb4c8dfeae13e805b485a6621c4b391ae179c2b5f28 est_total=1255854904 est_weights=1051187999 est_kv=93552640 est_runtime=8126592 est_tokenizer=35520825 est_temporary=357984 est_reserve=67108864
+BMLLM: MODEL_LOAD path=models/lfm3-omni-2b-q4_0.gguf bytes=1049617920 ms=6794 mib_s=147.3 mount_ms=78 read_verify_ms=6568 integrity=verified
+BMLLM: REPACK q4_0x4 tensors=153 bytes=824776704 ms=851
+BMLLM: REPACK q8_0x4 tensors=0 bytes=0 ms=15
+BMLLM: REPACK kx4 tensors=1 bytes=215040000 ms=618
+BMLLM: INFER prefill_batch=48
+BMLLM: PROMPT_TOKENS 597,4104,10299,35886,56085,890,278,45698,4448,22
+
+BMLLM: THERMAL TRACE ms=0 temp=54300 state=Ok tok=0 row=8/8/8 MHz=1075/1574/1747
+BMLLM: THERMAL ok mode=infer state=Ok reason=StartOk no_sensor_policy=refuse temp=54300
+BMLLM: TEXT  The lazy dog jumps jumps jumps jumps jumps jumps
+BMLLM: THERMAL TRACE ms=1001 temp=60800 state=Warning tok=9 row=8/8/8 MHz=1075/1574/1747
+ jumps jumps jumps jumps jumps jumps jumps jumps jumps jumps jumps jumps jumps jumps jumps jumps jumps jumps jumps jumps
+BMLLM: THERMAL TRACE ms=2001 temp=60800 state=Warning tok=29 row=6/6/6 MHz=883/1382/1516
+ jumps jumps jumps jumps jumps jumps jumps jumps jumps jumps jumps jumps jumps jumps jumps jumps jumps jumps
+BMLLM: THERMAL TRACE ms=3002 temp=61600 state=Warning tok=47 row=6/6/6 MHz=883/1382/1516
+ jumps jumps jumps jumps jumps jumps jumps jumps jumps jumps jumps jumps jumps jumps jumps jumps jumps
+BMLLM: THERMAL summary mode=infer last=61600 min=54300 max=61600 samples=4 invalid=0 throttle_events=0 termination=RunEnded
+BMLLM: TOKENS 440,45698,4448,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085,56085
+BMLLM: MODEL name=models/lfm3-omni-2b-q4_0.gguf weights=1041368320 kv_cache=24346624 scratch=7733376 peak_alloc=1095376464 live_alloc=1095376176 workers=4 backend=aarch64-neon-dotprod-fp16
+BMLLM: TIMINGS label="Physical bare metal (unvalidated thermal)" prefill_tok_s=17.08 decode_tok_s=18.79 ttft_ms=585.945 prefill_ns=585577500 decode_ns=3352183595 decode_steps=63 generated=64 tokens=64
+BMLLM: TIMING_NOTE Physical bare metal (unvalidated thermal)
+memory_ledger: weights=1551616 B repacked-weights=1039816704 B tokenizer=12084628 B kv-cache=23068672 B conv-history=1277952 B scratch=7733376 B live=1085532948 B peak=1085532948 B heap_free=7032235568 B largest_free_block=6455626688 B free_blocks=52 lost_bytes=0 B fragmentation=8.2%
+BMLLM: PROFILE mode=infer label="Physical bare metal (unvalidated thermal)" {"enabled":true,"compiled_in":true,"boot_ns":24100438541,"fs_mount_ns":78872604,"model_discovery_ns":null,"model_load_ns":8492651823,"model_load_bytes":1049617920,"storage_bytes_per_s":159795405.6940985,"tokenization_ns":78437,"tokenization_tokens":10,"prefill_ns":585577500,"prefill_tokens":10,"prompt_tok_s":17.077158873078286,"ttft_ns":585944895,"ttft_ms":585.944895,"decode_ns":3352183595,"decode_tokens":63,"decode_tok_s":18.793720037878774,"layer_ns":[141372759,142263542,130816928,142344634,129657028,142627030,129702401,141875153,128434430,141321200,128546979,141159320,128493438,141167241,128514219,141253853,128322082,141153335,128666091,152532919,128546560,141215574,128446195,808005056],"layer_calls":[64,64,64,64,64,64,64,64,64,64,64,64,64,64,64,64,64,64,64,64,64,64,64,64],"peak_heap_bytes":1095376464,"kv_cache_bytes":24346624,"kv_cache_used_tokens":73,"kv_cache_capacity_tokens":512,"kv_cache_used_permille":142,"alloc_failures":0}
+BMLLM: INFER PASS
+BMLLM: alioth stage2 DONE; holding screen (hold Power 10-15 s to reset)
+BMLLM: cpufreq summary peak=63 C throttle_steps=0 ticks=1281 checks=26 no_reading=0
+BMLLM: cpufreq end silver cpu0-3: requested idx 6 = 883 MHz, running 883 MHz
+BMLLM: cpufreq end gold cpu4-6: requested idx 6 = 1382 MHz, running 1382 MHz
+BMLLM: cpufreq end prime cpu7: requested idx 6 = 1516 MHz, running 1516 MHz
+BMLLM: cpufreq end L3 cache: requested idx 6 = 921 MHz, running 921 MHz
+BMLLM: cpufreq end hottest CPU sensor 60 C
+BMLLM: holding; serial commands: 'reboot' | 'reboot bootloader'

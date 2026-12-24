@@ -232,6 +232,25 @@ boot loader hands over with. The brake, governor and policy still lower it. The
 phone's own device tree pairs Gold 1056 / Prime 1190 MHz with up to 1017 MHz of
 L3 (row 7), and Gold 1766 / Prime 1977 MHz with 1324 MHz (row 10).
 
+Recommendation for measurements at a low CPU row: `bmllm.cpufreq=3
+bmllm.l3=7 bmllm.memclk=2092`. Both stay off by default. Heat risk: at CPU
+row 3, Qwen3.5-0.8B Q4_K_M read its hottest sensor at 54.6 C (L3 row 3),
+55.8 C (row 7) and 57.0 C (row 10) on 2048 tokens, short runs with different
+start temperatures, so long-run heat is unmeasured
+(`benchmarks/results/alioth-baremetal/phase25-hardware/2026-12-23-l3-clock`).
+`bmllm.memclk` has no run-time brake: the request is made once, at boot, and
+only a reset drops it. Temperature limits are the same with either argument.
+
+### Prompt chunk and response time
+
+CPU sessions read a prompt in chunks of 16 to 64 tokens
+(`inference_core::prefill_batch_for`; `bmllm.batch=<16..128>` overrides it).
+Stop and the mode thermal check run before each layer of a chunk, so the gap
+between two checks grows with the chunk: at 60 tokens/s on 24 layers, about
+11 ms at 16 and 44 ms at 64. These are calculations, not measurements. The
+timer-tick guard (every 0.5 s) does not depend on the chunk. Accelerator and
+paged sessions keep 16.
+
 Confounder for Android-vs-bare-metal comparisons: with no OS governor, the
 EPSS perf state is whatever firmware/ABL selected or the hardware autonomous
 DVFS last chose, and there is no thermal throttling by Linux. A bare-metal

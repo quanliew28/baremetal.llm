@@ -9,6 +9,7 @@ pub mod fs_store;
 pub mod gpu;
 pub mod gpu_stats;
 pub mod paged;
+pub mod placement;
 pub use fs_store::FsFileStore;
 
 use platform_api::{
@@ -268,10 +269,30 @@ impl WorkerCounters {
 const WORKER_SPIN: Duration = Duration::from_micros(500);
 /// How long the caller spins at the join barrier before sleeping on `cv_done`.
 const JOIN_SPIN: Duration = Duration::from_millis(5);
-/// Spin iterations between clock reads while spinning.
-const SPIN_CHECK_EVERY: u32 = 64;
+/// Spin iterations between clock reads while spinning. One iteration is some
+/// tens of cycles, so a wait of a few microseconds, the common one between
+/// two dispatches, never reads the clock, and the spin budgets (500 us, 5 ms)
+/// are still checked many times over.
+const SPIN_CHECK_EVERY: u32 = 1024;
+
+/// A value alone on its cache lines (128 bytes covers the pair an adjacent-line
+/// prefetcher pulls), so that writing it does not evict what other cores poll.
+#[repr(align(128))]
+struct Line<T>(T);
+
+impl<T> std::ops::Deref for Line<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
 
 struct Shared {
+    /// Executors that take part in the next run, caller included
+    /// ([`ThreadPool::set_active_workers`]); written under `wait_lock`.
+    limit: AtomicUsize,
+    /// Where background workers above `limit` sleep.
+    cv_limit: Condvar,
     /// How long an idle worker spins before parking, [`WORKER_SPIN`] unless
     /// [`ThreadPool::set_worker_spin`] changed it.
     spin_ns: AtomicU64,
@@ -280,19 +301,22 @@ struct Shared {
     wait_lock: Mutex<()>,
     cv_work: Condvar,
     cv_done: Condvar,
-    next: AtomicUsize,
-    completed: AtomicUsize,
+    /// Written by every claim.
+    next: Line<AtomicUsize>,
+    /// Written after every task and polled by the caller.
+    completed: Line<AtomicUsize>,
     /// Background workers currently holding a reference to the published job
     /// (incremented before reading `job_ref`, decremented after leaving the
     /// task loop). The caller clears `job_ref` and waits for this to reach
     /// zero, so it never waits for a worker that is still asleep.
-    active: AtomicUsize,
+    active: Line<AtomicUsize>,
     /// One entry per pool worker (index 0 = calling thread).
     stats: Box<[WorkerCounters]>,
     stats_enabled: AtomicBool,
     /// Published generation epoch (Release-ordered publication of `job_ref`
     /// and `n_tasks`).
-    work_epoch: AtomicU64,
+    /// Polled by idle workers, so it has a line that claims do not write.
+    work_epoch: Line<AtomicU64>,
     /// Monotonic epoch source (only the serialised caller writes it).
     next_epoch: AtomicU64,
     job_ref: AtomicPtr<JobRef>,
@@ -351,6 +375,14 @@ fn worker_loop(shared: Arc<Shared>, worker_index: usize) {
             loop {
                 if shared.shutdown.load(Ordering::Acquire) {
                     return;
+                }
+                if worker_index >= shared.limit.load(Ordering::Acquire) {
+                    sit_out(&shared, worker_index);
+                    // Time out of the pool is not time waiting for work.
+                    idle_since = None;
+                    spins = 0;
+                    spin_start = None;
+                    continue;
                 }
                 let epoch = shared.work_epoch.load(Ordering::Acquire);
                 if epoch != seen_generation {
@@ -452,6 +484,17 @@ fn worker_loop(shared: Arc<Shared>, worker_index: usize) {
     }
 }
 
+/// Sleeps while `worker_index` is above the pool's limit, so that a phase with
+/// fewer workers leaves the others' cores idle.
+fn sit_out(shared: &Shared, worker_index: usize) {
+    let mut guard = shared.wait_lock.lock().unwrap();
+    while worker_index >= shared.limit.load(Ordering::Acquire)
+        && !shared.shutdown.load(Ordering::Acquire)
+    {
+        guard = shared.cv_limit.wait(guard).unwrap();
+    }
+}
+
 /// Drops a worker's reference to the published job and wakes the caller if
 /// it is sleeping at the join barrier.
 fn leave_job(shared: &Shared) {
@@ -463,8 +506,11 @@ fn leave_job(shared: &Shared) {
 }
 
 /// One spin step. Returns `true` once `budget` has elapsed since the first
-/// call (reading the clock only every [`SPIN_CHECK_EVERY`] iterations).
+/// clock read, or at once if it is zero (reading the clock only every [`SPIN_CHECK_EVERY`] iterations).
 fn spin_exhausted(spins: &mut u32, start: &mut Option<Instant>, budget: Duration) -> bool {
+    if budget.is_zero() {
+        return true;
+    }
     core::hint::spin_loop();
     *spins = spins.wrapping_add(1);
     if !spins.is_multiple_of(SPIN_CHECK_EVERY) {
@@ -499,18 +545,51 @@ impl fmt::Debug for ThreadPool {
 
 impl ThreadPool {
     pub fn new(workers: usize) -> Self {
-        let workers = workers.max(1);
+        Self::start(workers.max(1), &[])
+    }
+
+    /// One executor per entry of `cpus`, each bound to its CPU: the calling
+    /// thread to `cpus[0]`, so put the fastest first. A CPU that cannot be
+    /// used is reported on stderr and that thread stays where it was.
+    pub fn pinned(cpus: &[u32]) -> Self {
+        if let Some(&first) = cpus.first() {
+            affinity::pin_thread(first);
+        }
+        Self::start(cpus.len().max(1), cpus)
+    }
+
+    /// How many threads the next runs use, the caller included, from 1 to the
+    /// size of the pool; the others sleep until raised again. Waits for a run
+    /// in progress. [`WorkerPool::workers`] reports this number.
+    pub fn set_active_workers(&self, active: usize) {
+        let active = active.clamp(1, self.workers);
+        assert!(
+            IN_POOL.get() != Arc::as_ptr(&self.shared) as usize,
+            "set_active_workers inside a run of the same pool"
+        );
+        if self.shared.limit.load(Ordering::Relaxed) == active {
+            return;
+        }
+        let _serialize = self.run_lock.lock().unwrap();
+        let _guard = self.shared.wait_lock.lock().unwrap();
+        self.shared.limit.store(active, Ordering::Release);
+        self.shared.cv_limit.notify_all();
+    }
+
+    fn start(workers: usize, cpus: &[u32]) -> Self {
         let shared = Arc::new(Shared {
             spin_ns: AtomicU64::new(WORKER_SPIN.as_nanos() as u64),
             wait_lock: Mutex::new(()),
             cv_work: Condvar::new(),
             cv_done: Condvar::new(),
-            next: AtomicUsize::new(0),
-            completed: AtomicUsize::new(0),
-            active: AtomicUsize::new(0),
+            limit: AtomicUsize::new(workers),
+            cv_limit: Condvar::new(),
+            next: Line(AtomicUsize::new(0)),
+            completed: Line(AtomicUsize::new(0)),
+            active: Line(AtomicUsize::new(0)),
             stats: (0..workers).map(|_| WorkerCounters::new()).collect(),
             stats_enabled: AtomicBool::new(true),
-            work_epoch: AtomicU64::new(0),
+            work_epoch: Line(AtomicU64::new(0)),
             next_epoch: AtomicU64::new(0),
             job_ref: AtomicPtr::new(core::ptr::null_mut()),
             n_tasks: AtomicUsize::new(0),
@@ -537,9 +616,15 @@ impl ThreadPool {
         let mut handles = Vec::with_capacity(workers - 1);
         for i in 0..workers - 1 {
             let sh = Arc::clone(&shared);
+            let cpu = cpus.get(i + 1).copied();
             let handle = std::thread::Builder::new()
                 .name(format!("bmllm-worker-{i}"))
-                .spawn(move || worker_loop(sh, i + 1))
+                .spawn(move || {
+                    if let Some(cpu) = cpu {
+                        affinity::pin_thread(cpu);
+                    }
+                    worker_loop(sh, i + 1)
+                })
                 .expect("failed to spawn worker thread");
             handles.push(handle);
         }
@@ -604,7 +689,7 @@ impl ThreadPool {
 
 impl WorkerPool for ThreadPool {
     fn workers(&self) -> usize {
-        self.workers
+        self.shared.limit.load(Ordering::Relaxed)
     }
 
     fn run(&self, n_tasks: usize, f: &(dyn Fn(usize) + Sync)) {
@@ -620,7 +705,7 @@ impl WorkerPool for ThreadPool {
         let _serialize = self.run_lock.lock().unwrap();
         // Tasks the caller runs itself are inside the pool too.
         let _in_pool = InPool::enter(&self.shared);
-        if self.workers == 1 {
+        if self.workers() == 1 {
             let caller = &self.shared.stats[0];
             let mut busy_ns = 0u64;
             let mut panic_payload: Option<Box<dyn Any + Send>> = None;
@@ -784,7 +869,37 @@ impl WorkerPool for ThreadPool {
     ) {
         assert!(chunk_len > 0, "run_chunked: chunk_len must be > 0");
         let n = data.len() / chunk_len;
-        if n <= 1 || self.workers == 1 {
+        if n <= 1 || self.workers() == 1 {
+            for (i, chunk) in data.chunks_exact_mut(chunk_len).enumerate() {
+                f(i, chunk);
+            }
+            return;
+        }
+        let base = ChunkBase(data.as_mut_ptr());
+        self.run(n, &|i| {
+            debug_assert!(i < n);
+            // SAFETY: `run` calls this exactly once per `i in 0..n`, so each
+            // range `[i*chunk_len, (i+1)*chunk_len)` is handed out once; the
+            // ranges are disjoint and lie inside `data` because
+            // `n * chunk_len <= data.len()`. `data` is exclusively borrowed
+            // for this whole call and `run` returns only after every task
+            // has returned, so no chunk outlives the borrow or aliases it.
+            let chunk = unsafe {
+                core::slice::from_raw_parts_mut(base.get().add(i * chunk_len), chunk_len)
+            };
+            f(i, chunk);
+        });
+    }
+
+    fn run_chunked_bytes(
+        &self,
+        data: &mut [u8],
+        chunk_len: usize,
+        f: &(dyn Fn(usize, &mut [u8]) + Sync),
+    ) {
+        assert!(chunk_len > 0, "run_chunked_bytes: chunk_len must be > 0");
+        let n = data.len() / chunk_len;
+        if n <= 1 || self.workers() == 1 {
             for (i, chunk) in data.chunks_exact_mut(chunk_len).enumerate() {
                 f(i, chunk);
             }
@@ -809,10 +924,10 @@ impl WorkerPool for ThreadPool {
 
 /// Base pointer of a `run_chunked` buffer, shared with pool tasks.
 #[derive(Clone, Copy)]
-struct ChunkBase(*mut f32);
+struct ChunkBase<T>(*mut T);
 
-impl ChunkBase {
-    fn get(self) -> *mut f32 {
+impl<T> ChunkBase<T> {
+    fn get(self) -> *mut T {
         self.0
     }
 }
@@ -820,9 +935,9 @@ impl ChunkBase {
 // SAFETY: `ChunkBase` is only used inside `ThreadPool::run_chunked`, where
 // each task derives a disjoint sub-slice from it (see the SAFETY comment
 // there) while the caller keeps the `&mut [f32]` borrow alive.
-unsafe impl Sync for ChunkBase {}
+unsafe impl<T> Sync for ChunkBase<T> {}
 // SAFETY: as above.
-unsafe impl Send for ChunkBase {}
+unsafe impl<T> Send for ChunkBase<T> {}
 
 /// Hosted fork-join dispatch (thread wake/join) costs microseconds; below
 /// this many multiply-adds a matvec is faster inline on the caller.
@@ -843,6 +958,7 @@ impl Drop for ThreadPool {
                 .wrapping_add(1);
             self.shared.work_epoch.store(epoch, Ordering::SeqCst);
             self.shared.cv_work.notify_all();
+            self.shared.cv_limit.notify_all();
             self.shared.cv_done.notify_all();
         }
         for handle in self.handles.drain(..) {
@@ -968,4 +1084,10 @@ impl CpuFrequency for HostCpuFrequency {
             None
         }
     }
+}
+
+/// Whether the Q4_K / Q6_K matrices are interleaved wherever the Q4_0 / Q8_0
+/// repack applies: yes, unless `BMLLM_KREPACK=0`.
+pub fn krepack_enabled() -> bool {
+    std::env::var_os("BMLLM_KREPACK").is_none_or(|v| v != "0")
 }

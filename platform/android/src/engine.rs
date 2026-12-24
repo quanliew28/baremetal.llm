@@ -325,6 +325,10 @@ pub fn open_model_for_backend(path: &str, backend: &str) -> Result<ModelHandle, 
 }
 
 fn open_model_with_kind(path: &str, kind: BackendKind) -> Result<ModelHandle, String> {
+    // `BMLLM_GEMM4X4=0`: the 8-token Q4_0 / Q8_0 prompt kernels.
+    if std::env::var_os("BMLLM_GEMM4X4").is_some_and(|v| v == "0") {
+        backend_aarch64::set_x4_interleaved(false);
+    }
     let t0 = Instant::now();
     let mut bytes: Box<[u8]> = std::fs::read(path)
         .map_err(|e| format!("cannot read model {path}: {e}"))?
@@ -361,8 +365,18 @@ fn open_model_with_kind(path: &str, kind: BackendKind) -> Result<ModelHandle, St
                 .map_err(|e| format!("repack error: {e:?}"))?;
             (Some(proof), Some(t8.elapsed().as_nanos() as u64))
         };
+        // Q4_K and Q6_K likewise, unless `BMLLM_KREPACK=0`. An accelerator
+        // session reads the file's layout.
+        let krepack = std::env::var_os("BMLLM_KREPACK").is_none_or(|v| v != "0");
+        let proof_k = if krepack && !backend_requires_plain_q8(kind) {
+            let proof = inference_core::repack_kx4(&mut [&mut bytes[..]], &limits, &mut || true)
+                .map_err(|e| format!("repack error: {e:?}"))?;
+            Some(proof)
+        } else {
+            None
+        };
         let total_ns = total_t.elapsed().as_nanos() as u64;
-        Some((proof4, q4_ns, proof8, q8_ns, total_ns))
+        Some((proof4, q4_ns, proof8, q8_ns, proof_k, total_ns))
     } else {
         None
     };
@@ -379,13 +393,18 @@ fn open_model_with_kind(path: &str, kind: BackendKind) -> Result<ModelHandle, St
     let tokenizer = Tokenizer::from_gguf(&gguf).map_err(|e| format!("tokenizer error: {e:?}"))?;
     let mut model = Model::load(&gguf).map_err(|e| format!("model error: {e:?}"))?;
     let (repack_ns, q4_repack_ns, q8_repack_ns) = match &repack {
-        Some((proof4, q4_ns, proof8, q8_ns, total_ns)) => {
+        Some((proof4, q4_ns, proof8, q8_ns, proof_k, total_ns)) => {
             model
                 .adopt_q4_0x4(proof4)
                 .map_err(|e| format!("repack adopt error: {e:?}"))?;
             if let Some(proof) = proof8 {
                 model
                     .adopt_q8_0x4(proof)
+                    .map_err(|e| format!("repack adopt error: {e:?}"))?;
+            }
+            if let Some(proof) = proof_k {
+                model
+                    .adopt_kx4(proof)
                     .map_err(|e| format!("repack adopt error: {e:?}"))?;
             }
             let q4_repacked = proof4.tensors() > 0;

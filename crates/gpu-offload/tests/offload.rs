@@ -1203,3 +1203,41 @@ fn token_counts_around_multiples_of_four_stay_exact() {
     }
     assert_eq!(gpu.stats().gpu_calls, 14);
 }
+
+#[test]
+fn reading_the_sensors_beside_the_gpu_changes_no_word_and_still_stops() {
+    let bytes = models::mixed_llama();
+    let want = generate(&bytes, &*cpu(), &PROMPT);
+    for fault in [
+        Fault::None,
+        Fault::Hot(1),
+        Fault::Hot(7),
+        Fault::Unreadable(3),
+        Fault::Timeout(1),
+        Fault::Timeout(7),
+        Fault::NoFence(7),
+    ] {
+        let cpu = cpu();
+        let gguf = Gguf::parse(&bytes, &Limits::default()).unwrap();
+        let model = Model::load(&gguf).unwrap();
+        let gpu = GpuBackend::new(&*cpu, Sim::new(fault), all_types()).unwrap();
+        gpu.set_heat_beside(true);
+        platform_hosted::gpu::upload_model(&gpu, &model, |_| {}).unwrap();
+        assert_eq!(generate_loaded(&model, &gpu, &PROMPT), want, "{fault:?}");
+        assert_eq!(gpu.is_off(), fault != Fault::None, "{fault:?}");
+    }
+}
+
+#[test]
+fn the_choice_leaves_small_matrices_to_the_cpu() {
+    let bytes = models::mixed_llama();
+    let want = generate(&bytes, &*cpu(), &PROMPT);
+    let cpu = cpu();
+    let gguf = Gguf::parse(&bytes, &Limits::default()).unwrap();
+    let model = Model::load(&gguf).unwrap();
+    let gpu = GpuBackend::new(&*cpu, Sim::new(Fault::None), all_types()).unwrap();
+    gpu.set_choice(true);
+    platform_hosted::gpu::upload_model(&gpu, &model, |_| {}).unwrap();
+    assert_eq!(generate_loaded(&model, &gpu, &PROMPT), want);
+    assert_eq!(gpu.stats().submissions, 0);
+}

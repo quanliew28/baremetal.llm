@@ -7,6 +7,16 @@
       },
       "missing_safety": {}
     },
+    "backends/aarch64/src/kquant_fast.rs": {
+      "counts": {
+        "unsafe_block": 25,
+        "unsafe_fn": 21
+      },
+      "missing_safety": {
+        "unsafe_block": 2,
+        "unsafe_fn": 5
+      }
+    },
     "backends/aarch64/src/kquant_low.rs": {
       "counts": {
         "unsafe_block": 4,
@@ -16,7 +26,7 @@
     },
     "backends/aarch64/src/lib.rs": {
       "counts": {
-        "unsafe_block": 39,
+        "unsafe_block": 44,
         "unsafe_fn": 1
       },
       "missing_safety": {}
@@ -24,11 +34,11 @@
     "backends/aarch64/src/neon.rs": {
       "counts": {
         "asm": 17,
-        "unsafe_block": 259,
-        "unsafe_fn": 98
+        "unsafe_block": 265,
+        "unsafe_fn": 106
       },
       "missing_safety": {
-        "unsafe_fn": 16
+        "unsafe_fn": 15
       }
     },
     "backends/aarch64/src/probe.rs": {
@@ -49,7 +59,7 @@
     },
     "backends/aarch64/src/tests.rs": {
       "counts": {
-        "unsafe_block": 6
+        "unsafe_block": 13
       },
       "missing_safety": {}
     },
@@ -57,6 +67,15 @@
       "counts": {
         "unsafe_block": 5,
         "unsafe_fn": 5
+      },
+      "missing_safety": {}
+    },
+    "backends/aarch64/src/x4_il.rs": {
+      "counts": {
+        "asm": 1,
+        "raw_ptr": 1,
+        "unsafe_block": 11,
+        "unsafe_fn": 4
       },
       "missing_safety": {}
     },
@@ -80,8 +99,9 @@
     },
     "crates/inference-core/src/lib.rs": {
       "counts": {
-        "raw_ptr": 1,
-        "unsafe_block": 1
+        "asm": 1,
+        "raw_ptr": 2,
+        "unsafe_block": 3
       },
       "missing_safety": {}
     },
@@ -558,8 +578,8 @@
     },
     "platform/hosted/src/lib.rs": {
       "counts": {
-        "raw_ptr": 2,
-        "unsafe_block": 3,
+        "raw_ptr": 3,
+        "unsafe_block": 4,
         "unsafe_impl": 4
       },
       "missing_safety": {}
@@ -648,9 +668,9 @@
       "counts": {
         "asm": 2,
         "ffi": 3,
-        "raw_ptr": 1,
+        "raw_ptr": 2,
         "static_mut": 1,
-        "unsafe_block": 5,
+        "unsafe_block": 6,
         "unsafe_impl": 2
       },
       "missing_safety": {

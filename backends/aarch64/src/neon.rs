@@ -73,8 +73,10 @@ pub(crate) unsafe fn ld_u16(p: *const u8) -> u16 {
     bits as u16
 }
 
+/// # Safety
+/// `p` must be valid for 4 readable, aligned `f32`.
 #[inline(always)]
-unsafe fn ld_f32x4(p: *const f32) -> float32x4_t {
+pub(crate) unsafe fn ld_f32x4(p: *const f32) -> float32x4_t {
     let r: float32x4_t;
     // SAFETY: caller guarantees 4 readable, f32-aligned values at `p`.
     unsafe {
@@ -138,7 +140,7 @@ unsafe fn load_f32_bytes(p: *const u8) -> float32x4_t {
 /// `p` must be valid for 2 readable bytes.
 #[inline]
 #[target_feature(enable = "neon")]
-unsafe fn load_scale(p: *const u8) -> f32 {
+pub(crate) unsafe fn load_scale(p: *const u8) -> f32 {
     let out: f32;
     // SAFETY: the caller guarantees two readable bytes at `p`. One 16-bit FP
     // load (any alignment: inference runs with the MMU on, Normal memory and
@@ -292,7 +294,12 @@ unsafe fn block_sum_sdot(w0: int8x16_t, w1: int8x16_t, x0: int8x16_t, x1: int8x1
 /// address: Normal memory, SCTLR.A clear).
 #[inline]
 #[target_feature(enable = "neon")]
-unsafe fn load_scales4(p0: *const u8, p1: *const u8, p2: *const u8, p3: *const u8) -> float32x4_t {
+pub(crate) unsafe fn load_scales4(
+    p0: *const u8,
+    p1: *const u8,
+    p2: *const u8,
+    p3: *const u8,
+) -> float32x4_t {
     let out: float32x4_t;
     // SAFETY: the caller guarantees two readable bytes at each pointer;
     // `t` is a scratch vector register fully defined by the four lane loads
@@ -341,7 +348,7 @@ unsafe fn unpack_q4_0_x16(qp: *const u8) -> (int8x16_t, int8x16_t) {
 /// `vcvtq_f32_s32(sums16 / 16)` bit for bit.
 #[inline]
 #[target_feature(enable = "neon")]
-fn scaled16_to_f32(sums16: int32x4_t) -> float32x4_t {
+pub(crate) fn scaled16_to_f32(sums16: int32x4_t) -> float32x4_t {
     vcvtq_n_f32_s32::<4>(sums16)
 }
 
@@ -447,7 +454,7 @@ unsafe fn unpack_q4_0(qp: *const u8) -> (int8x16_t, int8x16_t) {
 
 #[inline]
 #[target_feature(enable = "neon")]
-unsafe fn load_s8x16(p: *const u8) -> int8x16_t {
+pub(crate) unsafe fn load_s8x16(p: *const u8) -> int8x16_t {
     // SAFETY: 1-byte alignment is sufficient for `vld1q_s8`; caller bounds
     // the 16-byte read.
     unsafe { ld_s8x16(p.cast::<i8>()) }
@@ -1096,7 +1103,7 @@ unsafe fn unpack_q6k_group_u(
 /// Requires `neon`; operands are register values.
 #[inline]
 #[target_feature(enable = "neon")]
-unsafe fn unpack_q6k_group(
+pub(crate) unsafe fn unpack_q6k_group(
     ql_a: uint8x16_t,
     ql_b: uint8x16_t,
     qh: uint8x16_t,
@@ -1202,7 +1209,7 @@ pub(crate) unsafe fn matvec_q4_k(
 /// `xp` for `nb * 292` bytes.
 #[inline]
 #[target_feature(enable = "neon,dotprod")]
-unsafe fn dot_row_q4_k_sdot(rp: *const u8, xp: *const u8, nb: usize) -> f32 {
+pub(crate) unsafe fn dot_row_q4_k_sdot(rp: *const u8, xp: *const u8, nb: usize) -> f32 {
     let mut acc = 0.0f32;
     for b in 0..nb {
         // SAFETY: b < nb; every offset below stays inside the 144-byte weight
@@ -1397,7 +1404,7 @@ pub(crate) unsafe fn matvec_q6_k(
 /// `xp` for `nb * 292` bytes.
 #[inline]
 #[target_feature(enable = "neon,dotprod")]
-unsafe fn dot_row_q6_k_sdot(rp: *const u8, xp: *const u8, nb: usize) -> f32 {
+pub(crate) unsafe fn dot_row_q6_k_sdot(rp: *const u8, xp: *const u8, nb: usize) -> f32 {
     let mut acc = 0.0f32;
     let z = vdupq_n_s32(0);
     for b in 0..nb {
@@ -1546,7 +1553,11 @@ unsafe fn transpose_rows4(
 /// Requires `neon` + `dotprod`; operands are register values and `LANE < 4`.
 #[inline]
 #[target_feature(enable = "neon,dotprod")]
-unsafe fn sdot_lane<const LANE: u8>(acc: int32x4_t, w: int8x16_t, x: int8x16_t) -> int32x4_t {
+pub(crate) unsafe fn sdot_lane<const LANE: u8>(
+    acc: int32x4_t,
+    w: int8x16_t,
+    x: int8x16_t,
+) -> int32x4_t {
     let mut r = acc;
     // SAFETY: register-only instruction; `dotprod` is enabled for this
     // function and `LANE` is one of the four 4-byte lanes (callers use 0..=3).
@@ -1573,7 +1584,7 @@ unsafe fn sdot_lane<const LANE: u8>(acc: int32x4_t, w: int8x16_t, x: int8x16_t) 
 /// readable 144-byte block at `wb`, and `dst` must be writable for 1024 bytes.
 #[inline]
 #[target_feature(enable = "neon")]
-unsafe fn unpack_q4_k_block4(rp: [*const u8; 4], wb: usize, dst: *mut u8) {
+pub(crate) unsafe fn unpack_q4_k_block4(rp: [*const u8; 4], wb: usize, dst: *mut u8) {
     let m4 = vdupq_n_u8(0x0f);
     for c in 0..4 {
         let p = wb + 16 + c * 32;
@@ -1740,15 +1751,19 @@ unsafe fn q8k_bsum_pair_vecs(xb: *const u8) -> (int32x4_t, int32x4_t) {
     (vpaddlq_s16(a), vpaddlq_s16(b))
 }
 
-/// Q4_K x Q8_K GEMM: sixteen-token tiles with four-row groups, plus the old
+/// Most tokens that share one unpacking of four K-quant rows. Unpacking costs
+/// about as much as two tokens' products, and every tile reads the rows again.
+const K_TILE: usize = 64;
+
+/// Q4_K x Q8_K GEMM: tiles of 16 to [`K_TILE`] tokens with four-row groups, plus the old
 /// four-token path for token and row tails. For each 256-element block the
 /// four rows' nibbles are unpacked once into a lane-ordered stack buffer
 /// (lane = row) and reused by all tokens in the tile; scale and min vectors
 /// are decoded once per block. Four tokens share each weight load and use
 /// by-element SDOTs, then one VMLA with the four row scales per 32-element
 /// sub-block. Per-token f32 block updates use separate multiply/add/sub (no
-/// FMA) in the scalar canonical order. Row and token tails use the old path
-/// and the scalar reference.
+/// FMA) in the scalar canonical order. Row tails use the one-row kernel, token
+/// tails the one-token GEMV.
 ///
 /// # Safety
 /// Requires `neon` + `dotprod`; `w` validated Q4_K, `xq.len() ==
@@ -1771,6 +1786,7 @@ pub(crate) unsafe fn matmul_q4_k(
     let mut t0 = 0usize;
     let mut wbuf = [0u8; 1024];
     while t0 + 16 <= tokens {
+        let tile = ((tokens - t0) / 16 * 16).min(K_TILE);
         let mut idx = 0usize;
         while idx + 4 <= row_count {
             let r0 = w.row(rows.start + idx);
@@ -1778,7 +1794,7 @@ pub(crate) unsafe fn matmul_q4_k(
             let r2 = w.row(rows.start + idx + 2);
             let r3 = w.row(rows.start + idx + 3);
             let rp = [r0.as_ptr(), r1.as_ptr(), r2.as_ptr(), r3.as_ptr()];
-            let mut acc = [vdupq_n_f32(0.0); 16];
+            let mut acc = [vdupq_n_f32(0.0); K_TILE];
             for b in 0..nb {
                 let wb = b * Q4K_BLOCK;
                 let mut scs = [[0i32; 8]; 4];
@@ -1812,7 +1828,7 @@ pub(crate) unsafe fn matmul_q4_k(
                 // SAFETY: `wbuf` is 1024 bytes and the four rows have a
                 // complete Q4_K block at `wb`.
                 unsafe { unpack_q4_k_block4(rp, wb, wbuf.as_mut_ptr()) };
-                for tg in 0..4 {
+                for tg in 0..tile / 4 {
                     let mut qsum = [vdupq_n_s32(0); 4];
                     for s in 0..8 {
                         let wp = wbuf.as_ptr();
@@ -1896,7 +1912,7 @@ pub(crate) unsafe fn matmul_q4_k(
                     }
                 }
             }
-            for t in 0..16 {
+            for t in 0..tile {
                 // SAFETY: out has tokens * row_count entries; four contiguous
                 // rows for token t0 + t starting at idx are in bounds.
                 unsafe { st_f32x4(out_p.add((t0 + t) * row_count + idx), acc[t]) };
@@ -1905,13 +1921,14 @@ pub(crate) unsafe fn matmul_q4_k(
         }
         while idx < row_count {
             let row = w.row(rows.start + idx);
-            for t in 0..16 {
+            for t in 0..tile {
                 out[(t0 + t) * row_count + idx] =
-                    backend_scalar::dot_row_q4_k(row, &xq[(t0 + t) * qrow..(t0 + t + 1) * qrow]);
+                    // SAFETY: a whole row, and token `t0 + t` < tokens.
+                    unsafe { dot_row_q4_k_sdot(row.as_ptr(), xp.add((t0 + t) * qrow), nb) };
             }
             idx += 1;
         }
-        t0 += 16;
+        t0 += tile;
     }
     while t0 + 4 <= tokens {
         let mut idx = 0usize;
@@ -2078,17 +2095,19 @@ pub(crate) unsafe fn matmul_q4_k(
             let row = w.row(rows.start + idx);
             for t in 0..4 {
                 out[(t0 + t) * row_count + idx] =
-                    backend_scalar::dot_row_q4_k(row, &xq[(t0 + t) * qrow..(t0 + t + 1) * qrow]);
+                    // SAFETY: a whole row, and token `t0 + t` < tokens.
+                    unsafe { dot_row_q4_k_sdot(row.as_ptr(), xp.add((t0 + t) * qrow), nb) };
             }
             idx += 1;
         }
         t0 += 4;
     }
+    // The last one to three tokens: the one-token kernel.
     while t0 < tokens {
         let xrow = &xq[t0 * qrow..(t0 + 1) * qrow];
-        for idx in 0..row_count {
-            out[t0 * row_count + idx] = backend_scalar::dot_row_q4_k(w.row(rows.start + idx), xrow);
-        }
+        let slot = &mut out[t0 * row_count..(t0 + 1) * row_count];
+        // SAFETY: the same features, matrix and rows; `xrow` is one token.
+        unsafe { matvec_q4_k(w, xrow, rows.clone(), slot) };
         t0 += 1;
     }
 }
@@ -2196,16 +2215,17 @@ pub(crate) unsafe fn matmul_q5_k(
         }
         t0 += 4;
     }
+    // The last one to three tokens: the one-token kernel.
     while t0 < tokens {
         let xrow = &xq[t0 * qrow..(t0 + 1) * qrow];
-        for idx in 0..row_count {
-            out[t0 * row_count + idx] = backend_scalar::dot_row_q5_k(w.row(rows.start + idx), xrow);
-        }
+        let slot = &mut out[t0 * row_count..(t0 + 1) * row_count];
+        // SAFETY: the same features, matrix and rows; `xrow` is one token.
+        unsafe { matvec_q5_k(w, xrow, rows.clone(), slot) };
         t0 += 1;
     }
 }
 
-/// Q6_K x Q8_K GEMM: sixteen-token tiles with four-row groups, plus the old
+/// Q6_K x Q8_K GEMM: tiles of 16 to [`K_TILE`] tokens with four-row groups, plus the old
 /// four-token path for token tails. For each block the four rows' unsigned
 /// 0..63 weights are unpacked once into a lane-ordered 1024-byte stack buffer
 /// and reused by all tokens; scales are decoded once per block. Four tokens
@@ -2235,6 +2255,7 @@ pub(crate) unsafe fn matmul_q6_k(
     let mut t0 = 0usize;
     let mut wbuf = [0u8; 1024];
     while t0 + 16 <= tokens {
+        let tile = ((tokens - t0) / 16 * 16).min(K_TILE);
         let mut idx = 0usize;
         while idx + 4 <= row_count {
             let r0 = w.row(rows.start + idx);
@@ -2242,7 +2263,7 @@ pub(crate) unsafe fn matmul_q6_k(
             let r2 = w.row(rows.start + idx + 2);
             let r3 = w.row(rows.start + idx + 3);
             let rp = [r0.as_ptr(), r1.as_ptr(), r2.as_ptr(), r3.as_ptr()];
-            let mut acc = [vdupq_n_f32(0.0); 16];
+            let mut acc = [vdupq_n_f32(0.0); K_TILE];
             for b in 0..nb {
                 let wb = b * Q6K_BLOCK;
                 let mut scales = [[0i32; 16]; 4];
@@ -2268,7 +2289,7 @@ pub(crate) unsafe fn matmul_q6_k(
                 // SAFETY: `wbuf` is 1024 bytes and the four rows have a
                 // complete Q6_K block at `wb`.
                 unsafe { unpack_q6_k_block4(rp, wb, wbuf.as_mut_ptr()) };
-                for tg in 0..4 {
+                for tg in 0..tile / 4 {
                     let mut qsum = [vdupq_n_s32(0); 4];
                     for c in 0..16 {
                         let wp = wbuf.as_ptr();
@@ -2341,7 +2362,7 @@ pub(crate) unsafe fn matmul_q6_k(
                     }
                 }
             }
-            for t in 0..16 {
+            for t in 0..tile {
                 // SAFETY: out has tokens * row_count entries; four contiguous
                 // rows for token t0 + t starting at idx are in bounds.
                 unsafe { st_f32x4(out_p.add((t0 + t) * row_count + idx), acc[t]) };
@@ -2350,13 +2371,14 @@ pub(crate) unsafe fn matmul_q6_k(
         }
         while idx < row_count {
             let row = w.row(rows.start + idx);
-            for t in 0..16 {
+            for t in 0..tile {
                 out[(t0 + t) * row_count + idx] =
-                    backend_scalar::dot_row_q6_k(row, &xq[(t0 + t) * qrow..(t0 + t + 1) * qrow]);
+                    // SAFETY: a whole row, and token `t0 + t` < tokens.
+                    unsafe { dot_row_q6_k_sdot(row.as_ptr(), xp.add((t0 + t) * qrow), nb) };
             }
             idx += 1;
         }
-        t0 += 16;
+        t0 += tile;
     }
     while t0 + 4 <= tokens {
         let mut idx = 0usize;
@@ -2447,11 +2469,12 @@ pub(crate) unsafe fn matmul_q6_k(
         }
         t0 += 4;
     }
+    // The last one to three tokens: the one-token kernel.
     while t0 < tokens {
         let xrow = &xq[t0 * qrow..(t0 + 1) * qrow];
-        for idx in 0..row_count {
-            out[t0 * row_count + idx] = backend_scalar::dot_row_q6_k(w.row(rows.start + idx), xrow);
-        }
+        let slot = &mut out[t0 * row_count..(t0 + 1) * row_count];
+        // SAFETY: the same features, matrix and rows; `xrow` is one token.
+        unsafe { matvec_q6_k(w, xrow, rows.clone(), slot) };
         t0 += 1;
     }
 }
@@ -2718,44 +2741,74 @@ pub(crate) unsafe fn rmsnorm(out: &mut [f32], x: &[f32], weight: &[f32], eps: f3
 #[inline]
 #[target_feature(enable = "neon")]
 unsafe fn exp_ps(x: float32x4_t) -> float32x4_t {
+    // SAFETY: `neon` is enabled.
+    unsafe { exp_ps_n::<1, false>([x])[0] }
+}
+
+/// [`exp_ps`] of `N` vectors, each step done for all of them before the next,
+/// so that their long chains of dependent operations overlap.
+///
+/// `NONPOS` says that no lane is above zero (or that only a NaN result is
+/// possible): `x / LN_2` is then a multiply by `1 / LN_2`. That rounds `k`
+/// differently for 21 such `f32`, and the softmax bits are still the same for
+/// each (`tests/phase28_review2_kernels.rs`). Above zero, the SiLU bits differ
+/// between the two for exactly [`SILU_NEEDS_DIVIDE`].
+///
+/// # Safety
+/// `neon` must be available (register-only function).
+#[inline]
+#[target_feature(enable = "neon")]
+#[allow(clippy::needless_range_loop)]
+unsafe fn exp_ps_n<const N: usize, const NONPOS: bool>(x: [float32x4_t; N]) -> [float32x4_t; N] {
     const LN2: f32 = core::f32::consts::LN_2;
     const LN2_HI: f32 = 0.693_145_75;
     const LN2_LO: f32 = 1.428_606_8e-6;
-    let vln2 = vdupq_n_f32(LN2);
-    let kf = vdivq_f32(x, vln2);
-    // FCVTAS: round to nearest, ties away from zero == scalar `kf ± 0.5` cast.
-    let k = vcvtaq_s32_f32(kf);
-    let kf32 = vcvtq_f32_s32(k);
-    let r = vsubq_f32(
-        vsubq_f32(x, vmulq_f32(kf32, vdupq_n_f32(LN2_HI))),
-        vmulq_f32(kf32, vdupq_n_f32(LN2_LO)),
-    );
-    let mut p = vdupq_n_f32(1.0 / 5040.0);
-    p = vaddq_f32(vmulq_f32(p, r), vdupq_n_f32(1.0 / 720.0));
-    p = vaddq_f32(vmulq_f32(p, r), vdupq_n_f32(1.0 / 120.0));
-    p = vaddq_f32(vmulq_f32(p, r), vdupq_n_f32(1.0 / 24.0));
-    p = vaddq_f32(vmulq_f32(p, r), vdupq_n_f32(1.0 / 6.0));
-    p = vaddq_f32(vmulq_f32(p, r), vdupq_n_f32(0.5));
-    p = vaddq_f32(vmulq_f32(p, r), vdupq_n_f32(1.0));
-    p = vaddq_f32(vmulq_f32(p, r), vdupq_n_f32(1.0));
-    // Arithmetic shift right == floor(k/2); both halves stay well inside
-    // normal exponent range for the thresholds below.
-    let k1 = vshrq_n_s32::<1>(k);
-    let k2 = vsubq_s32(k, k1);
-    let s1 = vreinterpretq_f32_u32(vshlq_n_u32::<23>(vreinterpretq_u32_s32(vaddq_s32(
-        k1,
-        vdupq_n_s32(127),
-    ))));
-    let s2 = vreinterpretq_f32_u32(vshlq_n_u32::<23>(vreinterpretq_u32_s32(vaddq_s32(
-        k2,
-        vdupq_n_s32(127),
-    ))));
-    let mut res = vmulq_f32(vmulq_f32(p, s1), s2);
-    let inf = vcgtq_f32(x, vdupq_n_f32(88.72));
-    let zero = vcltq_f32(x, vdupq_n_f32(-103.97));
-    res = vbslq_f32(inf, vdupq_n_f32(f32::INFINITY), res);
-    res = vbslq_f32(zero, vdupq_n_f32(0.0), res);
-    res
+    let mut k = [vdupq_n_s32(0); N];
+    let mut r = x;
+    for i in 0..N {
+        let kf = if NONPOS {
+            vmulq_f32(x[i], vdupq_n_f32(core::f32::consts::LOG2_E))
+        } else {
+            vdivq_f32(x[i], vdupq_n_f32(LN2))
+        };
+        // FCVTAS: round to nearest, ties away from zero == scalar `kf ± 0.5` cast.
+        k[i] = vcvtaq_s32_f32(kf);
+    }
+    for i in 0..N {
+        let kf = vcvtq_f32_s32(k[i]);
+        // `LN2_HI` has few enough bits that `kf * LN2_HI` is exact, so the
+        // fused subtract rounds as a multiply and a subtract do.
+        let hi = vfmsq_f32(x[i], kf, vdupq_n_f32(LN2_HI));
+        r[i] = vsubq_f32(hi, vmulq_f32(kf, vdupq_n_f32(LN2_LO)));
+    }
+    let mut p = [vdupq_n_f32(1.0 / 5040.0); N];
+    for c in [
+        1.0 / 720.0,
+        1.0 / 120.0,
+        1.0 / 24.0,
+        1.0 / 6.0,
+        0.5,
+        1.0,
+        1.0,
+    ] {
+        for i in 0..N {
+            p[i] = vaddq_f32(vmulq_f32(p[i], r[i]), vdupq_n_f32(c));
+        }
+    }
+    let bias = vdupq_n_s32(127);
+    for i in 0..N {
+        // Arithmetic shift right == floor(k/2); both halves stay well inside
+        // normal exponent range for the thresholds below.
+        let k1 = vshrq_n_s32::<1>(k[i]);
+        let k2 = vsubq_s32(k[i], k1);
+        let scale = |k| vreinterpretq_f32_s32(vshlq_n_s32::<23>(vaddq_s32(k, bias)));
+        let res = vmulq_f32(vmulq_f32(p[i], scale(k1)), scale(k2));
+        let inf = vcgtq_f32(x[i], vdupq_n_f32(88.72));
+        let zero = vcltq_f32(x[i], vdupq_n_f32(-103.97));
+        let res = vbslq_f32(inf, vdupq_n_f32(f32::INFINITY), res);
+        p[i] = vbslq_f32(zero, vdupq_n_f32(0.0), res);
+    }
+    p
 }
 
 /// In-place numerically stable softmax using [`exp_ps`].
@@ -2784,11 +2837,23 @@ pub(crate) unsafe fn softmax(x: &mut [f32]) {
     let vmaxb = vdupq_n_f32(max);
     let mut vsum = vdupq_n_f32(0.0);
     i = 0;
+    while i + 16 <= n {
+        // SAFETY: i + 16 <= n.
+        unsafe {
+            let v = core::array::from_fn(|c| vsubq_f32(ld_f32x4(p.add(i + 4 * c)), vmaxb));
+            // Each value minus the largest is at most zero.
+            for (c, e) in exp_ps_n::<4, true>(v).into_iter().enumerate() {
+                st_f32x4(p.add(i + 4 * c), e);
+                vsum = vaddq_f32(vsum, e);
+            }
+        }
+        i += 16;
+    }
     while i + 4 <= n {
         // SAFETY: i + 4 <= n.
         unsafe {
             let v = vsubq_f32(ld_f32x4(p.add(i)), vmaxb);
-            let e = exp_ps(v);
+            let e = exp_ps_n::<1, true>([v])[0];
             st_f32x4(p.add(i), e);
             vsum = vaddq_f32(vsum, e);
         }
@@ -2857,6 +2922,10 @@ pub(crate) unsafe fn dot(a: &[f32], b: &[f32]) -> f32 {
     sum
 }
 
+/// The only two `g` for which `g / (1 + exp(-g))` changes when [`exp_ps_n`]
+/// multiplies by `1 / LN_2` (found by trying every `f32`).
+const SILU_NEEDS_DIVIDE: [u32; 2] = [0xC115_B844, 0xC12B_E687];
+
 /// In-place SwiGLU `gate[i] = gate[i] / (1 + exp(-gate[i])) * up[i]` with the
 /// vectorised exp; the scalar tail uses `backend_scalar::expf`.
 ///
@@ -2869,6 +2938,36 @@ pub(crate) unsafe fn silu_mul(gate: &mut [f32], up: &[f32]) {
     let up_ptr = up.as_ptr();
     let one = vdupq_n_f32(1.0);
     let mut i = 0usize;
+    while i + 16 <= n {
+        // SAFETY: i + 16 <= n for both slices.
+        unsafe {
+            let g: [float32x4_t; 4] = core::array::from_fn(|c| ld_f32x4(gp.add(i + 4 * c)));
+            // The exponentials are worked out with a multiply where the
+            // divide would not change a bit of the result.
+            let rare = g.map(|g| {
+                let bits = vreinterpretq_u32_f32(g);
+                vorrq_u32(
+                    vceqq_u32(bits, vdupq_n_u32(SILU_NEEDS_DIVIDE[0])),
+                    vceqq_u32(bits, vdupq_n_u32(SILU_NEEDS_DIVIDE[1])),
+                )
+            });
+            let rare = vorrq_u32(vorrq_u32(rare[0], rare[1]), vorrq_u32(rare[2], rare[3]));
+            let neg = g.map(|g| vnegq_f32(g));
+            let e = if vmaxvq_u32(rare) == 0 {
+                exp_ps_n::<4, true>(neg)
+            } else {
+                exp_ps_n::<4, false>(neg)
+            };
+            for c in 0..4 {
+                let silu = vdivq_f32(g[c], vaddq_f32(one, e[c]));
+                st_f32x4(
+                    gp.add(i + 4 * c),
+                    vmulq_f32(silu, ld_f32x4(up_ptr.add(i + 4 * c))),
+                );
+            }
+        }
+        i += 16;
+    }
     while i + 4 <= n {
         // SAFETY: i + 4 <= n for both slices.
         unsafe {
@@ -2892,9 +2991,10 @@ pub(crate) unsafe fn silu_mul(gate: &mut [f32], up: &[f32]) {
 /// with LD4 (tap-major) and history/state with LD3/ST3 (channel-major
 /// `[channel][3]`). Per-channel arithmetic is exactly the scalar default:
 /// `sum = 0; sum += h0*w0; sum += h1*w1; sum += h2*w2; sum += x*w3` using
-/// separate `vmulq`+`vaddq` (no FMA), followed by the scalar `expf` SiLU so
-/// data and state are bit-identical to the scalar implementation. Odd tails
-/// up to 3 channels run scalar.
+/// separate `vmulq`+`vaddq` (no FMA), followed by SiLU with [`exp_ps`], which
+/// equals the scalar `expf` for every input but a NaN's payload, so data and
+/// state are bit-identical to the scalar implementation. Odd tails up to 3
+/// channels run scalar.
 ///
 /// # Safety
 /// Requires `neon`; `channels > 0`, `data.len() >= channels`,
@@ -2928,7 +3028,8 @@ pub(crate) unsafe fn conv_silu(
         // SAFETY: c + 4 <= channels and state has at least channels*3.
         unsafe {
             vst3q_f32(sp.add(c * 3), float32x4x3_t(h1, h2, x));
-            st_f32x4(dp.add(c), acc);
+            let e = exp_ps(vnegq_f32(acc));
+            st_f32x4(dp.add(c), vdivq_f32(acc, vaddq_f32(vdupq_n_f32(1.0), e)));
         }
         c += 4;
     }
@@ -2957,15 +3058,9 @@ pub(crate) unsafe fn conv_silu(
             *sp.add(c * 3) = h1;
             *sp.add(c * 3 + 1) = h2;
             *sp.add(c * 3 + 2) = x;
-            *dp.add(c) = sum;
+            *dp.add(c) = sum / (1.0 + expf(-sum));
         }
         c += 1;
-    }
-    // SiLU is intentionally scalar (exact scalar expf approximation) and is
-    // applied after the vector/tail conv so both paths use the same code.
-    for x in &mut data[..channels] {
-        let v = *x;
-        *x = v / (1.0 + expf(-v));
     }
 }
 
@@ -3363,6 +3458,87 @@ matmul_quant_body!(
 
 // ---------------------------------------------------------- attention
 
+/// V rows summed at a time. Going through all rows for every 16 columns reads
+/// a long cache from L3 or memory `head_dim / 16` times; a block of 32 rows of
+/// 256 floats (32 KiB) stays in the 64 KiB L1.
+const V_BLOCK_ROWS: usize = 32;
+
+/// `out[t] += sum over rows j of scores[t][j] * v[j]` for `N` tokens, one FMA
+/// a row in increasing `j`. The partial sums are kept in `out` between blocks,
+/// so the result does not depend on how the rows are cut.
+///
+/// # Safety
+/// Requires `neon`; `v` holds the rows `rows` of `head_dim`, `scores[t *
+/// scores_stride ..]` a value for each, `out[t * out_stride ..]` a row.
+#[inline]
+#[target_feature(enable = "neon")]
+#[allow(clippy::needless_range_loop)]
+unsafe fn add_v_rows<const N: usize>(
+    v: &[f32],
+    rows: Range<usize>,
+    head_dim: usize,
+    scores: &[f32],
+    scores_stride: usize,
+    out: &mut [f32],
+    out_stride: usize,
+) {
+    if rows.is_empty() {
+        return;
+    }
+    assert!(v.len() >= rows.end * head_dim);
+    assert!(scores.len() >= (N - 1) * scores_stride + rows.end);
+    assert!(out.len() >= (N - 1) * out_stride + head_dim);
+    let (vp, sp, op) = (v.as_ptr(), scores.as_ptr(), out.as_mut_ptr());
+    let mut d = 0usize;
+    while d + 16 <= head_dim {
+        // SAFETY: `t < N`, `j` in `rows` and `d + 16 <= head_dim`: inside the
+        // lengths asserted above.
+        unsafe {
+            let mut a: [[float32x4_t; 4]; N] = core::array::from_fn(|t| {
+                core::array::from_fn(|c| ld_f32x4(op.add(t * out_stride + d + c * 4)))
+            });
+            for j in rows.clone() {
+                let base = vp.add(j * head_dim + d);
+                let r: [float32x4_t; 4] = core::array::from_fn(|c| ld_f32x4(base.add(c * 4)));
+                for t in 0..N {
+                    let p = vdupq_n_f32(*sp.add(t * scores_stride + j));
+                    for c in 0..4 {
+                        a[t][c] = vfmaq_f32(a[t][c], p, r[c]);
+                    }
+                }
+            }
+            for t in 0..N {
+                for c in 0..4 {
+                    st_f32x4(op.add(t * out_stride + d + c * 4), a[t][c]);
+                }
+            }
+        }
+        d += 16;
+    }
+    while d + 4 <= head_dim {
+        for t in 0..N {
+            // SAFETY: as above, with `d + 4 <= head_dim`.
+            unsafe {
+                let mut a = ld_f32x4(op.add(t * out_stride + d));
+                for j in rows.clone() {
+                    let p = vdupq_n_f32(*sp.add(t * scores_stride + j));
+                    a = vfmaq_f32(a, p, ld_f32x4(vp.add(j * head_dim + d)));
+                }
+                st_f32x4(op.add(t * out_stride + d), a);
+            }
+        }
+        d += 4;
+    }
+    while d < head_dim {
+        for t in 0..N {
+            for j in rows.clone() {
+                out[t * out_stride + d] += scores[t * scores_stride + j] * v[j * head_dim + d];
+            }
+        }
+        d += 1;
+    }
+}
+
 /// One-head attention with contiguous per-head K/V blocks. QK dots reuse
 /// [`dot`] (same arithmetic as `Backend::dot`), softmax is [`softmax`], and
 /// V accumulation is vectorised over `head_dim` with NEON FMA in increasing
@@ -3395,104 +3571,52 @@ pub(crate) unsafe fn attention_head(
     // SAFETY: `neon` is enabled and `scores[..kv_len]` is a valid mutable
     // slice (kv_len <= scores.len()).
     unsafe { softmax(&mut scores[..kv_len]) };
-    let op = out.as_mut_ptr();
-    let vp = v.as_ptr();
-    let mut d = 0usize;
-    while d + 16 <= head_dim {
-        let mut a0 = vdupq_n_f32(0.0);
-        let mut a1 = vdupq_n_f32(0.0);
-        let mut a2 = vdupq_n_f32(0.0);
-        let mut a3 = vdupq_n_f32(0.0);
-        for t in 0..kv_len {
-            let p = vdupq_n_f32(scores[t]);
-            // SAFETY: t < kv_len and d + 16 <= head_dim.
-            unsafe {
-                let base = vp.add(t * head_dim + d);
-                a0 = vfmaq_f32(a0, p, ld_f32x4(base));
-                a1 = vfmaq_f32(a1, p, ld_f32x4(base.add(4)));
-                a2 = vfmaq_f32(a2, p, ld_f32x4(base.add(8)));
-                a3 = vfmaq_f32(a3, p, ld_f32x4(base.add(12)));
-            }
-        }
-        // SAFETY: d + 16 <= head_dim == out.len().
-        unsafe {
-            st_f32x4(op.add(d), a0);
-            st_f32x4(op.add(d + 4), a1);
-            st_f32x4(op.add(d + 8), a2);
-            st_f32x4(op.add(d + 12), a3);
-        }
-        d += 16;
-    }
-    while d + 4 <= head_dim {
-        let mut acc = vdupq_n_f32(0.0);
-        for t in 0..kv_len {
-            let p = vdupq_n_f32(scores[t]);
-            // SAFETY: t < kv_len and d + 4 <= head_dim.
-            unsafe {
-                acc = vfmaq_f32(acc, p, ld_f32x4(vp.add(t * head_dim + d)));
-            }
-        }
-        // SAFETY: d + 4 <= head_dim == out.len().
-        unsafe { st_f32x4(op.add(d), acc) };
-        d += 4;
-    }
-    while d < head_dim {
-        let mut s = 0f32;
-        for t in 0..kv_len {
-            s += scores[t] * v[t * head_dim + d];
-        }
-        out[d] = s;
-        d += 1;
+    out[..head_dim].fill(0.0);
+    for j0 in (0..kv_len).step_by(V_BLOCK_ROWS) {
+        let rows = j0..kv_len.min(j0 + V_BLOCK_ROWS);
+        // SAFETY: `neon` is enabled; `rows` is inside `0..kv_len`, `v` has
+        // `kv_len` rows, `scores` a value for each and `out` one row.
+        unsafe { add_v_rows::<1>(v, rows, head_dim, scores, 0, out, 0) };
     }
 }
 
-/// Register-blocked multi-token attention for `N` (2..=4) queries of one
-/// head. Every token's QK dot, horizontal sum, softmax and V FMA accumulation
-/// uses the same operation order and lanes as [`attention_head`], so each
-/// token's scores and output are bit-identical to the per-token kernel;
-/// only the shared K/V row loads are reused across the tokens. The shared
-/// prefix (`0..min_kv`) is processed together and each token's tail
-/// (`min_kv..kv_lens[i]`) per token.
+/// The longest token group of [`attention_head_batch`].
+const MAX_BATCH: usize = 8;
+
+/// K rows one group of queries reads before the next group reads them, so that
+/// every group after the first finds them in the L1 cache.
+const K_BLOCK_ROWS: usize = 16;
+
+/// Scaled q·k of `N` (1..=4) queries of one head with the K rows in `rows`.
+/// Every dot keeps the four accumulators and horizontal reduction tree of
+/// [`dot`]; only the loads of the K row are shared.
 ///
 /// # Safety
-/// Requires `neon`; `q` has `(N-1) * q_stride + head_dim` elements, each `k`
-/// and `v` has `max(kv_lens) * head_dim`, `scores[i * scores_stride ..]` has
-/// room for `kv_lens[i]`, and `out[i * out_stride ..]` has room for
-/// `head_dim`.
+/// Requires `neon`; `q` has `(N-1) * q_stride + head_dim` elements, `k` has
+/// `rows.end * head_dim` and `scores` `(N-1) * scores_stride + rows.end`.
 #[target_feature(enable = "neon")]
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::needless_range_loop)]
-unsafe fn attention_head_batch_n<const N: usize>(
+unsafe fn qk_rows<const N: usize>(
     q: &[f32],
     q_stride: usize,
     k: &[f32],
-    v: &[f32],
-    kv_lens: &[usize],
-    min_kv: usize,
+    rows: Range<usize>,
     head_dim: usize,
     scale: f32,
     scores: &mut [f32],
     scores_stride: usize,
-    out: &mut [f32],
-    out_stride: usize,
 ) {
     let qp = q.as_ptr();
     let kp = k.as_ptr();
-    let vp = v.as_ptr();
-    let op = out.as_mut_ptr();
-
-    // QK: shared prefix rows are loaded once and dotted against all N query
-    // rows, each maintaining the four accumulators and horizontal reduction
-    // tree of [`dot`].
-    for j in 0..min_kv {
+    for j in rows {
         let mut a0 = [vdupq_n_f32(0.0); N];
         let mut a1 = [vdupq_n_f32(0.0); N];
         let mut a2 = [vdupq_n_f32(0.0); N];
         let mut a3 = [vdupq_n_f32(0.0); N];
         let mut i = 0usize;
         // SAFETY: `neon` is enabled; for each token `t < N` the query row is
-        // `head_dim` elements at `t * q_stride` and for `j < min_kv <=
-        // kv_lens[t]` the K row is `head_dim` elements at `j * head_dim`; the
+        // `head_dim` elements at `t * q_stride` and for `j` in `rows` the K row is `head_dim` elements at `j * head_dim`; the
         // loads below stay within those rows.
         unsafe {
             while i + 16 <= head_dim {
@@ -3528,129 +3652,17 @@ unsafe fn attention_head_batch_n<const N: usize>(
             scores[t * scores_stride + j] = sum * scale;
         }
     }
-    // Tail rows per token use the exact per-token dot.
-    for t in 0..N {
-        let qrow = &q[t * q_stride..t * q_stride + head_dim];
-        for j in min_kv..kv_lens[t] {
-            let krow = &k[j * head_dim..(j + 1) * head_dim];
-            // SAFETY: `neon` is enabled; `qrow` and `krow` both have
-            // `head_dim` elements.
-            let d = unsafe { dot(qrow, krow) };
-            scores[t * scores_stride + j] = d * scale;
-        }
-    }
-    // Softmax is per token, over its own prefix.
-    for t in 0..N {
-        let off = t * scores_stride;
-        let kv_len = kv_lens[t];
-        // SAFETY: `neon` is enabled and `scores[off..off + kv_len]` is a
-        // valid mutable slice.
-        unsafe { softmax(&mut scores[off..off + kv_len]) };
-    }
-
-    // V: hold N tokens' accumulators at a time and reuse each shared V row
-    // load; per-token tails continue the same increasing-`j` FMA order.
-    let mut d = 0usize;
-    while d + 16 <= head_dim {
-        let mut a0 = [vdupq_n_f32(0.0); N];
-        let mut a1 = [vdupq_n_f32(0.0); N];
-        let mut a2 = [vdupq_n_f32(0.0); N];
-        let mut a3 = [vdupq_n_f32(0.0); N];
-        for j in 0..min_kv {
-            let base = j * head_dim + d;
-            // SAFETY: j < min_kv <= kv_lens[t] for every token and
-            // d + 16 <= head_dim, so the 16 V elements at `base` are in
-            // bounds.
-            unsafe {
-                let v0 = ld_f32x4(vp.add(base));
-                let v1 = ld_f32x4(vp.add(base + 4));
-                let v2 = ld_f32x4(vp.add(base + 8));
-                let v3 = ld_f32x4(vp.add(base + 12));
-                for t in 0..N {
-                    let p = vdupq_n_f32(scores[t * scores_stride + j]);
-                    a0[t] = vfmaq_f32(a0[t], p, v0);
-                    a1[t] = vfmaq_f32(a1[t], p, v1);
-                    a2[t] = vfmaq_f32(a2[t], p, v2);
-                    a3[t] = vfmaq_f32(a3[t], p, v3);
-                }
-            }
-        }
-        for t in 0..N {
-            for j in min_kv..kv_lens[t] {
-                let p = vdupq_n_f32(scores[t * scores_stride + j]);
-                // SAFETY: j < kv_lens[t] and d + 16 <= head_dim.
-                unsafe {
-                    let base = vp.add(j * head_dim + d);
-                    a0[t] = vfmaq_f32(a0[t], p, ld_f32x4(base));
-                    a1[t] = vfmaq_f32(a1[t], p, ld_f32x4(base.add(4)));
-                    a2[t] = vfmaq_f32(a2[t], p, ld_f32x4(base.add(8)));
-                    a3[t] = vfmaq_f32(a3[t], p, ld_f32x4(base.add(12)));
-                }
-            }
-        }
-        for t in 0..N {
-            let dst = t * out_stride + d;
-            // SAFETY: d + 16 <= head_dim == out row length.
-            unsafe {
-                st_f32x4(op.add(dst), a0[t]);
-                st_f32x4(op.add(dst + 4), a1[t]);
-                st_f32x4(op.add(dst + 8), a2[t]);
-                st_f32x4(op.add(dst + 12), a3[t]);
-            }
-        }
-        d += 16;
-    }
-    while d + 4 <= head_dim {
-        let mut acc = [vdupq_n_f32(0.0); N];
-        for j in 0..min_kv {
-            // SAFETY: j < kv_lens[t] for every token and d + 4 <= head_dim.
-            unsafe {
-                let v0 = ld_f32x4(vp.add(j * head_dim + d));
-                for t in 0..N {
-                    let p = vdupq_n_f32(scores[t * scores_stride + j]);
-                    acc[t] = vfmaq_f32(acc[t], p, v0);
-                }
-            }
-        }
-        for t in 0..N {
-            for j in min_kv..kv_lens[t] {
-                let p = vdupq_n_f32(scores[t * scores_stride + j]);
-                // SAFETY: j < kv_lens[t] and d + 4 <= head_dim.
-                unsafe {
-                    acc[t] = vfmaq_f32(acc[t], p, ld_f32x4(vp.add(j * head_dim + d)));
-                }
-            }
-        }
-        for t in 0..N {
-            // SAFETY: d + 4 <= head_dim == out row length.
-            unsafe { st_f32x4(op.add(t * out_stride + d), acc[t]) };
-        }
-        d += 4;
-    }
-    while d < head_dim {
-        let mut s = [0f32; N];
-        for j in 0..min_kv {
-            let vv = v[j * head_dim + d];
-            for t in 0..N {
-                s[t] += scores[t * scores_stride + j] * vv;
-            }
-        }
-        for t in 0..N {
-            for j in min_kv..kv_lens[t] {
-                s[t] += scores[t * scores_stride + j] * v[j * head_dim + d];
-            }
-            out[t * out_stride + d] = s[t];
-        }
-        d += 1;
-    }
 }
 
-/// Multi-token (1..=4) F32 attention. Each token's result is bit-identical
-/// to [`attention_head`] on its own `kv_len` prefix; see
-/// [`attention_head_batch_n`] for the sharing scheme and argument contract.
+/// Multi-token (1..=8) F32 attention of one head. Each token's result is
+/// bit-identical to [`attention_head`] on its own `kv_len` prefix: its QK
+/// dots, softmax and V accumulation use the same operation order and lanes.
+/// The prefix all tokens share (`0..min_kv`) is read a block of rows at a
+/// time by groups of four tokens, which share each load; each token's tail
+/// (`min_kv..kv_lens[i]`) is its own.
 ///
 /// # Safety
-/// Requires `neon`; `n` is `1..=4`, `q` has `(n-1) * q_stride + head_dim`
+/// Requires `neon`; `n` is `1..=8`, `q` has `(n-1) * q_stride + head_dim`
 /// elements, `k`/`v` have `max(kv_lens) * head_dim`, each `scores` row has
 /// room for its `kv_lens[i]`, and each `out` row has room for `head_dim`.
 #[target_feature(enable = "neon")]
@@ -3670,186 +3682,372 @@ pub(crate) unsafe fn attention_head_batch(
     out_stride: usize,
 ) {
     assert_eq!(kv_lens.len(), n);
-    assert!((1..=4).contains(&n));
+    assert!((1..=MAX_BATCH).contains(&n));
+    if n == 1 {
+        let kv_len = kv_lens[0];
+        // SAFETY: `neon` is enabled; the caller guarantees the per-token
+        // slice lengths and the stride offsets for one token are zero.
+        unsafe {
+            attention_head(
+                &q[..head_dim],
+                &k[..kv_len * head_dim],
+                &v[..kv_len * head_dim],
+                kv_len,
+                head_dim,
+                scale,
+                &mut scores[..kv_len],
+                &mut out[..head_dim],
+            );
+        }
+        return;
+    }
     let min_kv = kv_lens.iter().copied().min().unwrap_or(0);
-    match n {
-        1 => {
-            let kv_len = kv_lens[0];
-            // SAFETY: `neon` is enabled; the caller guarantees the per-token
-            // slice lengths and the stride offsets for one token are zero.
-            unsafe {
-                attention_head(
-                    &q[..head_dim],
-                    &k[..kv_len * head_dim],
-                    &v[..kv_len * head_dim],
-                    kv_len,
-                    head_dim,
-                    scale,
-                    &mut scores[..kv_len],
-                    &mut out[..head_dim],
-                );
+
+    // Calls `$f::<N>` for the group of up to four tokens from `$first`.
+    macro_rules! group {
+        ($first:expr, $f:ident($($arg:expr),*)) => {
+            match (n - $first).min(4) {
+                1 => $f::<1>($($arg),*),
+                2 => $f::<2>($($arg),*),
+                3 => $f::<3>($($arg),*),
+                _ => $f::<4>($($arg),*),
             }
-        }
-        2 => {
-            // SAFETY: `neon` is enabled and the caller guarantees the shapes.
+        };
+    }
+
+    for j0 in (0..min_kv).step_by(K_BLOCK_ROWS) {
+        for first in (0..n).step_by(4) {
+            let rows = j0..min_kv.min(j0 + K_BLOCK_ROWS);
+            let q = &q[first * q_stride..];
+            let scores = &mut scores[first * scores_stride..];
+            // SAFETY: `neon` is enabled; the group's tokens are among the `n`
+            // the caller sized `q` and `scores` for, and `rows` is in `k`.
             unsafe {
-                attention_head_batch_n::<2>(
-                    q,
-                    q_stride,
-                    k,
-                    v,
-                    kv_lens,
-                    min_kv,
-                    head_dim,
-                    scale,
-                    scores,
-                    scores_stride,
-                    out,
-                    out_stride,
-                );
-            }
+                group!(
+                    first,
+                    qk_rows(q, q_stride, k, rows, head_dim, scale, scores, scores_stride)
+                )
+            };
         }
-        3 => {
-            // SAFETY: as for N = 2.
+    }
+    // Tail rows per token use the exact per-token dot; softmax is per token,
+    // over its own prefix.
+    for t in 0..n {
+        let qrow = &q[t * q_stride..t * q_stride + head_dim];
+        let kv_len = kv_lens[t];
+        let sc = &mut scores[t * scores_stride..t * scores_stride + kv_len];
+        for j in min_kv..kv_len {
+            let krow = &k[j * head_dim..(j + 1) * head_dim];
+            // SAFETY: `neon` is enabled; `qrow` and `krow` both have
+            // `head_dim` elements.
+            sc[j] = unsafe { dot(qrow, krow) } * scale;
+        }
+        // SAFETY: `neon` is enabled.
+        unsafe { softmax(sc) };
+        out[t * out_stride..t * out_stride + head_dim].fill(0.0);
+    }
+
+    // V: the shared rows a block at a time, then each token's own tail.
+    for j0 in (0..min_kv).step_by(V_BLOCK_ROWS) {
+        for first in (0..n).step_by(4) {
+            let rows = j0..min_kv.min(j0 + V_BLOCK_ROWS);
+            let sc = &scores[first * scores_stride..];
+            let o = &mut out[first * out_stride..];
+            // SAFETY: `neon` is enabled; every token has at least `min_kv`
+            // rows, and the group's tokens are among the `n`.
             unsafe {
-                attention_head_batch_n::<3>(
-                    q,
-                    q_stride,
-                    k,
-                    v,
-                    kv_lens,
-                    min_kv,
-                    head_dim,
-                    scale,
-                    scores,
-                    scores_stride,
-                    out,
-                    out_stride,
-                );
-            }
+                group!(
+                    first,
+                    add_v_rows(v, rows, head_dim, sc, scores_stride, o, out_stride)
+                )
+            };
         }
-        _ => {
-            // SAFETY: as for N = 2.
-            unsafe {
-                attention_head_batch_n::<4>(
-                    q,
-                    q_stride,
-                    k,
-                    v,
-                    kv_lens,
-                    min_kv,
-                    head_dim,
-                    scale,
-                    scores,
-                    scores_stride,
-                    out,
-                    out_stride,
-                );
-            }
-        }
+    }
+    for t in 0..n {
+        let (sc, o) = (&scores[t * scores_stride..], &mut out[t * out_stride..]);
+        // SAFETY: `neon` is enabled; token `t` has `kv_lens[t]` rows.
+        unsafe { add_v_rows::<1>(v, min_kv..kv_lens[t], head_dim, sc, 0, o, 0) };
     }
 }
 
-/// One-head attention over IEEE half (`u16`) K/V rows with hardware
-/// half->single widening (`FCVTL`) and NEON FMA. QK dots and V accumulation
-/// follow the same structure as [`attention_head`] (documented tolerance vs
-/// `backend_scalar::attention_head_f16`).
+/// Eight halves at `p`, widened to two f32 vectors (FCVTL, FCVTL2).
 ///
 /// # Safety
-/// Requires `neon` and `fp16`; `q.len() == out.len() == head_dim`, `k.len() ==
-/// v.len() == kv_len * head_dim`, `scores.len() >= kv_len`.
+/// Requires `neon` and `fp16`; `p` is valid for 8 reads.
+#[inline]
+#[target_feature(enable = "neon,fp16")]
+unsafe fn load_f16x8(p: *const u16) -> [float32x4_t; 2] {
+    // SAFETY: the caller guarantees 16 readable bytes.
+    let h = vreinterpretq_f16_u8(unsafe { ld_u8x16(p.cast::<u8>()) });
+    [vcvt_f32_f16(vget_low_f16(h)), vcvt_high_f32_f16(h)]
+}
+
+/// Scaled q·k of `N` queries with `R` consecutive binary16 K rows, the first
+/// of them row `j`. Every dot keeps its two accumulators, the lanes of the
+/// scalar widening and the scalar tail; the queries share each widened row,
+/// and several rows at once fill the FMA pipes when there are few queries.
+///
+/// # Safety
+/// Requires `neon` and `fp16`; `q` has `(N-1) * q_stride + head_dim` elements,
+/// `k` has `(j + R) * head_dim` and `scores` `(N-1) * scores_stride + j + R`.
+#[inline]
 #[target_feature(enable = "neon,fp16")]
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::needless_range_loop)]
-pub(crate) unsafe fn attention_head_f16_fp16(
+unsafe fn qk_f16<const N: usize, const R: usize>(
     q: &[f32],
+    q_stride: usize,
     k: &[u16],
-    v: &[u16],
-    kv_len: usize,
+    j: usize,
     head_dim: usize,
     scale: f32,
     scores: &mut [f32],
-    out: &mut [f32],
+    scores_stride: usize,
 ) {
     let qp = q.as_ptr();
-    for t in 0..kv_len {
-        let kp = k[t * head_dim..(t + 1) * head_dim].as_ptr();
-        let mut a0 = vdupq_n_f32(0.0);
-        let mut a1 = vdupq_n_f32(0.0);
-        let mut d = 0usize;
-        while d + 8 <= head_dim {
-            // SAFETY: d + 8 <= head_dim, so the K row has 8 halfs at d*2
-            // bytes and q has 8 f32 at d.
-            unsafe {
-                let raw = ld_u8x16(kp.add(d).cast::<u8>());
-                let h = vreinterpretq_f16_u8(raw);
-                a0 = vfmaq_f32(a0, vcvt_f32_f16(vget_low_f16(h)), load_f32x4(qp.add(d)));
-                a1 = vfmaq_f32(a1, vcvt_high_f32_f16(h), load_f32x4(qp.add(d + 4)));
-            }
-            d += 8;
-        }
-        while d + 4 <= head_dim {
-            // SAFETY: d + 4 <= head_dim; 4 halfs and 4 f32 readable.
-            unsafe {
-                let h4 = vcvt_f32_f16(vreinterpret_f16_u16(ld_u16x4(kp.add(d))));
-                a0 = vfmaq_f32(a0, h4, load_f32x4(qp.add(d)));
-            }
-            d += 4;
-        }
-        let mut s = vaddvq_f32(vaddq_f32(a0, a1));
-        while d < head_dim {
-            s += q[d] * f16_to_f32(k[t * head_dim + d]);
-            d += 1;
-        }
-        scores[t] = s * scale;
-    }
-    // SAFETY: `neon` is enabled and `scores[..kv_len]` is valid.
-    unsafe { softmax(&mut scores[..kv_len]) };
-    let op = out.as_mut_ptr();
-    let vp = v.as_ptr();
+    // SAFETY: row `j` starts inside `k`.
+    let kp = unsafe { k.as_ptr().add(j * head_dim) };
+    let mut a = [[[vdupq_n_f32(0.0); 2]; R]; N];
     let mut d = 0usize;
     while d + 8 <= head_dim {
-        let mut a0 = vdupq_n_f32(0.0);
-        let mut a1 = vdupq_n_f32(0.0);
-        for t in 0..kv_len {
-            let p = vdupq_n_f32(scores[t]);
-            // SAFETY: t < kv_len and d + 8 <= head_dim.
-            unsafe {
-                let base = vp.add(t * head_dim + d).cast::<u8>();
-                let raw = ld_u8x16(base);
-                let h = vreinterpretq_f16_u8(raw);
-                a0 = vfmaq_f32(a0, p, vcvt_f32_f16(vget_low_f16(h)));
-                a1 = vfmaq_f32(a1, p, vcvt_high_f32_f16(h));
-            }
-        }
-        // SAFETY: d + 8 <= head_dim == out.len().
+        // SAFETY: d + 8 <= head_dim, for each of the `R` rows and `N` queries.
         unsafe {
-            st_f32x4(op.add(d), a0);
-            st_f32x4(op.add(d + 4), a1);
+            let h: [[float32x4_t; 2]; R] =
+                core::array::from_fn(|r| load_f16x8(kp.add(r * head_dim + d)));
+            for t in 0..N {
+                let q0 = load_f32x4(qp.add(t * q_stride + d));
+                let q1 = load_f32x4(qp.add(t * q_stride + d + 4));
+                for r in 0..R {
+                    a[t][r][0] = vfmaq_f32(a[t][r][0], h[r][0], q0);
+                    a[t][r][1] = vfmaq_f32(a[t][r][1], h[r][1], q1);
+                }
+            }
         }
         d += 8;
     }
     while d + 4 <= head_dim {
-        let mut acc = vdupq_n_f32(0.0);
-        for t in 0..kv_len {
-            let p = vdupq_n_f32(scores[t]);
-            // SAFETY: t < kv_len and d + 4 <= head_dim.
-            unsafe {
-                let h4 = vcvt_f32_f16(vreinterpret_f16_u16(ld_u16x4(vp.add(t * head_dim + d))));
-                acc = vfmaq_f32(acc, p, h4);
+        // SAFETY: d + 4 <= head_dim.
+        unsafe {
+            for r in 0..R {
+                let h = vcvt_f32_f16(vreinterpret_f16_u16(ld_u16x4(kp.add(r * head_dim + d))));
+                for t in 0..N {
+                    a[t][r][0] = vfmaq_f32(a[t][r][0], h, load_f32x4(qp.add(t * q_stride + d)));
+                }
             }
         }
-        // SAFETY: d + 4 <= head_dim == out.len().
-        unsafe { st_f32x4(op.add(d), acc) };
+        d += 4;
+    }
+    for t in 0..N {
+        for r in 0..R {
+            let mut s = vaddvq_f32(vaddq_f32(a[t][r][0], a[t][r][1]));
+            for d in d..head_dim {
+                s += q[t * q_stride + d] * f16_to_f32(k[(j + r) * head_dim + d]);
+            }
+            scores[t * scores_stride + j + r] = s * scale;
+        }
+    }
+}
+
+/// [`qk_f16`] of `N` queries over `rows`.
+///
+/// # Safety
+/// As [`qk_f16`] for every row of `rows`.
+#[target_feature(enable = "neon,fp16")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn qk_rows_f16<const N: usize>(
+    q: &[f32],
+    q_stride: usize,
+    k: &[u16],
+    rows: Range<usize>,
+    head_dim: usize,
+    scale: f32,
+    scores: &mut [f32],
+    scores_stride: usize,
+) {
+    let mut j = rows.start;
+    // SAFETY: each call stays inside `rows`.
+    unsafe {
+        if N == 1 {
+            while j + 4 <= rows.end {
+                qk_f16::<N, 4>(q, q_stride, k, j, head_dim, scale, scores, scores_stride);
+                j += 4;
+            }
+        }
+        if N <= 2 {
+            while j + 2 <= rows.end {
+                qk_f16::<N, 2>(q, q_stride, k, j, head_dim, scale, scores, scores_stride);
+                j += 2;
+            }
+        }
+        while j < rows.end {
+            qk_f16::<N, 1>(q, q_stride, k, j, head_dim, scale, scores, scores_stride);
+            j += 1;
+        }
+    }
+}
+
+/// [`add_v_rows`] for binary16 V rows: `out[t] += scores[t][j] * v[j]` for the
+/// rows `j` in `rows`, in order.
+///
+/// # Safety
+/// Requires `neon` and `fp16`.
+#[target_feature(enable = "neon,fp16")]
+#[allow(clippy::needless_range_loop)]
+unsafe fn add_v_rows_f16<const N: usize>(
+    v: &[u16],
+    rows: Range<usize>,
+    head_dim: usize,
+    scores: &[f32],
+    scores_stride: usize,
+    out: &mut [f32],
+    out_stride: usize,
+) {
+    if rows.is_empty() {
+        return;
+    }
+    assert!(v.len() >= rows.end * head_dim);
+    assert!(scores.len() >= (N - 1) * scores_stride + rows.end);
+    assert!(out.len() >= (N - 1) * out_stride + head_dim);
+    let (vp, sp, op) = (v.as_ptr(), scores.as_ptr(), out.as_mut_ptr());
+    let mut d = 0usize;
+    while d + 16 <= head_dim {
+        // SAFETY: `t < N`, `j` in `rows` and `d + 16 <= head_dim`: inside the
+        // lengths asserted above.
+        unsafe {
+            let mut a: [[float32x4_t; 4]; N] = core::array::from_fn(|t| {
+                core::array::from_fn(|c| ld_f32x4(op.add(t * out_stride + d + c * 4)))
+            });
+            for j in rows.clone() {
+                let lo = load_f16x8(vp.add(j * head_dim + d));
+                let hi = load_f16x8(vp.add(j * head_dim + d + 8));
+                let r = [lo[0], lo[1], hi[0], hi[1]];
+                for t in 0..N {
+                    let p = vdupq_n_f32(*sp.add(t * scores_stride + j));
+                    for c in 0..4 {
+                        a[t][c] = vfmaq_f32(a[t][c], p, r[c]);
+                    }
+                }
+            }
+            for t in 0..N {
+                for c in 0..4 {
+                    st_f32x4(op.add(t * out_stride + d + c * 4), a[t][c]);
+                }
+            }
+        }
+        d += 16;
+    }
+    while d + 4 <= head_dim {
+        for t in 0..N {
+            // SAFETY: as above, with `d + 4 <= head_dim`.
+            unsafe {
+                let mut a = ld_f32x4(op.add(t * out_stride + d));
+                for j in rows.clone() {
+                    let p = vdupq_n_f32(*sp.add(t * scores_stride + j));
+                    let h = ld_u16x4(vp.add(j * head_dim + d));
+                    a = vfmaq_f32(a, p, vcvt_f32_f16(vreinterpret_f16_u16(h)));
+                }
+                st_f32x4(op.add(t * out_stride + d), a);
+            }
+        }
         d += 4;
     }
     while d < head_dim {
-        let mut s = 0f32;
-        for t in 0..kv_len {
-            s += scores[t] * f16_to_f32(v[t * head_dim + d]);
+        for t in 0..N {
+            for j in rows.clone() {
+                out[t * out_stride + d] +=
+                    scores[t * scores_stride + j] * f16_to_f32(v[j * head_dim + d]);
+            }
         }
-        out[d] = s;
         d += 1;
+    }
+}
+
+/// [`attention_head_batch`] over IEEE half (`u16`) K/V rows, widened with
+/// `FCVTL` as they are read. Each token's bits do not depend on the number of
+/// tokens in the call.
+///
+/// # Safety
+/// Requires `neon` and `fp16`; the lengths of [`attention_head_batch`].
+#[target_feature(enable = "neon,fp16")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn attention_head_f16_batch(
+    n: usize,
+    q: &[f32],
+    q_stride: usize,
+    k: &[u16],
+    v: &[u16],
+    kv_lens: &[usize],
+    head_dim: usize,
+    scale: f32,
+    scores: &mut [f32],
+    scores_stride: usize,
+    out: &mut [f32],
+    out_stride: usize,
+) {
+    assert_eq!(kv_lens.len(), n);
+    assert!((1..=MAX_BATCH).contains(&n));
+    let min_kv = kv_lens.iter().copied().min().unwrap_or(0);
+
+    // Calls `$f::<N>` for the group of up to four tokens from `$first`.
+    macro_rules! group {
+        ($first:expr, $f:ident($($arg:expr),*)) => {
+            match (n - $first).min(4) {
+                1 => $f::<1>($($arg),*),
+                2 => $f::<2>($($arg),*),
+                3 => $f::<3>($($arg),*),
+                _ => $f::<4>($($arg),*),
+            }
+        };
+    }
+
+    for j0 in (0..min_kv).step_by(K_BLOCK_ROWS) {
+        for first in (0..n).step_by(4) {
+            let rows = j0..min_kv.min(j0 + K_BLOCK_ROWS);
+            let q = &q[first * q_stride..];
+            let scores = &mut scores[first * scores_stride..];
+            // SAFETY: the group's tokens are among the `n` the caller sized
+            // `q` and `scores` for, and `rows` is in `k`.
+            unsafe {
+                group!(
+                    first,
+                    qk_rows_f16(q, q_stride, k, rows, head_dim, scale, scores, scores_stride)
+                )
+            };
+        }
+    }
+    for t in 0..n {
+        let q = &q[t * q_stride..];
+        let kv_len = kv_lens[t];
+        let sc = &mut scores[t * scores_stride..t * scores_stride + kv_len];
+        // SAFETY: token `t` has `kv_len` rows.
+        unsafe {
+            qk_rows_f16::<1>(q, 0, k, min_kv..kv_len, head_dim, scale, sc, 0);
+            softmax(sc);
+        }
+        out[t * out_stride..t * out_stride + head_dim].fill(0.0);
+    }
+    for j0 in (0..min_kv).step_by(V_BLOCK_ROWS) {
+        for first in (0..n).step_by(4) {
+            let rows = j0..min_kv.min(j0 + V_BLOCK_ROWS);
+            let sc = &scores[first * scores_stride..];
+            let o = &mut out[first * out_stride..];
+            // SAFETY: every token has at least `min_kv` rows, and the group's
+            // tokens are among the `n`.
+            unsafe {
+                group!(
+                    first,
+                    add_v_rows_f16(v, rows, head_dim, sc, scores_stride, o, out_stride)
+                )
+            };
+        }
+    }
+    for t in 0..n {
+        let (sc, o) = (&scores[t * scores_stride..], &mut out[t * out_stride..]);
+        for j0 in (min_kv..kv_lens[t]).step_by(V_BLOCK_ROWS) {
+            let rows = j0..kv_lens[t].min(j0 + V_BLOCK_ROWS);
+            // SAFETY: token `t` has `kv_lens[t]` rows.
+            unsafe { add_v_rows_f16::<1>(v, rows, head_dim, sc, 0, o, 0) };
+        }
     }
 }
 
@@ -3917,54 +4115,188 @@ pub(crate) unsafe fn attention_head_q8(
     }
     // SAFETY: `neon` is enabled and `scores[..kv_len]` is valid.
     unsafe { softmax(&mut scores[..kv_len]) };
+    out[..head_dim].fill(0.0);
     let op = out.as_mut_ptr();
-    let mut d = 0usize;
-    while d + 16 <= head_dim {
-        let mut a0 = vdupq_n_f32(0.0);
-        let mut a1 = vdupq_n_f32(0.0);
-        let mut a2 = vdupq_n_f32(0.0);
-        let mut a3 = vdupq_n_f32(0.0);
-        let b = d / QK;
-        let qs_off = d % QK;
-        for t in 0..kv_len {
-            let pv = vdupq_n_f32(scores[t]);
-            let row = &v[t * row_bytes..(t + 1) * row_bytes];
-            let blk = &row[b * Q8_0_BLOCK_BYTES..][..Q8_0_BLOCK_BYTES];
-            let sc = vdupq_n_f32({
-                // SAFETY: a block starts with its two scale bytes.
-                f16_to_f32(unsafe { ld_u16(blk[..2].as_ptr()) })
-            });
-            // SAFETY: b < nb and qs_off is 0 or 16, so 16 bytes at
-            // blk[2 + qs_off..] stay inside the 32 quantized values.
-            unsafe {
-                let raw = ld_s8x16(blk.as_ptr().add(2 + qs_off).cast::<i8>());
-                let lo16 = vmovl_s8(vget_low_s8(raw));
-                let hi16 = vmovl_s8(vget_high_s8(raw));
-                let g0 = vmulq_f32(sc, vcvtq_f32_s32(vmovl_s16(vget_low_s16(lo16))));
-                let g1 = vmulq_f32(sc, vcvtq_f32_s32(vmovl_s16(vget_high_s16(lo16))));
-                let g2 = vmulq_f32(sc, vcvtq_f32_s32(vmovl_s16(vget_low_s16(hi16))));
-                let g3 = vmulq_f32(sc, vcvtq_f32_s32(vmovl_s16(vget_high_s16(hi16))));
-                a0 = vfmaq_f32(a0, pv, g0);
-                a1 = vfmaq_f32(a1, pv, g1);
-                a2 = vfmaq_f32(a2, pv, g2);
-                a3 = vfmaq_f32(a3, pv, g3);
+    // A block of V rows at a time, each adding to the sums in `out`, so that
+    // the rows are read in order instead of once for every 16 columns.
+    for j0 in (0..kv_len).step_by(V_BLOCK_ROWS) {
+        let rows = j0..kv_len.min(j0 + V_BLOCK_ROWS);
+        let mut d = 0usize;
+        while d + 16 <= head_dim {
+            // SAFETY: d + 16 <= head_dim == out.len().
+            let (mut a0, mut a1, mut a2, mut a3) = unsafe {
+                (
+                    ld_f32x4(op.add(d)),
+                    ld_f32x4(op.add(d + 4)),
+                    ld_f32x4(op.add(d + 8)),
+                    ld_f32x4(op.add(d + 12)),
+                )
+            };
+            let b = d / QK;
+            let qs_off = d % QK;
+            for t in rows.clone() {
+                let pv = vdupq_n_f32(scores[t]);
+                let row = &v[t * row_bytes..(t + 1) * row_bytes];
+                let blk = &row[b * Q8_0_BLOCK_BYTES..][..Q8_0_BLOCK_BYTES];
+                let sc = vdupq_n_f32({
+                    // SAFETY: a block starts with its two scale bytes.
+                    f16_to_f32(unsafe { ld_u16(blk[..2].as_ptr()) })
+                });
+                // SAFETY: b < nb and qs_off is 0 or 16, so 16 bytes at
+                // blk[2 + qs_off..] stay inside the 32 quantized values.
+                unsafe {
+                    let raw = ld_s8x16(blk.as_ptr().add(2 + qs_off).cast::<i8>());
+                    let lo16 = vmovl_s8(vget_low_s8(raw));
+                    let hi16 = vmovl_s8(vget_high_s8(raw));
+                    let g0 = vmulq_f32(sc, vcvtq_f32_s32(vmovl_s16(vget_low_s16(lo16))));
+                    let g1 = vmulq_f32(sc, vcvtq_f32_s32(vmovl_s16(vget_high_s16(lo16))));
+                    let g2 = vmulq_f32(sc, vcvtq_f32_s32(vmovl_s16(vget_low_s16(hi16))));
+                    let g3 = vmulq_f32(sc, vcvtq_f32_s32(vmovl_s16(vget_high_s16(hi16))));
+                    a0 = vfmaq_f32(a0, pv, g0);
+                    a1 = vfmaq_f32(a1, pv, g1);
+                    a2 = vfmaq_f32(a2, pv, g2);
+                    a3 = vfmaq_f32(a3, pv, g3);
+                }
             }
+            // SAFETY: d + 16 <= head_dim == out.len().
+            unsafe {
+                st_f32x4(op.add(d), a0);
+                st_f32x4(op.add(d + 4), a1);
+                st_f32x4(op.add(d + 8), a2);
+                st_f32x4(op.add(d + 12), a3);
+            }
+            d += 16;
         }
-        // SAFETY: d + 16 <= head_dim == out.len().
-        unsafe {
-            st_f32x4(op.add(d), a0);
-            st_f32x4(op.add(d + 4), a1);
-            st_f32x4(op.add(d + 8), a2);
-            st_f32x4(op.add(d + 12), a3);
-        }
-        d += 16;
     }
 }
 
 // ------------------------------------------------------ DeltaNet recurrence
 
-/// Single-token gated DeltaNet recurrence, NEON FMA per row with four
-/// accumulators (`M[j * S + i] = S[i][j]`, see `compute::delta_net_step_scalar`).
+/// `dot(row * decay, k)` of `R` consecutive state rows of `s` values, four
+/// accumulators a row. Nothing is stored: [`delta_update`] rounds
+/// `row * decay` again, to the same value. The rows share each load of `k`,
+/// and `4 * R` independent accumulators keep the FMA pipes busy.
+///
+/// # Safety
+/// Requires `neon`; `rows` is valid for `R * s` reads and `k.len() == s`.
+#[inline]
+#[target_feature(enable = "neon")]
+unsafe fn delta_scan<const R: usize>(rows: *const f32, k: &[f32], decay: f32) -> [f32; R] {
+    let s = k.len();
+    let kp = k.as_ptr();
+    let vdecay = vdupq_n_f32(decay);
+    let mut a = [[vdupq_n_f32(0.0); 4]; R];
+    let mut i = 0usize;
+    while i + 16 <= s {
+        // SAFETY: i + 16 <= s for `k` and for each of the `R` rows.
+        unsafe {
+            let kv: [float32x4_t; 4] = core::array::from_fn(|c| load_f32x4(kp.add(i + 4 * c)));
+            for r in 0..R {
+                for c in 0..4 {
+                    let x = vmulq_f32(load_f32x4(rows.add(r * s + i + 4 * c)), vdecay);
+                    a[r][c] = vfmaq_f32(a[r][c], x, kv[c]);
+                }
+            }
+        }
+        i += 16;
+    }
+    while i + 4 <= s {
+        // SAFETY: i + 4 <= s.
+        unsafe {
+            let kv = load_f32x4(kp.add(i));
+            for r in 0..R {
+                let x = vmulq_f32(load_f32x4(rows.add(r * s + i)), vdecay);
+                a[r][0] = vfmaq_f32(a[r][0], x, kv);
+            }
+        }
+        i += 4;
+    }
+    core::array::from_fn(|r| {
+        let mut sum = vaddvq_f32(vaddq_f32(
+            vaddq_f32(a[r][0], a[r][1]),
+            vaddq_f32(a[r][2], a[r][3]),
+        ));
+        for i in i..s {
+            // SAFETY: i < s.
+            let x = unsafe { *rows.add(r * s + i) } * decay;
+            sum += x * k[i];
+        }
+        sum
+    })
+}
+
+/// `row = row * decay + k * d[r]` for `R` consecutive state rows, and each new
+/// row's dot with `q`.
+///
+/// # Safety
+/// Requires `neon`; `rows` is valid for `R * s` reads and writes and
+/// `k.len() == q.len() == s`.
+#[inline]
+#[target_feature(enable = "neon")]
+unsafe fn delta_update<const R: usize>(
+    rows: *mut f32,
+    k: &[f32],
+    q: &[f32],
+    decay: f32,
+    d: &[f32],
+) -> [f32; R] {
+    let s = k.len();
+    let (kp, qp) = (k.as_ptr(), q.as_ptr());
+    let vdecay = vdupq_n_f32(decay);
+    let vd: [float32x4_t; R] = core::array::from_fn(|r| vdupq_n_f32(d[r]));
+    let mut b = [[vdupq_n_f32(0.0); 4]; R];
+    let mut i = 0usize;
+    while i + 16 <= s {
+        // SAFETY: i + 16 <= s for `k`, `q` and each of the `R` rows.
+        unsafe {
+            let kv: [float32x4_t; 4] = core::array::from_fn(|c| load_f32x4(kp.add(i + 4 * c)));
+            let qv: [float32x4_t; 4] = core::array::from_fn(|c| load_f32x4(qp.add(i + 4 * c)));
+            for r in 0..R {
+                for c in 0..4 {
+                    let at = rows.add(r * s + i + 4 * c);
+                    let x = vfmaq_f32(vmulq_f32(load_f32x4(at), vdecay), kv[c], vd[r]);
+                    st_f32x4(at, x);
+                    b[r][c] = vfmaq_f32(b[r][c], x, qv[c]);
+                }
+            }
+        }
+        i += 16;
+    }
+    while i + 4 <= s {
+        // SAFETY: i + 4 <= s.
+        unsafe {
+            let (kv, qv) = (load_f32x4(kp.add(i)), load_f32x4(qp.add(i)));
+            for r in 0..R {
+                let at = rows.add(r * s + i);
+                let x = vfmaq_f32(vmulq_f32(load_f32x4(at), vdecay), kv, vd[r]);
+                st_f32x4(at, x);
+                b[r][0] = vfmaq_f32(b[r][0], x, qv);
+            }
+        }
+        i += 4;
+    }
+    core::array::from_fn(|r| {
+        let mut sum = vaddvq_f32(vaddq_f32(
+            vaddq_f32(b[r][0], b[r][1]),
+            vaddq_f32(b[r][2], b[r][3]),
+        ));
+        for i in i..s {
+            // SAFETY: i < s, and row `r` has `s` values.
+            unsafe {
+                let at = rows.add(r * s + i);
+                let x = *at * decay + k[i] * d[r];
+                *at = x;
+                sum += x * q[i];
+            }
+        }
+        sum
+    })
+}
+
+/// Single-token gated DeltaNet recurrence
+/// (`M[j * S + i] = S[i][j]`, see `compute::delta_net_step_scalar`). Rows of
+/// the state are independent and are stepped four at a time; each row's
+/// arithmetic, and so its bits, is that of one row alone.
 ///
 /// # Safety
 /// Requires `neon`; `state.len() == S*S`, `q.len() == k.len() == v.len() == S`,
@@ -3982,105 +4314,66 @@ pub(crate) unsafe fn delta_net_step(
     out: &mut [f32],
 ) {
     let s = v.len();
+    assert!(state.len() >= s * s && q.len() == s && k.len() == s);
     let decay = expf(gate);
     let scale = 1.0 / sqrtf(s as f32);
-    let vdecay = vdupq_n_f32(decay);
-    let kp = k.as_ptr();
-    let qp = q.as_ptr();
     let sp = state.as_mut_ptr();
+    let mut j = 0usize;
+    while j + 4 <= s {
+        // SAFETY: rows j..j + 4 are inside the `s * s` state.
+        unsafe {
+            let sum = delta_scan::<4>(sp.add(j * s), k, decay);
+            for r in 0..4 {
+                delta[j + r] = (v[j + r] - sum[r]) * beta;
+            }
+            // Two rows at a time: the update also holds `q` in registers.
+            for r in [0, 2] {
+                let at = j + r;
+                let o = delta_update::<2>(sp.add(at * s), k, q, decay, &delta[at..at + 2]);
+                out[at] = o[0] * scale;
+                out[at + 1] = o[1] * scale;
+            }
+        }
+        j += 4;
+    }
+    while j < s {
+        // SAFETY: row j is inside the state.
+        unsafe {
+            let sum = delta_scan::<1>(sp.add(j * s), k, decay);
+            delta[j] = (v[j] - sum[0]) * beta;
+            out[j] = delta_update::<1>(sp.add(j * s), k, q, decay, &delta[j..=j])[0] * scale;
+        }
+        j += 1;
+    }
+}
+
+/// [`delta_net_step`] a row at a time, the reference for the blocked rows.
+///
+/// # Safety
+/// As [`delta_net_step`].
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn delta_net_step_by_row(
+    state: &mut [f32],
+    q: &[f32],
+    k: &[f32],
+    v: &[f32],
+    beta: f32,
+    gate: f32,
+    delta: &mut [f32],
+    out: &mut [f32],
+) {
+    let s = v.len();
+    let decay = expf(gate);
+    let scale = 1.0 / sqrtf(s as f32);
     for j in 0..s {
-        // SAFETY: j < s and state.len() == s*s, so row has s elements.
-        let row = unsafe { sp.add(j * s) };
-        // Pass 1: scale the row by decay and accumulate dot(row, k).
-        let mut a0 = vdupq_n_f32(0.0);
-        let mut a1 = vdupq_n_f32(0.0);
-        let mut a2 = vdupq_n_f32(0.0);
-        let mut a3 = vdupq_n_f32(0.0);
-        let mut i = 0usize;
-        while i + 16 <= s {
-            // SAFETY: i + 16 <= s for row, k and state row.
-            unsafe {
-                let r0 = vmulq_f32(load_f32x4(row.add(i)), vdecay);
-                let r1 = vmulq_f32(load_f32x4(row.add(i + 4)), vdecay);
-                let r2 = vmulq_f32(load_f32x4(row.add(i + 8)), vdecay);
-                let r3 = vmulq_f32(load_f32x4(row.add(i + 12)), vdecay);
-                st_f32x4(row.add(i), r0);
-                st_f32x4(row.add(i + 4), r1);
-                st_f32x4(row.add(i + 8), r2);
-                st_f32x4(row.add(i + 12), r3);
-                a0 = vfmaq_f32(a0, r0, load_f32x4(kp.add(i)));
-                a1 = vfmaq_f32(a1, r1, load_f32x4(kp.add(i + 4)));
-                a2 = vfmaq_f32(a2, r2, load_f32x4(kp.add(i + 8)));
-                a3 = vfmaq_f32(a3, r3, load_f32x4(kp.add(i + 12)));
-            }
-            i += 16;
+        let row = state[j * s..(j + 1) * s].as_mut_ptr();
+        // SAFETY: `row` has `s` values.
+        unsafe {
+            delta[j] = (v[j] - delta_scan::<1>(row, k, decay)[0]) * beta;
+            out[j] = delta_update::<1>(row, k, q, decay, &delta[j..=j])[0] * scale;
         }
-        while i + 4 <= s {
-            // SAFETY: i + 4 <= s.
-            unsafe {
-                let r0 = vmulq_f32(load_f32x4(row.add(i)), vdecay);
-                st_f32x4(row.add(i), r0);
-                a0 = vfmaq_f32(a0, r0, load_f32x4(kp.add(i)));
-            }
-            i += 4;
-        }
-        let mut sum = vaddvq_f32(vaddq_f32(vaddq_f32(a0, a1), vaddq_f32(a2, a3)));
-        while i < s {
-            // SAFETY: i < s.
-            let r = unsafe { *row.add(i) } * decay;
-            // SAFETY: i < s, and `row` points at this head's s-element state
-            // row (same bound as the read above).
-            unsafe { *row.add(i) = r };
-            sum += r * k[i];
-            i += 1;
-        }
-        let d = (v[j] - sum) * beta;
-        delta[j] = d;
-        let vd = vdupq_n_f32(d);
-        // Pass 2: rank-1 update row += k * d and accumulate dot(row, q).
-        let mut b0 = vdupq_n_f32(0.0);
-        let mut b1 = vdupq_n_f32(0.0);
-        let mut b2 = vdupq_n_f32(0.0);
-        let mut b3 = vdupq_n_f32(0.0);
-        let mut i = 0usize;
-        while i + 16 <= s {
-            // SAFETY: i + 16 <= s.
-            unsafe {
-                let r0 = vfmaq_f32(load_f32x4(row.add(i)), load_f32x4(kp.add(i)), vd);
-                let r1 = vfmaq_f32(load_f32x4(row.add(i + 4)), load_f32x4(kp.add(i + 4)), vd);
-                let r2 = vfmaq_f32(load_f32x4(row.add(i + 8)), load_f32x4(kp.add(i + 8)), vd);
-                let r3 = vfmaq_f32(load_f32x4(row.add(i + 12)), load_f32x4(kp.add(i + 12)), vd);
-                st_f32x4(row.add(i), r0);
-                st_f32x4(row.add(i + 4), r1);
-                st_f32x4(row.add(i + 8), r2);
-                st_f32x4(row.add(i + 12), r3);
-                b0 = vfmaq_f32(b0, r0, load_f32x4(qp.add(i)));
-                b1 = vfmaq_f32(b1, r1, load_f32x4(qp.add(i + 4)));
-                b2 = vfmaq_f32(b2, r2, load_f32x4(qp.add(i + 8)));
-                b3 = vfmaq_f32(b3, r3, load_f32x4(qp.add(i + 12)));
-            }
-            i += 16;
-        }
-        while i + 4 <= s {
-            // SAFETY: i + 4 <= s.
-            unsafe {
-                let r0 = vfmaq_f32(load_f32x4(row.add(i)), load_f32x4(kp.add(i)), vd);
-                st_f32x4(row.add(i), r0);
-                b0 = vfmaq_f32(b0, r0, load_f32x4(qp.add(i)));
-            }
-            i += 4;
-        }
-        let mut osum = vaddvq_f32(vaddq_f32(vaddq_f32(b0, b1), vaddq_f32(b2, b3)));
-        while i < s {
-            // SAFETY: i < s.
-            let r = unsafe { *row.add(i) } + k[i] * d;
-            // SAFETY: i < s, and `row` points at this head's s-element state
-            // row (same bound as the read above).
-            unsafe { *row.add(i) = r };
-            osum += r * q[i];
-            i += 1;
-        }
-        out[j] = osum * scale;
     }
 }
 
@@ -4108,10 +4401,10 @@ macro_rules! sdot_lane {
 /// One interleaved block of a 4-row group, unpacked: the eight 16-byte
 /// weight vectors (`lo[k]`, `hi[k]`, values ×16) and the four row scales.
 #[derive(Clone, Copy)]
-struct Q4x4Block {
-    lo: [int8x16_t; 4],
-    hi: [int8x16_t; 4],
-    d: float32x4_t,
+pub(crate) struct Q4x4Block {
+    pub(crate) lo: [int8x16_t; 4],
+    pub(crate) hi: [int8x16_t; 4],
+    pub(crate) d: float32x4_t,
 }
 
 /// Loads block `bp` of a [`compute::GgmlType::Q4_0x4`] group (72 bytes:
@@ -4122,7 +4415,7 @@ struct Q4x4Block {
 /// Requires `neon`; `bp` must be valid for 72 readable bytes.
 #[inline]
 #[target_feature(enable = "neon")]
-unsafe fn load_q4x4_block(bp: *const u8) -> Q4x4Block {
+pub(crate) unsafe fn load_q4x4_block(bp: *const u8) -> Q4x4Block {
     let m = vdupq_n_u8(0xF0);
     let d: float32x4_t;
     // SAFETY: the caller guarantees 72 readable bytes at `bp`. `bp` may be
@@ -4180,7 +4473,13 @@ unsafe fn group_sum_q4x4(w: &Q4x4Block, x0: int8x16_t, x1: int8x16_t) -> int32x4
 /// # Safety
 /// Requires `neon` + `dotprod`; `xq` holds `tokens` Q8_0 rows of `w.cols()`.
 #[target_feature(enable = "neon,dotprod")]
-unsafe fn q4x4_row(w: &WeightMatrix<'_>, r: usize, xq: &[u8], tokens: usize, out: &mut [f32]) {
+pub(crate) unsafe fn q4x4_row(
+    w: &WeightMatrix<'_>,
+    r: usize,
+    xq: &[u8],
+    tokens: usize,
+    out: &mut [f32],
+) {
     let nb = w.cols() / QK;
     let qrow = nb * Q8_0_BLOCK_BYTES;
     let mut acc = [0f32; MATMUL_BATCH];
@@ -4662,9 +4961,9 @@ pub(crate) unsafe fn matmul_q4_0x4_sdot_legacy(
 /// One interleaved Q8_0 block of a 4-row group: eight 16-byte chunks of
 /// four 4-byte row slices and the four row scales.
 #[derive(Clone, Copy)]
-struct Q8x4Block {
-    q: [int8x16_t; 8],
-    d: float32x4_t,
+pub(crate) struct Q8x4Block {
+    pub(crate) q: [int8x16_t; 8],
+    pub(crate) d: float32x4_t,
 }
 
 /// Loads block `bp` of a [`compute::GgmlType::Q8_0x4`] group (136 bytes:
@@ -4675,7 +4974,7 @@ struct Q8x4Block {
 /// Requires `neon`; `bp` must be valid for 136 readable bytes.
 #[inline]
 #[target_feature(enable = "neon")]
-unsafe fn load_q8x4_block(bp: *const u8) -> Q8x4Block {
+pub(crate) unsafe fn load_q8x4_block(bp: *const u8) -> Q8x4Block {
     let d: float32x4_t;
     let q: [int8x16_t; 8];
     // SAFETY: the caller guarantees 136 readable bytes at `bp`. The 8-byte
@@ -4752,7 +5051,13 @@ unsafe fn group_sum_q8x4_split(w: &Q8x4Block, x0: int8x16_t, x1: int8x16_t) -> i
 /// # Safety
 /// Requires `neon` + `dotprod`; `xq` holds `tokens` Q8_0 rows of `w.cols()`.
 #[target_feature(enable = "neon,dotprod")]
-unsafe fn q8x4_row(w: &WeightMatrix<'_>, r: usize, xq: &[u8], tokens: usize, out: &mut [f32]) {
+pub(crate) unsafe fn q8x4_row(
+    w: &WeightMatrix<'_>,
+    r: usize,
+    xq: &[u8],
+    tokens: usize,
+    out: &mut [f32],
+) {
     let nb = w.cols() / QK;
     let qrow = nb * Q8_0_BLOCK_BYTES;
     let mut acc = [0f32; MATMUL_BATCH];

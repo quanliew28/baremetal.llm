@@ -78,6 +78,10 @@ pattern = "docs/phase18/provenance-phase18.md"
 reason = "internal development record (plan, report, review or audit); technical reference documents stay"
 
 [[exclude]]
+pattern = "docs/phase28/DSP-READINESS.md"
+reason = "internal development record (plan, report, review or audit); technical reference documents stay"
+
+[[exclude]]
 pattern = "docs/phase20/openunifiednpu-audit.md"
 reason = "internal development record (plan, report, review or audit); technical reference documents stay"
 

@@ -25,16 +25,79 @@ const LOOK_EVERY: u32 = 256;
 /// until it is this cool again.
 const SLOW_AT_MC: i32 = 62_000;
 const FAST_AT_MC: i32 = 58_000;
+/// With [`Device::pace_in_steps`]: from [`SLOW_AT_MC`] only down to this level,
+/// and to half from here.
+const MID_LEVEL: u32 = 5;
+const HALF_AT_MC: i32 = 63_500;
+/// Speed levels, 0 (off) included.
+const LEVELS: usize = adreno::a650::GX_LEVELS.len();
 
-/// The speed for the next submissions: `top`, or half of it when hot.
-fn pace(now: u32, top: u32, mc: Option<i32>) -> u32 {
+/// The speed for the next submissions: `top`, less when hot. In one step to
+/// half of it, or with `steps` to [`MID_LEVEL`] first. It only goes back up
+/// once the GPU is down to [`FAST_AT_MC`].
+fn pace(now: u32, top: u32, mc: Option<i32>, steps: bool) -> u32 {
     let slow = (top / 2).max(1);
+    let (mid, half_at) = match steps {
+        true => (top.min(MID_LEVEL).max(slow), HALF_AT_MC),
+        false => (slow, SLOW_AT_MC),
+    };
     match mc {
+        Some(t) if t >= half_at => slow,
+        Some(t) if t >= SLOW_AT_MC && now != slow => mid,
         Some(t) if t >= SLOW_AT_MC => slow,
         Some(t) if t <= FAST_AT_MC => top,
         // Between the two it stays; from rest it starts fast.
-        _ if now == slow => slow,
+        _ if now == slow || now == mid => now,
         _ => top,
+    }
+}
+
+/// What the GPU did at each speed level since the device was made. Read-only
+/// bookkeeping: nothing decides anything by it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Levels {
+    pub changes: u64,
+    pub submissions: [u64; LEVELS],
+    /// The GPU's own busy time, when the runner records it.
+    pub busy: [Duration; LEVELS],
+    /// The highest reading this device looked at.
+    pub max_mc: Option<i32>,
+    /// Whether [`Device::pace_in_steps`] was on.
+    pub steps: bool,
+}
+
+impl core::fmt::Display for Levels {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let pace = if self.steps { "steps" } else { "half" };
+        write!(
+            f,
+            "pace={pace} changes={} max_mc={:?}",
+            self.changes, self.max_mc
+        )?;
+        // `level:submissions/busy_ms`, for the levels that ran.
+        for (level, (&n, busy)) in self.submissions.iter().zip(self.busy).enumerate() {
+            if n != 0 {
+                write!(f, " l{level}={n}/{}ms", busy.as_millis())?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Ask until the submission begun at `start` has completed, and return how
+/// long that took. `ask` gives whether it has, and the time of asking, in
+/// microseconds. An error after [`TIMEOUT_US`].
+fn wait(start: u64, mut ask: impl FnMut() -> Result<(bool, u64), String>) -> Result<u64, String> {
+    loop {
+        let (passed, now) = ask()?;
+        let took = now.saturating_sub(start);
+        if passed {
+            return Ok(took);
+        }
+        if took > TIMEOUT_US {
+            return Err("no completion within a second".into());
+        }
+        core::hint::spin_loop();
     }
 }
 
@@ -135,6 +198,8 @@ pub struct Device<'d, 'c, B: Bus> {
     top: u32,
     level: u32,
     since_look: u32,
+    levels: Levels,
+    sensor: fn() -> Option<i32>,
 }
 
 impl<'d, 'c, B: Bus> Device<'d, 'c, B> {
@@ -163,6 +228,8 @@ impl<'d, 'c, B: Bus> Device<'d, 'c, B> {
             top: level,
             level,
             since_look: 0,
+            levels: Levels::default(),
+            sensor: super::temperature,
         }
     }
 
@@ -172,8 +239,27 @@ impl<'d, 'c, B: Bus> Device<'d, 'c, B> {
                 .speed(self.bus, level)
                 .map_err(|e| format!("speed: {e:?}"))?;
             self.level = level;
+            self.levels.changes += 1;
         }
         Ok(())
+    }
+
+    /// Slow down in two steps when hot (level 5 from 62 C, half from 63.5 C)
+    /// in place of one. The limits that stop the GPU are not this type's.
+    pub fn pace_in_steps(&mut self, on: bool) {
+        self.levels.steps = on;
+    }
+
+    /// The counts since the device was made.
+    pub fn levels(&self) -> Levels {
+        self.levels
+    }
+
+    /// Read the sensors and keep the highest value seen.
+    fn look(&mut self) -> Option<i32> {
+        let mc = (self.sensor)();
+        self.levels.max_mc = self.levels.max_mc.max(mc);
+        mc
     }
 
     /// Run at `level` from now on.
@@ -262,7 +348,8 @@ impl<B: Bus> gpu::Device for Device<'_, '_, B> {
         }
         if self.since_look >= LOOK_EVERY {
             self.since_look = 0;
-            self.set_level(pace(self.level, self.top, super::temperature()))?;
+            let mc = self.look();
+            self.set_level(pace(self.level, self.top, mc, self.levels.steps))?;
         }
         self.since_look += 1;
         let addr = self.addr(ib);
@@ -275,30 +362,32 @@ impl<B: Bus> gpu::Device for Device<'_, '_, B> {
             .map_err(|e| format!("submit: {e:?}"))?;
         self.running = Some((seq, start));
         self.lost = false;
+        if let Some(n) = self.levels.submissions.get_mut(self.level as usize) {
+            *n += 1;
+        }
         Ok(())
     }
     fn end(&mut self) -> Result<Duration, String> {
         let (seq, start) = self.running.take().ok_or("nothing was submitted")?;
         self.lost = true;
-        loop {
-            let passed = self
-                .ready
-                .passed(self.bus, self.cp, seq)
+        let (bus, ready, cp) = (&mut *self.bus, &mut self.ready, self.cp);
+        let took = wait(start, || {
+            let passed = ready
+                .passed(bus, cp, seq)
                 .map_err(|e| format!("fence: {e:?}"))?;
-            let took = self.bus.now_us().saturating_sub(start);
-            if passed {
-                self.bus.barrier();
-                self.lost = false;
-                return Ok(Duration::from_micros(took));
-            }
-            if took > TIMEOUT_US {
-                return Err("no completion within a second".into());
-            }
-            core::hint::spin_loop();
+            Ok((passed, bus.now_us()))
+        })?;
+        self.bus.barrier();
+        self.lost = false;
+        Ok(Duration::from_micros(took))
+    }
+    fn ran(&mut self, busy: Duration) {
+        if let Some(sum) = self.levels.busy.get_mut(self.level as usize) {
+            *sum += busy;
         }
     }
     fn zones(&mut self) -> Zones {
-        alloc::vec![super::temperature().map(i64::from)]
+        alloc::vec![self.look().map(i64::from)]
     }
     fn clock_hz(&self) -> Option<u64> {
         None
@@ -319,20 +408,80 @@ mod tests {
 
     #[test]
     fn a_hot_gpu_slows_until_it_is_cool() {
-        let mut level = 1; // at rest
-        for (mc, want) in [
-            (50_000, 7),
-            (60_000, 7),
-            (62_000, 3),
-            (60_000, 3),
-            (58_000, 7),
-            (60_000, 7),
+        // Temperatures one after another, and the level after each without and
+        // with the steps.
+        let mut at = [1, 1]; // at rest
+        for (mc, half, steps) in [
+            (50_000, 7, 7),
+            (60_000, 7, 7),
+            (61_999, 7, 7),
+            (62_000, 3, 5),
+            (60_000, 3, 5),
+            (63_499, 3, 5),
+            (63_500, 3, 3),
+            (62_500, 3, 3),
+            (58_001, 3, 3),
+            (58_000, 7, 7),
+            (60_000, 7, 7),
+            (64_999, 3, 3),
+            (58_000, 7, 7),
         ] {
-            level = pace(level, 7, Some(mc));
-            assert_eq!(level, want, "{mc}");
+            at = [
+                pace(at[0], 7, Some(mc), false),
+                pace(at[1], 7, Some(mc), true),
+            ];
+            assert_eq!(at, [half, steps], "{mc}");
         }
-        assert_eq!(pace(1, 1, Some(70_000)), 1);
-        assert_eq!(pace(1, 7, None), 7);
+        for steps in [false, true] {
+            assert_eq!(pace(1, 1, Some(70_000), steps), 1);
+            assert_eq!(pace(1, 7, None, steps), 7);
+            // A boot at a lower speed never gets a higher one from the pacing.
+            for top in 1..8 {
+                for mc in [50_000, 60_000, 62_000, 63_500, 70_000] {
+                    assert!(pace(1, top, Some(mc), steps) <= top);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_pacing_leaves_the_start_and_stop_limits_alone() {
+        use gpu_runner::heat::{RUN_LIMIT_MC, START_LIMIT_MC};
+        assert_eq!((START_LIMIT_MC, RUN_LIMIT_MC), (60_000, 65_000));
+        assert!(i64::from(HALF_AT_MC) < RUN_LIMIT_MC);
+    }
+
+    #[test]
+    fn a_submission_has_one_second() {
+        let mut at = 500;
+        let done = wait(500, || {
+            at += 1000;
+            Ok((at >= 500 + TIMEOUT_US, at))
+        });
+        assert_eq!(done, Ok(TIMEOUT_US));
+        let mut asked = 0;
+        let hung = wait(500, || {
+            asked += 1;
+            Ok((false, 500 + asked))
+        });
+        assert_eq!(hung.unwrap_err(), "no completion within a second");
+        assert_eq!(asked, TIMEOUT_US + 1);
+        assert_eq!(wait(0, || Err("fence".into())).unwrap_err(), "fence");
+    }
+
+    #[test]
+    fn the_level_line_names_the_levels_that_ran() {
+        let mut l = Levels {
+            changes: 3,
+            max_mc: Some(63_000),
+            ..Levels::default()
+        };
+        (l.submissions[7], l.busy[7]) = (400, Duration::from_millis(1200));
+        (l.submissions[3], l.busy[3]) = (2, Duration::from_millis(9));
+        assert_eq!(
+            alloc::format!("{l}"),
+            "pace=half changes=3 max_mc=Some(63000) l3=2/9ms l7=400/1200ms"
+        );
     }
 
     #[test]

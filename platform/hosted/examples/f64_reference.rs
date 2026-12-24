@@ -34,7 +34,7 @@ fn matvec_f64(w: &WeightMatrix<'_>, x: &[f64], quant_act: bool) -> Vec<f64> {
     let cols = w.cols();
     let mut out = vec![0f64; w.rows()];
     match w.ty() {
-        GgmlType::Q4_0x4 | GgmlType::Q8_0x4 => {
+        GgmlType::Q4_0x4 | GgmlType::Q8_0x4 | GgmlType::Q4_Kx4 | GgmlType::Q6_Kx4 => {
             unreachable!("the f64 reference reads GGUF layouts only")
         }
         GgmlType::Q4_K
@@ -147,7 +147,7 @@ fn dequant_row_f64(w: &WeightMatrix<'_>, r: usize) -> Vec<f64> {
 fn vec_from_row(ty: GgmlType, cols: usize, row: &[u8]) -> Vec<f64> {
     let mut out = vec![0f64; cols];
     match ty {
-        GgmlType::Q4_0x4 | GgmlType::Q8_0x4 => {
+        GgmlType::Q4_0x4 | GgmlType::Q8_0x4 | GgmlType::Q4_Kx4 | GgmlType::Q6_Kx4 => {
             unreachable!("the f64 reference reads GGUF layouts only")
         }
         GgmlType::Q4_K

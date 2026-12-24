@@ -53,6 +53,28 @@ cp platform/android/target/aarch64-linux-android/release/libbmllm_android.so \
 # refuses release builds unless production credentials are configured.
 ```
 
+#### 32-bit devices (`armeabi-v7a`, optional)
+
+The app packages `arm64-v8a` only by default. Phones whose Android userspace
+is 32-bit (`ro.product.cpu.abilist64` empty) cannot install that APK. For
+them, build the JNI library for `armeabi-v7a` and select it with the
+`bmllm.abis` Gradle property (a comma-separated list; `arm64-v8a,armeabi-v7a`
+packages both). The engine needs no source changes and runs on the portable
+scalar backend there. `build-release.sh` is unchanged and still builds
+`arm64-v8a` only.
+
+```sh
+(cd platform/android && cargo ndk -t armeabi-v7a build --release)
+mkdir -p apps/android/app/src/main/jniLibs/armeabi-v7a
+cp platform/android/target/armv7-linux-androideabi/release/libbmllm_android.so \
+   apps/android/app/src/main/jniLibs/armeabi-v7a/libbmllm_android.so
+(cd apps/android && ./gradlew assembleDebug -Pbmllm.abis=armeabi-v7a)
+```
+
+On Windows, Gradle cannot run `tools/release/notices.sh` directly; set
+`BMLLM_BASH` to a bash executable (for example Git Bash's `bash.exe`) and the
+`generateThirdPartyNotices` task runs the script through it.
+
 The instrumentation APK (`applicationId org.baremetal.llm.test`,
 `testBuildType = "release"`) is signed with the same signing key as the release
 APK (developer key for `--dev`, production key for production), is R8-minified
@@ -75,7 +97,7 @@ because `integrations/ounpu-android` depends on the private OpenUnifiedNPU
 repository.
 The release build enables R8 (`isMinifyEnabled = true`,
 `isShrinkResources = true`), sets `isDebuggable = false`, and packages only
-`arm64-v8a`. `proguard-rules.pro` keeps the JNI bridge class/interfaces and
+`arm64-v8a` unless `-Pbmllm.abis` selects otherwise. `proguard-rules.pro` keeps the JNI bridge class/interfaces and
 native method names.
 
 ### Signing

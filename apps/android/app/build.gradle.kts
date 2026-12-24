@@ -98,6 +98,16 @@ fun resolveStoreFile(path: String): File {
     return if (candidate.isAbsolute) candidate else rootProject.file(path)
 }
 
+// ABIs to package. Default arm64-v8a; pass -Pbmllm.abis=armeabi-v7a (or a
+// comma-separated list) for 32-bit Android userspaces. The matching
+// jniLibs/<abi>/libbmllm_android.so must be built first.
+val supportedAbis = setOf("arm64-v8a", "armeabi-v7a")
+val packagedAbis = (providers.gradleProperty("bmllm.abis").orNull?.takeIf { it.isNotBlank() } ?: "arm64-v8a")
+    .split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+packagedAbis.firstOrNull { it !in supportedAbis }?.let {
+    throw GradleException("Invalid ABI '$it' in bmllm.abis (expected ${supportedAbis.joinToString()}).")
+}
+
 val signingMode = providers.gradleProperty("bmllm.signing.mode").orNull?.takeIf { it.isNotBlank() } ?: "production"
 if (signingMode != "dev" && signingMode != "production") {
     throw GradleException("Invalid bmllm.signing.mode '$signingMode' (expected dev or production).")
@@ -220,7 +230,7 @@ android {
         buildConfigField("boolean", "GIT_DIRTY", gitDirty.toString())
         testInstrumentationRunner = "org.baremetal.llm.bench.BenchInstrumentation"
         ndk {
-            abiFilters += "arm64-v8a"
+            abiFilters += packagedAbis
         }
     }
 
@@ -363,7 +373,14 @@ val noticesAsset = file("src/main/assets/THIRD_PARTY_NOTICES.txt")
 val generateThirdPartyNotices = tasks.register<Exec>("generateThirdPartyNotices") {
     description = "Runs tools/release/notices.sh into the app assets."
     workingDir = repoRoot
-    commandLine(File(repoRoot, "tools/release/notices.sh").absolutePath, noticesAsset.absolutePath)
+    // Windows cannot exec a .sh directly: set BMLLM_BASH to Git Bash's bash.exe.
+    val noticesScript = File(repoRoot, "tools/release/notices.sh").absolutePath
+    val bashExe = System.getenv("BMLLM_BASH")
+    if (bashExe.isNullOrBlank()) {
+        commandLine(noticesScript, noticesAsset.absolutePath)
+    } else {
+        commandLine(bashExe, noticesScript, noticesAsset.absolutePath)
+    }
     outputs.file(noticesAsset)
     inputs.files(
         File(repoRoot, "NOTICE"),

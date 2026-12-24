@@ -228,10 +228,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun refreshModels() {
         val models = listModels()
         val current = _state.value.chat.selectedModel
-        val selected = if (current != null && models.any { it.name == current }) {
-            current
-        } else {
-            models.firstOrNull()?.name
+        // On a fresh start prefer the model that was last loaded successfully.
+        val lastUsed = prefs.getString(PREF_LAST_MODEL, null)
+        val selected = when {
+            current != null && models.any { it.name == current } -> current
+            lastUsed != null && models.any { it.name == lastUsed } -> lastUsed
+            else -> models.firstOrNull()?.name
         }
         _state.update { st -> st.copy(chat = st.chat.copy(models = models, selectedModel = selected)) }
         val loaded = nativeSessions.snapshot().loadedModelName
@@ -322,6 +324,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         _state.update { it.copy(chat = it.chat.copy(loadingModel = false)) }
                     }
                     is LoadOutcome.Loaded -> {
+                        prefs.edit().putString(PREF_LAST_MODEL, name).apply()
                         val sessionInfo = outcome.info
                         val info = parseModelInfo(sessionInfo.modelInfoJson)
                         val stats = JSONObject(sessionInfo.statsJson)
@@ -1194,3 +1197,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         nativeSessions.onLowMemory()
     }
 }
+
+/** SharedPreferences key: file name of the model last loaded successfully. */
+private const val PREF_LAST_MODEL = "last_model"

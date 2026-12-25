@@ -5,7 +5,7 @@
 **SoC target:** Qualcomm Snapdragon 720G (SM7125 family; confirm exact board/revision from the device)
 **Upstream:** https://github.com/quanliew28/baremetal.llm
 
-This fork targets `joyeuse` only. Other Miatoll-family devices are explicitly out of scope unless the project owner changes this decision.
+This roadmap covers only the `joyeuse` port. Other Miatoll-family devices are outside its scope.
 
 ## Ground rules
 

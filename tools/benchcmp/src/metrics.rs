@@ -807,9 +807,9 @@ pub fn platform_metrics(records: &[Record], indices: &[usize]) -> PlatformMetric
     out.decode_tok_s_stdev = stdev(&decode_tps);
     out.decode_tok_s_cv = cv(&decode_tps);
     out.sustained_decode_tok_s =
-        (total_decode_ns > 0).then(|| total_decode_steps as f64 * 1e9 / total_decode_ns as f64);
+        (total_decode_ns > 0).then_some(total_decode_steps as f64 * 1e9 / total_decode_ns as f64);
     out.sustained_end_to_end_tok_s =
-        (total_e2e_ns > 0).then(|| total_generated as f64 * 1e9 / total_e2e_ns as f64);
+        (total_e2e_ns > 0).then_some(total_generated as f64 * 1e9 / total_e2e_ns as f64);
     out.ttft_ms = median(&mut ttft_ms.clone());
     out.ttft_ms_p90 = quantile(&mut ttft_ms.clone(), 0.90);
     out.ttft_ms_p95 = p95(&mut ttft_ms.clone());

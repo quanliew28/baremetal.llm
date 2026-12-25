@@ -6033,12 +6033,10 @@ impl Qwen35State {
                     ];
                     let rec_per_layer = v_heads * state * state;
                     let rec_slice = rec_state
-                        .as_mut_slice()
                         .get_mut(lw.slot * rec_per_layer..(lw.slot + 1) * rec_per_layer)
                         .ok_or_else(qwen_graph_error)?;
                     let conv_per_layer = conv_channels * conv_prev;
                     let conv_slice = conv_state
-                        .as_mut_slice()
                         .get_mut(lw.slot * conv_per_layer..(lw.slot + 1) * conv_per_layer)
                         .ok_or_else(qwen_graph_error)?;
                     let mut layer_exec = QwenRecurrentExecutor {

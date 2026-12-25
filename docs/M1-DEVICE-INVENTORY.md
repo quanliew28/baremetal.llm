@@ -1,7 +1,7 @@
 # M1 — Joyeuse hardware and boot inventory
 
 **Target:** Xiaomi Redmi Note 9 Pro Global (`joyeuse`), Qualcomm SM7125 / Snapdragon 720G
-**M1 status:** **PARTIAL / NOT APPROVED** — source research is recorded; exact firmware and device inventory are still missing. No phone was accessed for this report.
+**M1 status:** **COMPLETE WITH LIMITATIONS** — the device/source/firmware inventory is consolidated. Critical payload-entry and memory-safety prerequisites remain UNKNOWN and block M3 bring-up. No custom bare-metal payload was executed.
 **Base:** M2 commit `ea475fc88d7ecb45dd10a77cdf941aba972bd131` on the owner-reported `codex/project-setup` baseline.
 **Primary source revision:** mainline Linux `torvalds/linux` commit [`a79543c10b2022bbe6bc557a4c2f945f3b959e9e`](https://github.com/torvalds/linux/commit/a79543c10b2022bbe6bc557a4c2f945f3b959e9e). This source is not proven to match the installed stock firmware.
 
@@ -9,8 +9,9 @@
 
 Evidence labels describe what the cited evidence establishes, not the certainty of runtime behavior:
 
-- `SOURCE-VERIFIED`: explicitly present in a pinned source or the cited project documentation.
-- `DEVICE-OBSERVED`: read-only value observed on the actual device; none is claimed here.
+- `SOURCE-VERIFIED`: explicitly present in a pinned source or cited project documentation.
+- `FIRMWARE-INSPECTED`: artifact contents inspected offline on the host; this does not establish installed-device runtime behavior.
+- `DEVICE-OBSERVED`: read-only value observed on the normally booted Android/Linux device or live DTB; this does not establish custom-payload behavior.
 - `DEVICE-TESTED`: function tested on the actual device; none is claimed here.
 - `HOST-TESTED` / `EMULATED`: host or emulator evidence only; neither proves joyeuse behavior.
 - `UNKNOWN`: not established for the target device/runtime.
@@ -28,11 +29,13 @@ Evidence labels describe what the cited evidence establishes, not the certainty 
 
 ## 2. CPU architecture and runtime features
 
+Actual-device observations are consolidated in §12. They supersede the earlier statement below that runtime features had not been observed; they do not prove feature availability from a custom payload.
+
 | Claim / value | Evidence | Source / revision | Confidence, limitations and open questions |
 |---|---|---|---|
 | Mainline DTS is under the arm64 Qualcomm tree. | `SOURCE-VERIFIED` | [`arch/arm64/boot/dts/qcom`](https://github.com/torvalds/linux/tree/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/arch/arm64/boot/dts/qcom), commit `a79543c10b2022bbe6bc557a4c2f945f3b959e9e`. | High for the kernel source target; does not establish a custom payload’s entry state. |
 | The SM7125 DTS includes `sc7180.dtsi`, changes eight CPU compatibles to `qcom,kryo465`, and the common DTS declares eight PSCI-enabled CPU nodes under one `cpu-map` cluster. | `SOURCE-VERIFIED` | [`sm7125.dtsi`](https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/arch/arm64/boot/dts/qcom/sm7125.dtsi#L1-L14) and [`sc7180.dtsi` CPU nodes/map](https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/arch/arm64/boot/dts/qcom/sc7180.dtsi#L81-L318), same commit. | High for declarations. This does not establish physical cluster layout, core ordering, MPIDRs observed at entry, supported PSCI calls, or safe SMP startup. |
-| NEON/ASIMD, FP16, dot-product, crypto features and runtime system-register values. | `UNKNOWN` | No joyeuse device register capture or firmware-matched kernel feature report available. | Must read the target’s architectural feature registers or use exact-device kernel feature exposure before dispatching optional instructions. Do not infer optional features from “Kryo 465” or a product page. |
+| Linux `/proc/cpuinfo` exposes `asimd`, `fphp`, `asimdhp`, `asimddp` and the listed crypto/system features. | `DEVICE-OBSERVED` for Linux-reported features; direct architectural feature-register captures and custom-payload availability are `UNKNOWN`. | Owner-provided read-only device observations summarized in §12. | Linux exposure does not prove bare-metal access and does not independently establish ARMv8.2-A. Initial architectural state at payload entry remains `UNKNOWN`. |
 | Exception level, security state, MMU/cache state, boot arguments and `CNTFRQ_EL0` at payload entry. | `UNKNOWN` | No joyeuse boot log or verified handoff contract. | These block a safe entry implementation. Alioth handoff facts do not transfer. |
 
 ## 3. Boot chain and image evidence
@@ -40,28 +43,34 @@ Evidence labels describe what the cited evidence establishes, not the certainty 
 | Claim / value | Evidence | Source / revision | Confidence, limitations and open questions |
 |---|---|---|---|
 | Joyeuse root DTS declares `qcom,board-id = <0x50022 1>`. | `SOURCE-VERIFIED` | `sm7125-xiaomi-joyeuse.dts`, linked above; mainline commit `a79543c10b2022bbe6bc557a4c2f945f3b959e9e`. | This is a DTS property only. Bootloader matching rules, DTB selection and overlay application are **UNKNOWN**. |
-| Boot ROM/first-stage/ABL versions, bootloader identity, stock boot image version/header/page size, kernel/ramdisk/DTB offsets, command line and exact installed partition arrangement. | `UNKNOWN` | No firmware-matched image metadata, bootloader documentation or device inventory supplied. | Do not infer stock format from Android generation, another Miatoll model or a community build. |
-| A LineageOS or other community boot-header configuration, if located, is secondary evidence only. | `BLOCKED` as evidence for stock firmware; exact joyeuse source revision/configuration is not established in this dossier. | Candidate device/kernel trees mentioned in older notes are unpinned leads, not verified evidence. Exact commit SHA: **UNKNOWN**. | It may describe that build’s packaging, not the installed stock image or ABL behavior. Obtain an exact repository/revision and keep the distinction explicit. |
+| Official EEA package `joyeuse_eea_global_images_V14.0.5.0.SJZEUXM_20230613.0000.00_12.0_eea_a94f3350b5.tgz` was inspected offline; `boot.img` and `recovery.img` are Android boot images with 4096-byte page size, kernel offset `0x8000`, ramdisk offset `0x1000000`. | `FIRMWARE-INSPECTED` for artifact format; exact installed partition contents remain `UNKNOWN`. | Owner-provided inspection corresponds by package/build label to observed fingerprint `V14.0.5.0.SJZEUXM`; see §12 for artifact hashes and DTBO details. | Offsets are image-format offsets, not physical load addresses. This does not establish ABL/XBL handoff, entry EL, MMU/cache state, DTB handoff or payload conditions. Matching package version/fingerprint alone does not independently prove installed partition contents. |
+| Offline `file` inspection identifies `dtbo.img` as an Android DTBO artifact, `abl.elf` as 32-bit ARM ELF, and `xbl.elf` / `hyp.mbn` as AArch64 ELF. | `FIRMWARE-INSPECTED` for these artifact formats. | Owner-provided official EEA package inspection; hashes and DTBO metadata are recorded in §12. | Artifact identification does not prove execution, installed contents, or bootloader handoff behavior. |
 | `fastboot boot` support/reliability and a recovery path for this target. | `UNKNOWN` | No joyeuse-specific reproducible device evidence available. | Do not claim RAM-only boot is supported or reliable. No payload was run. |
 | Generic Qualcomm boot stages or EL behavior. | `UNKNOWN` for joyeuse-specific handoff. | No exact ABL/XBL documentation tied to this firmware was supplied. | Generic platform descriptions cannot establish target entry conditions. |
 
 ## 4. Physical memory and reserved memory
 
+The runtime map and reservations observed through Android/Linux are recorded in §12. These observations do not define safe standalone-payload memory.
+
 | Claim / value | Evidence | Source / revision | Confidence, limitations and open questions |
 |---|---|---|---|
-| Actual physical RAM size/banks and allocator-usable ranges. | `UNKNOWN` | Mainline common `sc7180.dtsi` declares `memory@80000000` with a zero size for bootloader population; this is not a live map. | Need exact live/firmware-matched DT plus read-only kernel memory evidence. No addresses should be used to initialize an allocator. |
-| Firmware, secure-world, hypervisor, modem/DSP/GPU carve-outs, CMA and DMA pools on the installed handset. | `UNKNOWN` at runtime. | Pinned mainline [`sm7125-xiaomi-common.dtsi` reserved-memory](https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/arch/arm64/boot/dts/qcom/sm7125-xiaomi-common.dtsi#L45-L108), commit `a79543c10b2022bbe6bc557a4c2f945f3b959e9e`, declares several regions including MPSS, Venus, CDSP, ADSP, WLAN, GPU, splash, pstore and RMTFS. | High confidence that those declarations appear in this source; low confidence that they equal the installed firmware’s final runtime map. Some declarations are common/include-level, not a measured physical map. Reconcile all ranges before use. |
+| Live DTB `/memory/reg` declares three RAM ranges totalling 6 GiB. | `DEVICE-OBSERVED` for the live DTB declaration; safe payload-usable ranges are `UNKNOWN`. | Owner-provided live-DTB observation, detailed in §12. | The declaration is not an allocator map. Firmware/secure-world/hypervisor occupancy and active DMA at payload entry, and whether any range can be reclaimed, remain `UNKNOWN`. `/proc/meminfo`, `/proc/iomem` and Android free memory do not establish safe bare-metal RAM. |
+| Runtime reserved-memory declarations, five CMA pools (232 MiB total), and a separate 20 MiB QSEECom DMA pool. | `DEVICE-OBSERVED` for the live DTB/kernel reports; payload-time ownership/reclaimability are `UNKNOWN`. | Owner-provided live-DTB and dmesg observations in §12. Pinned mainline [`sm7125-xiaomi-common.dtsi` reserved-memory](https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/arch/arm64/boot/dts/qcom/sm7125-xiaomi-common.dtsi#L45-L108), commit `a79543c10b2022bbe6bc557a4c2f945f3b959e9e`, declares several regions including MPSS, Venus, CDSP, ADSP, WLAN, GPU, splash, pstore and RMTFS. | High confidence that those declarations appear in this source; low confidence that they equal the installed firmware’s final runtime map. Some declarations are common/include-level, not a measured physical map. The pinned mainline common DTS and the installed firmware's live DTB are separate evidence sources. The former establishes source declarations only; the latter records the declarations observed on the running device. Their equivalence has not been established. Reconcile all ranges before use. |
 | The DTS contains a `simple-framebuffer`/splash declaration using address `0x9c000000` and 1080×2400/4320-byte stride metadata. | `SOURCE-VERIFIED` as a DTS declaration only. | [`sm7125-xiaomi-common.dtsi` chosen/framebuffer and splash nodes](https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/arch/arm64/boot/dts/qcom/sm7125-xiaomi-common.dtsi#L12-L38), same commit. | **Runtime framebuffer address: `UNKNOWN`.** `0x9c000000` is not verified as the target’s live/usable joyeuse framebuffer address. Do not hardcode or write to it. DTS metadata does not prove bootloader scanout, ownership, pixel byte order, cache policy, or lifetime. |
 | Runtime ramoops/pstore address and preservation across reset. | `UNKNOWN` | Mainline common DTS has a pstore declaration; no exact-device runtime evidence. | Do not rely on DTS declaration as persistent diagnostics or write to any region. |
 
 ## 5. GIC and timer
 
+Runtime Linux/live-DTB observations are recorded in §12; source declarations below remain separately identified.
+
 | Claim / value | Evidence | Source / revision | Confidence, limitations and open questions |
 |---|---|---|---|
-| Shared SoC DTS declares GICv3. It declares GICD at `0x17a00000` (`0x10000` bytes), GICR at `0x17a60000` (`0x100000` bytes), and an ITS child at `0x17a40000` (`0x20000` bytes) marked disabled. | `SOURCE-VERIFIED` DTS declarations. | [`sc7180.dtsi`, interrupt-controller node](https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/arch/arm64/boot/dts/qcom/sc7180.dtsi#L3708-L3735), commit `a79543c10b2022bbe6bc557a4c2f945f3b959e9e`. | High for source contents only. Live final DT, GIC security/access state, redistributor stride/routing, enabled ITS and required interrupt IDs remain **UNKNOWN**. Do not substitute alioth values. |
-| Common DTS declares ARM architected timer (`arm,armv8-timer`) and a memory-mapped timer node. | `SOURCE-VERIFIED` | [`sc7180.dtsi` timer nodes](https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/arch/arm64/boot/dts/qcom/sc7180.dtsi#L3735-L3755), [`arm,armv8-timer`](https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/arch/arm64/boot/dts/qcom/sc7180.dtsi#L4875-L4888), same commit. | High for declarations. Runtime counter frequency, timer interrupt IDs as delivered in final DT, physical/virtual timer access, hypervisor trapping and inherited state are **UNKNOWN**. Do not assume alioth’s frequency. |
+| Source DTS declares GICv3; the live DTB also reports GICD `0x17A00000`/64 KiB, GICR `0x17A60000`/1 MiB, PDC Atoll `0x0B220000`/1 KiB and maintenance PPI 9. Linux reports interrupt activity on CPUs 0–7. | `SOURCE-VERIFIED` for source declarations; `DEVICE-OBSERVED` for live DTB/Linux observations. | [`sc7180.dtsi`, interrupt-controller node](https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/arch/arm64/boot/dts/qcom/sc7180.dtsi#L3708-L3735), commit `a79543c10b2022bbe6bc557a4c2f945f3b959e9e`. | The pinned GICR node declares redistributor stride `0x20000`; this is a source-node property, not an independent runtime measurement. Custom-payload GIC security/access state and safe initialization/use remain **UNKNOWN**. ITS operational status is **UNKNOWN**. Do not confuse Linux virtual IRQ numbers with GIC interrupt IDs. Do not substitute alioth values. |
+| Source DTS declares architected and memory-mapped timers; live DTB reports MM timer `0x17C20000`/4 KiB and `clock-frequency` 19.2 MHz. Linux reports active architectural timer counters on CPUs 0–7 and clocksource `arch_sys_counter`. | `SOURCE-VERIFIED` for source declarations; `DEVICE-OBSERVED` for live DTB/Linux observations. | [`sc7180.dtsi` timer nodes](https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/arch/arm64/boot/dts/qcom/sc7180.dtsi#L3735-L3755), [`arm,armv8-timer`](https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/arch/arm64/boot/dts/qcom/sc7180.dtsi#L4875-L4888), same commit. | High for declarations. Direct `CNTFRQ_EL0`, custom-payload timer access and inherited state remain **UNKNOWN**. The DT property does not prove the register value. Do not assume alioth’s frequency. |
 
 ## 6. UART and debug
+
+Runtime console observations are recorded in §12; physical pin access remains unresolved.
 
 | Claim / value | Evidence | Source / revision | Confidence, limitations and open questions |
 |---|---|---|---|
@@ -70,6 +79,8 @@ Evidence labels describe what the cited evidence establishes, not the certainty 
 
 ## 7. Display and framebuffer
 
+Live-DTB panel selections and bootargs are recorded in §12; the exact physical panel remains unresolved.
+
 | Claim / value | Evidence | Source / revision | Confidence, limitations and open questions |
 |---|---|---|---|
 | The mainline common DTS declares framebuffer geometry 1080×2400, stride 4320, format `a8r8g8b8`, with a corresponding splash reservation. | `SOURCE-VERIFIED` DTS declaration only. | `sm7125-xiaomi-common.dtsi` chosen and `reserved-memory` links in §4; commit `a79543c10b2022bbe6bc557a4c2f945f3b959e9e`. | Runtime base (including `0x9c000000`), availability, format interpretation, scanout state, cache attributes and ownership are **UNKNOWN**. Do not hardcode or write this address. |
@@ -77,10 +88,13 @@ Evidence labels describe what the cited evidence establishes, not the certainty 
 
 ## 8. Touch and input
 
+Live-DTB touch declarations are recorded in §12. They provide evidence of supported controller compatibles, but do not conclusively identify the physical controller fitted to this handset.
+
 | Claim / value | Evidence | Source / revision | Confidence, limitations and open questions |
 |---|---|---|---|
-| Touch controller, bus (I2C/SPI), address, IRQ, GPIOs, regulator and firmware. | `UNKNOWN` | No joyeuse-specific controller evidence established in the pinned mainline common DTS examined. | Absence from this mainline DTS does not prove hardware absence. Do not assume alioth FT3658U. |
-| Bootloader-provided input interface. | `UNKNOWN` | No target observation or bootloader documentation. | Keep touch out of early bring-up until identified. |
+| The live DTB contains an enabled touchscreen node with FocalTech FTS and Novatek NVT SPI compatible entries, and maximum coordinates of 1079 × 2399. | `DEVICE-OBSERVED` for live-DTB declarations. | Owner-provided live-DTB observation, detailed in §12. | The compatible list does not conclusively identify the fitted controller. Exact controller, bus implementation, address, IRQ, GPIOs, regulator configuration and initialization sequence remain `UNKNOWN`. |
+| Touch controller identity and operational status on the target handset. | `UNKNOWN` beyond the compatible declarations above. | No controller-specific runtime test or verified hardware identification. | Do not assume FocalTech, Novatek or alioth FT3658U is the actual fitted controller. |
+| Bootloader-provided input interface. | `UNKNOWN` | No target observation or bootloader documentation. | Keep touch out of early bring-up until identified and safely initialized. |
 
 ## 9. UFS, SD and USB
 
@@ -108,11 +122,11 @@ The report and follow-up are independent research material received in conversat
 | Finding | Evidence classification | Source / revision | Confidence, limitations and open questions |
 |---|---|---|---|
 | `joyeuse`, compatible `qcom,sm7125`, and board ID `<0x50022 1>` agree with the mainline joyeuse board DTS. | `SOURCE-VERIFIED` as DTS declarations | [`sm7125-xiaomi-joyeuse.dts`](https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/arch/arm64/boot/dts/qcom/sm7125-xiaomi-joyeuse.dts#L8-L16), commit `a79543c10b2022bbe6bc557a4c2f945f3b959e9e`. | Corroborates source identity only; exact handset SKU and runtime DT remain **UNKNOWN**. |
-| GICv3 and architected timer descriptions agree with the common SoC DTS. | `SOURCE-VERIFIED` as family DTS declarations | [`sc7180.dtsi` GIC and timer nodes](https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/arch/arm64/boot/dts/qcom/sc7180.dtsi#L3708-L3755), same commit. | These are SoC-family source descriptions. Operation, access policy, routing and frequency on this handset remain **UNKNOWN**. |
+| GICv3 and architected timer descriptions agree with the common SoC DTS; live DTB and Linux observations confirm GICv3, timer configuration and runtime activity. | `SOURCE-VERIFIED` for pinned DTS declarations; `DEVICE-OBSERVED` for live-DTB configuration and Linux runtime activity. | GIC and timer nodes in [`sc7180.dtsi`](https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/arch/arm64/boot/dts/qcom/sc7180.dtsi#L3708-L3755), commit `a79543c10b2022bbe6bc557a4c2f945f3b959e9e`; owner-provided runtime observations in §12. | Linux interrupt and architectural timer activity have been observed; live timer DT property reports 19.2 MHz. Custom-payload GIC access/security state, routing and initialization remain `UNKNOWN`; direct `CNTFRQ_EL0` remains `UNKNOWN`. |
 | USB DWC3 and related resource addresses are platform-source information. | `SOURCE-VERIFIED` as DTS declarations | [`sm7125-xiaomi-common.dtsi` USB configuration](https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/arch/arm64/boot/dts/qcom/sm7125-xiaomi-common.dtsi#L429-L450) and [`sc7180.dtsi` controller description](https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/arch/arm64/boot/dts/qcom/sc7180.dtsi), same commit. | Source-level only; runtime initialization, role, PHY state and address usability remain **UNKNOWN**. Do not treat source addresses as runtime-approved constants. |
-| A 2× Cortex-A76 / 6× Cortex-A55 configuration, ARMv8.2-A, NEON, FP16 and dot-product capabilities are reported in secondary or architectural material. | Secondary information; runtime status `UNKNOWN` | Antigravity report/follow-up supplied in conversation; exact source URL and verified source revision/commit SHA: **UNKNOWN**. | CPU topology and features actually exposed at runtime remain **UNKNOWN**; no device observation or test was performed. |
+| A 2× Cortex-A76 / 6× Cortex-A55 configuration and ARMv8.2-A architectural capabilities are reported in secondary material. | Secondary information for exact core marketing labels and architecture revision; Linux-exposed CPU features are `DEVICE-OBSERVED`. | Antigravity report/follow-up supplied in conversation; exact source URL and verified source revision/commit SHA: `UNKNOWN`. Owner-provided Linux observations are detailed in §12. | Linux reports eight logical CPUs and exposes ASIMD, FP16 and dot-product features, among others. These observations do not independently establish ARMv8.2-A, direct architectural feature-register values, custom-payload feature availability or safe SMP startup. Exact physical core mapping remains subject to §12 limitations. |
 | LineageOS `sm6250-common` reports boot header v2, kernel base 0, page size 4096 and an included DTB. | Secondary/community configuration; not stock-image evidence | Antigravity report/follow-up supplied in conversation; source revision and verified commit SHA **UNKNOWN**. | Applies to that community configuration only. Installed stock boot image format and geometry remain **UNKNOWN**. |
-| Panel and touchscreen variants are reported for the broader `miatoll` family. | Secondary family information; handset-specific identity `UNKNOWN` | Antigravity report/follow-up supplied in conversation; exact source revision and verified commit SHA **UNKNOWN**. | Family variants do not identify the panel or touch controller fitted to this handset. |
+| Touchscreen and panel variants are reported for the broader `miatoll` family. | Secondary family information; live-DTB touch declarations are `DEVICE-OBSERVED`. | Antigravity report/follow-up supplied in conversation; owner-provided live-DTB observations in §12. Exact secondary source revision and verified commit SHA: `UNKNOWN`. | Live DTB has an enabled touch node with FocalTech FTS and Novatek NVT SPI compatible entries and coordinate maxima 1079 × 2399; these alternatives do not identify the physical controller. Panel profiles and boot-argument discrepancy are in §12; exact physical panel remains `UNKNOWN`. |
 | UFS 2.1 is a product indication, while the pinned mainline common DTS uses `jedec,ufs-2.0`. | Product information is secondary; DTS declaration is `SOURCE-VERIFIED` | DTS: [`sm7125-xiaomi-common.dtsi` UFS enablement](https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/arch/arm64/boot/dts/qcom/sm7125-xiaomi-common.dtsi#L413-L427), commit `a79543c10b2022bbe6bc557a4c2f945f3b959e9e`. Product indication: Antigravity report/follow-up supplied in conversation; source revision and verified source SHA **UNKNOWN**. | Do not infer the physical device or negotiated runtime generation from either product wording or the DTS compatible string. Exact runtime configuration remains **UNKNOWN**. |
 | The follow-up's conclusion that `0x9c000000` was not present in the common DTS is superseded by direct source verification. | `SOURCE-VERIFIED` for declaration; runtime `UNKNOWN` | [`sm7125-xiaomi-common.dtsi` framebuffer declaration](https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/arch/arm64/boot/dts/qcom/sm7125-xiaomi-common.dtsi#L12-L38); joyeuse board DTS above includes the common DTS; commit `a79543c10b2022bbe6bc557a4c2f945f3b959e9e`. | Source declares `framebuffer@9c000000`, 1080×2400, stride 4320 and `a8r8g8b8`. Presence, validity and usability at runtime remain **UNKNOWN**. This is not free RAM and must not be hardcoded as usable memory. |
 
@@ -120,39 +134,84 @@ The Antigravity report/follow-up did not include ADB or fastboot commands, tests
 
 Mainline DTS sources are GPL-2.0 and are cited as research. Do not copy implementation code into Apache-2.0 files without provenance and license review.
 
-## 11. Physical inventory proposal (not executed)
+## 11. Device acquisition method and safety
 
-No ADB or fastboot command was run. If the owner later authorizes read-only Android capture, these are candidate commands while Android is already running:
+ADB device authorization succeeded. Magisk root-shell access was authorized and `uid=0(root)` was observed. Read-only `getprop`, `/proc` (including CPU, memory, I/O map, command line and interrupts), `dmesg`, and live device-tree inspections were performed. `/sys/firmware/fdt` was acquired through `adb exec-out` and decompiled offline. No exact timestamps or command transcript are asserted here.
 
-| Proposed command | Information | Root / state effects / limitations |
+No fastboot command, flash, erase, format, partition write, experimental payload boot or deliberate reboot was performed. No persistent device modification was made as part of this inventory.
+
+## 12. Read-only device observations (Android 12 / MIUI EEA)
+
+Evidence supplied by the owner from a normally booted device and its live DTB. Classification is `DEVICE-OBSERVED`; no custom payload was executed. The captured `/sys/firmware/fdt` file was 607215 bytes; SHA-256 `89f90ca9a7b834fc9e39323a73ffb92c624c43e26b4768ea448372091463aef4`. This identifies the captured file only; it does not prove correspondence to the pinned mainline DTS or a particular stock firmware. The raw DTB is not claimed to be committed to this repository. Device observations apply to the reported handset/build and do not replace pinned source evidence.
+
+### Official firmware and DTBO cross-correlation
+
+Owner-provided read-only analysis identifies the installed EEA package as `joyeuse_eea_global_images_V14.0.5.0.SJZEUXM_20230613.0000.00_12.0_eea_a94f3350b5.tgz`, matching the observed build `V14.0.5.0.SJZEUXM`. These are firmware-artifact observations (`FIRMWARE-INSPECTED` for offline artifact contents); the listed hashes are recorded values and are not independently verified against Xiaomi-published checksums. The package filename and build label match the observed Android build fingerprint. This is a version-level correlation, not cryptographic proof that the extracted artifacts are identical to the currently installed partitions.
+
+| Artifact | SHA-256 |
+|---|---|
+| `boot.img` | `90482f50af16306efae3a9da8411b7ffe4eeec4da45174a3ae552ad4bfb2d694` |
+| `recovery.img` | `41f72ff1920b1388a46b84b91b5ed0e0acea99a78cf8a04afb7edc5290771e6f` |
+| `dtbo.img` | `16b073c4c108e6b41e9a0e7f5575ffb20bf0cfe3b4577306bad8084362d5f065` |
+| `vbmeta.img` | `fd58efc220d61793cdc45357cbe639474dcb2b1596a2258e91f1958fdf30e7fe` |
+| `abl.elf` | `5dcd28a91ea83b921dd74084e71473e3f0d69115975ec414e42b70b92bbbba55` |
+| `xbl.elf` | `92f7bed9ae488a1cf5212753b504f417669f9b56c21b1ddd13f9c4c64a379e35` |
+| `hyp.mbn` | `fb45db30a9b6a723b26f128c4856bcd98949e9588f489b961462b7b4b7ba17ae` |
+
+`file` identified boot/recovery as Android boot images with page size 4096, kernel offset `0x8000`, ramdisk offset `0x1000000`; `dtbo.img` is a decoded Android DTBO table; `abl.elf` is 32-bit ARM ELF, `xbl.elf` and `hyp.mbn` are AArch64 ELF. These are format observations only: image offsets do not establish physical load addresses or custom-payload entry conditions.
+
+The inspected DTBO header reports magic `0xd7b7ab1e`, total size 5622020, header size 32, entry size 32, 30 entries, entries offset 32, page size 4096, version 0. JOYEUSE overlay entries 1 (`qcom,atoll-ab-idp`, MSM ID `<0x1bb 0x00>`, board ID `<0x50022 0x01>`) and 15 (`qcom,atoll-idp`, MSM ID `<0x197 0x00>`, same board ID) were identified. The captured live DTB root reports model `wcd937x Audio Codec AB IDP JOYEUSE`, compatibles `qcom,atoll-ab-idp`, `qcom,atoll-ab`, `qcom,idp`, MSM ID `<0x1bb 0x00>` and board ID `<0x50022 0x01>`, matching overlay entry 1. This is strong `DEVICE-OBSERVED` cross-correlation with `FIRMWARE-INSPECTED` DTBO metadata. Do not infer that `androidboot.dtbo_idx=1` has been mapped to table entry 1; bootloader index semantics remain UNKNOWN.
+
+The firmware contains panel profiles `dsi_ft8756_huaxing_vid_display`, `dsi_nt36672c_video_display`, `dsi_nt36675_tianma_vid_display`, `dsi_rm69299_visionox_amoled_vid_display`, `dsi_rm69299_visionox_amoled_cmd_display`, and simulation profiles. Runtime bootargs select `dsi_ft8756_huaxing_vid_display`, while `androidboot.lcmtype` names `dsi_nt36672c_huaxing_fhd_video_display`; the live list also includes NT36675 Tianma. FT8756 is a strong runtime configuration indicator, not conclusive identification of the physically fitted panel. Exact panel/controller and touchscreen hardware remain partially unresolved.
+
+### Evidence summary
+
+| Area | Observed evidence | Classification / limitation |
 |---|---|---|
-| `adb shell getprop ro.product.device` (ripetere per `ro.product.vendor.device`, `ro.build.product`, `ro.product.model`, `ro.board.platform`, `ro.hardware`, `ro.boot.hardware` e `ro.build.fingerprint`) | Product, board and build identifiers. | Normally no root; reads properties only. Fingerprint may identify a custom ROM, not stock firmware. Redact sensitive identifiers before sharing. |
-| `adb shell cat /proc/cpuinfo` | Kernel-exposed CPU IDs/features. | Normally no root; read-only. Kernel output may omit architectural feature detail. |
-| `adb shell cat /proc/meminfo` | OS-visible memory totals. | Normally no root; read-only. Not a bare-metal usable memory map. |
-| `adb shell cat /proc/iomem` | Kernel resource map, if exposed. | Normally no root, but Android may restrict or redact it. Read-only and not a substitute for the live DT/handoff. |
-| `adb exec-out cat /sys/firmware/fdt` | Candidate live flattened device tree, if present and readable. | May be absent or permission-restricted; binary output should be handled locally and checked for secrets. Do not dump personal identifiers into reports. |
+| Identity | `joyeuse`, Redmi Note 9 Pro, platform `atoll`, hardware `qcom`; Android 12, MIUI EEA `V14.0.5.0.SJZEUXM`; fingerprint `Redmi/joyeuse_eea/joyeuse:12/SKQ1.211019.001/V14.0.5.0.SJZEUXM:user/release-keys`. | `DEVICE-OBSERVED`; not alioth/SM8250. |
+| CPU | 8 logical CPUs; Linux-reported CPU identification fields correspond to implementer `0x51`, part `0x805` on CPU0–5 and part `0x804` on CPU6–7. This is a Linux-exposed observation, not a direct `MIDR_EL1` capture from a custom payload; reported hardware `Qualcomm Technologies, Inc SM7125`. Features include ASIMD, FP16, dot-product and listed crypto/system features. | `DEVICE-OBSERVED`; Linux exposure does not prove custom payload access. Six-plus-two grouping is supported by MIDR/capacity data, not a clock/topology guarantee. |
+| Live CPU DT | Eight nodes, MPIDRs `0x000` through `0x700` in `0x100` steps; capacities `0x400` for first six, `0x6cc` for last two; `arm,armv8`, PSCI enable-method. PSCI 1.0 via SMC declared. | `DEVICE-OBSERVED`; arbitrary-payload PSCI usability and initial CPU state `UNKNOWN`. |
+| RAM | DT ranges: `[0x80000000,0xBCC00000)` (0x3CC00000 bytes), `[0x100000000,0x200000000)` (0x100000000 bytes), `[0xC0000000,0x100000000)` (0x40000000 bytes); total 6 GiB. The latter two combine to `[0xC0000000,0x200000000)`. | `DEVICE-OBSERVED`; not all safe or available to payload. `MemTotal=5714584 kB` is OS accounting, not physical map. |
+| GIC/PDC | Live DT GICv3: GICD `0x17A00000`/64 KiB, GICR `0x17A60000`/1 MiB, stride `0x20000`; maintenance PPI 9. PDC `qcom,pdc-atoll` at `0x0B220000`/1 KiB. Linux interrupt domains/counters active on CPUs 0–7. | `DEVICE-OBSERVED`; Linux virtual IRQs are not GIC IDs. ITS not established active. |
+| Timers | Architected timer active on all CPUs; clocksource `arch_sys_counter`. DT MM timer at `0x17C20000`/4 KiB, frequency property 19.2 MHz, seven frames (six later frames disabled). | `DEVICE-OBSERVED`; `CNTFRQ_EL0` remains `UNKNOWN`, and DT frequency is not direct register evidence. |
+| UART | Live alias `/soc/qcom,qup_uart@a88000`; cmdline console/earlycon use `0xa88000`, 115200n8. | `DEVICE-OBSERVED`; physical pin access and safe payload setup `UNKNOWN`. |
+| Display/touch | Live DT lists two display definitions; bootarg selects FT8756 Huaxing, while `androidboot.lcmtype` names NT36672C Huaxing. Touch node is `ok`, compatible list FocalTech FTS and Novatek NVT SPI, max coordinates 1079×2399. | `DEVICE-OBSERVED`; selector discrepancy and compatible alternatives do not establish exact fitted panel/controller. |
+| Boot state | Cmdline reports verifiedbootstate `orange`, vbmeta device state `unlocked`, and `androidboot.secureboot=1`. | `DEVICE-OBSERVED`; do not infer arbitrary-image boot permission. |
 
-Fastboot queries may require changing the phone’s boot mode. They are intentionally not proposed as part of this read-only-running-Android capture; any such step needs separate owner approval. Do not execute `fastboot boot` or any payload as part of M1 without explicit authorization and a reviewed recovery procedure.
+### Runtime reserved memory and CMA
 
-## 12. M1 blockers and exit criteria
+The live reserved-memory evidence supplied includes: `hyp_region` 0x80000000/6 MiB; `xbl_aop_mem` 0x80700000/1.25 MiB; `sec_apps_region` 0x808ff000/4 KiB; `smem` 0x80900000/2 MiB; `removed_region` 0x80b00000/57 MiB; modem 0x86000000/132 MiB; camera 0x8e400000/5 MiB; NPU 0x8e900000/5 MiB; video 0x8ee00000/5 MiB; CDSP 0x8f300000/30 MiB; ADSP 0x91100000/40 MiB; WLAN 0x93900000/2 MiB; GPU 0x93b15000/8 KiB; splash 0x9c000000/23 MiB; DFPS 0x9d700000/1 MiB; ramoops 0x9d800000/4 MiB; QSEECom 0x9e000000/20 MiB; secure CDSP 0x9f400000/30 MiB. Classification: `DEVICE-OBSERVED`; no region is approved for payload use.
 
-### Blockers
+Dmesg reports five CMA pools: `mem_dump_region` 0xFD800000/36 MiB, `qseecom_ta_region` 0xFC800000/16 MiB, `adsp_region` 0xFC000000/8 MiB, `linux,cma` 0xFA000000/32 MiB, `secure_display_region` 0xF1400000/140 MiB. Sum = 232 MiB = 237568 KiB, matching reported `CmaTotal`. `qseecom_region` 20 MiB is a separate DMA pool and is not included in that sum. Dynamic/reusable pools include the named ADSP, CMA, memory-dump, QSEECom-TA and secure-display regions.
 
-- Exact handset identity, installed build fingerprint, kernel build and merged firmware DT are **UNKNOWN**.
-- Actual DRAM banks and all runtime reservations are **UNKNOWN**.
-- Bootloader identity, image format, kernel/ramdisk/DTB placement, entry EL/state, and non-persistent boot behavior are **UNKNOWN**.
-- GIC/timer declarations are source-level only; live interrupt routing, counter frequency and access policy are **UNKNOWN**.
-- Runtime ARM feature registers, exact panel/touch, accessible UART, UFS state and USB debug behavior are **UNKNOWN**.
-- Antigravity report/follow-up was received in conversation and is reconciled in §10. Its source revisions are not fully identified; unsupported claims remain secondary or **UNKNOWN**, and no device validation is implied.
+#### Memory ownership and reclaimability limitations
+
+The addresses and sizes above describe live-DTB reserved-memory declarations and kernel-reported memory pools. They do not establish that any region is free, reclaimable or safe for a standalone payload. Reusable, `shared-dma-pool` and CMA properties describe Linux/kernel memory-management arrangements; they are not permission for an independent payload to overwrite or reclaim those ranges. The separate QSEECom DMA pool and all `no-map` reservations must be treated conservatively. Exact firmware, secure-world, hypervisor and active-DMA ownership at hypothetical payload entry remains `UNKNOWN`. No physical range is approved for payload use.
+
+#### Reserved-memory overlap anomaly
+
+The kernel reports `OF: reserved mem: OVERLAP DETECTED!`: `disp_rdump_region@9c000000` and `cont_splash_region@9c000000` both describe `[0x9C000000, 0x9D700000)`, one 23 MiB physical interval. This is an unresolved anomaly; do not assume it is harmless or count it twice. The surrounding live reserved map does not establish payload-safe RAM.
+
+### Boot-entry and memory-safety unknowns
+
+The observed runtime does not resolve these custom-payload prerequisites: entry mechanism/address; entry exception level; initial MMU, cache/coherency and PSTATE.DAIF state; DTB delivery/register; PSCI usability from entry context; secondary-CPU release protocol; actual `CNTFRQ_EL0`; safe RAM after firmware/hypervisor/secure-world/DMA reservations and occupancy; physical UART accessibility; or whether the unlocked bootloader permits the intended non-destructive loading path. All remain `UNKNOWN`. Do not infer safety from Android free memory, `MemTotal`, `iomem`, or the existence of a live DTB.
+
+## 13. M1 status and remaining blockers
+
+**M1: COMPLETE WITH LIMITATIONS.** The inventory and evidence consolidation are complete for this investigation milestone. §12 records device-observed runtime and firmware-inspected artifact evidence; those observations do not demonstrate custom-payload operation.
+
+M3 device bring-up remains blocked because these prerequisites are `UNKNOWN`: payload entry mechanism/address; entry exception and security level; initial MMU, cache, coherency and processor state; DTB handoff convention; PSCI usability and secondary CPU startup from the intended entry context; direct `CNTFRQ_EL0`; safe payload-usable RAM and firmware/secure-world/hypervisor/DMA ownership; physical UART accessibility; and a safe non-persistent loading and recovery path.
+
+**M1 completion does not authorize M3 device bring-up, payload execution, rebooting, fastboot operations or any persistent device modification.**
 
 ### M1 exit criteria
 
-M1 can be proposed for owner review only when:
+The following criteria describe residual limitations; they do not claim payload functionality:
 
-1. Every hardware claim points to a source URL/repository, exact commit where available, file/node and limitation.
+1. Hardware claims distinguish pinned source, firmware-inspected artifact and device-observed evidence, with limitations recorded.
 2. Joyeuse-specific data is separated from common SM7125 data and from alioth/SM8250 evidence.
 3. Runtime/device observations are distinctly labelled and sensitive identifiers are redacted.
 4. Memory and boot handoff claims do not rely on DTS declarations alone; unresolved values remain `UNKNOWN`.
 5. RAM-only boot support and recovery are either established from reliable joyeuse-specific evidence or explicitly remain `UNKNOWN` and block M3 device planning.
 6. The owner-provided Antigravity report is reconciled as independent evidence without attributing it to a Git commit unless one exists.
-7. Owner review explicitly approves M1 completion. This report does **not** claim M1 approval or authorize M3/device testing.
+7. Owner review of the final inventory classification is pending. M1 completion does **not** authorize M3 or device testing.

@@ -1,4 +1,5 @@
-//! Unified read-only-capable mount over a `BlockDevice`: detect FAT32 or
+//! Unified mount over a `BlockDevice` (exFAT read-only unless
+//! [`mount_writable`] is asked for): detect FAT32 or
 //! exFAT from a single sector-0 read and delegate `FileStore` operations to
 //! the selected filesystem. `no_std + alloc`, no `unsafe`.
 #![no_std]
@@ -13,7 +14,9 @@ use alloc::vec::Vec;
 use block_device::{BlockDevice, BlockError};
 use core::fmt;
 use fs_exfat::ExFat;
-use fs_fat32::Fat32;
+pub use fs_exfat::{CheckReport, ExFatRw};
+// For a caller that takes the FAT32 volume out of `AnyFs` to change it.
+pub use fs_fat32::{fold, same_name, valid_name, Fat32, LongError, WriteHandle};
 use storage_api::{DirEntry, FileStore, IoStats, StorageError, StoreInfo};
 
 /// Filesystem kind selected by [`mount_auto`].
@@ -147,6 +150,102 @@ impl<D: BlockDevice> FileStore for AnyFs<D> {
             Self::Fat32(fs) => fs.refresh(),
             Self::ExFat(fs) => fs.refresh(),
         }
+    }
+}
+
+/// A volume mounted for writing, chosen by [`mount_writable`].
+#[derive(Debug)]
+pub enum WritableFs<D> {
+    Fat32(Fat32<D>),
+    ExFat(ExFatRw<D>),
+}
+
+/// [`mount_auto`] for a caller that means to write. Nothing else in this crate
+/// makes an exFAT volume writable. A read-only device is refused, and so is a
+/// dirty or inconsistent exFAT volume (see [`ExFatRw::recover`]); a dirty
+/// FAT32 volume is recovered by its mount.
+pub fn mount_writable<D: BlockDevice>(mut device: D) -> Result<WritableFs<D>, MountError> {
+    let info = device.info();
+    if info.read_only {
+        return Err(MountError::Device(BlockError::ReadOnly));
+    }
+    let size = info.block_size.max(512) as usize;
+    let mut sector = vec![0u8; size];
+    device
+        .read_blocks(0, &mut sector[..size])
+        .map_err(MountError::Device)?;
+    match probe_kind(&sector) {
+        Some(FsKind::Fat32) => Fat32::mount(device)
+            .map(WritableFs::Fat32)
+            .map_err(MountError::Fat32),
+        Some(FsKind::ExFat) => ExFatRw::mount(device)
+            .map(WritableFs::ExFat)
+            .map_err(MountError::ExFat),
+        None => Err(MountError::UnknownFilesystem),
+    }
+}
+
+impl<D: BlockDevice> WritableFs<D> {
+    pub const fn kind(&self) -> FsKind {
+        match self {
+            Self::Fat32(_) => FsKind::Fat32,
+            Self::ExFat(_) => FsKind::ExFat,
+        }
+    }
+
+    pub fn into_device(self) -> D {
+        match self {
+            Self::Fat32(fs) => fs.into_device(),
+            Self::ExFat(fs) => fs.into_device(),
+        }
+    }
+
+    fn store(&mut self) -> &mut dyn FileStore {
+        match self {
+            Self::Fat32(fs) => fs,
+            Self::ExFat(fs) => fs,
+        }
+    }
+}
+
+impl<D: BlockDevice> FileStore for WritableFs<D> {
+    fn info(&mut self) -> StoreInfo {
+        self.store().info()
+    }
+
+    fn list(&mut self, dir: &str) -> Result<Vec<DirEntry>, StorageError> {
+        self.store().list(dir)
+    }
+
+    fn size(&mut self, path: &str) -> Result<u64, StorageError> {
+        self.store().size(path)
+    }
+
+    fn read_at(&mut self, path: &str, offset: u64, buf: &mut [u8]) -> Result<usize, StorageError> {
+        self.store().read_at(path, offset, buf)
+    }
+
+    fn write_atomic(&mut self, path: &str, data: &[u8]) -> Result<(), StorageError> {
+        self.store().write_atomic(path, data)
+    }
+
+    fn remove(&mut self, path: &str) -> Result<(), StorageError> {
+        self.store().remove(path)
+    }
+
+    fn create_dir_all(&mut self, dir: &str) -> Result<(), StorageError> {
+        self.store().create_dir_all(dir)
+    }
+
+    fn io_stats(&self) -> Option<IoStats> {
+        match self {
+            Self::Fat32(fs) => fs.io_stats(),
+            Self::ExFat(fs) => fs.io_stats(),
+        }
+    }
+
+    fn refresh(&mut self) -> Result<(), StorageError> {
+        self.store().refresh()
     }
 }
 

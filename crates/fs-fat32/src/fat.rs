@@ -321,6 +321,11 @@ impl<D: BlockDevice> Fat32<D> {
 
     pub(crate) fn finish(&mut self) -> Result<(), Error> {
         self.flush()?;
+        if !self.writers.is_empty() {
+            // Their clusters have no entry yet: the dirty mark stays.
+            self.needs_recovery = false;
+            return Ok(());
+        }
         let mut sector = self.copy_fat_page(0)?;
         let flags = u32_at(&sector, 4);
         set_u32(&mut sector, 4, flags | CLEAN);

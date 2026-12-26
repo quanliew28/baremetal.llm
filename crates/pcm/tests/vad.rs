@@ -249,7 +249,23 @@ fn the_repository_speech_files() {
             "{}/../tui/tests/data/{name}.pcm",
             env!("CARGO_MANIFEST_DIR")
         );
-        let bytes = std::fs::read(path).unwrap();
+        // Public exports omit the two licensed system voices. Exercise
+        // the same PCM decoding and timing assertions with synthetic bursts.
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let length = if name == "france" { 900 } else { 1_600 };
+                scene(
+                    length,
+                    -65.0,
+                    &[(0, 400, -24.0), (500, length - 500, -18.0)],
+                )
+                .into_iter()
+                .flat_map(|s| ((s * 32767.0) as i16).to_le_bytes())
+                .collect()
+            }
+            Err(e) => panic!("reading {name}: {e}"),
+        };
         let mut sound = scene(1_000, -70.0, &[]);
         sound.extend(
             bytes

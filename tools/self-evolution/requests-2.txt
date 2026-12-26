@@ -1,0 +1,204 @@
+# A second set of 30 requests, held back from whoever works on the builder.
+# The format and the groups are those of requests.txt.
+
+request new-oven new new
+say My oven is marked in Fahrenheit and the recipe gives Celsius, help me out.
+tap Temp
+expect text 33.8
+
+request new-homework new new
+say I have sums to do for homework and want to look back at the ones I already did.
+most 1
+tap 6
+tap *
+tap 7
+tap =
+tap C
+expect text 6*7 = 42
+
+request new-kitchen new new
+say Something for the kitchen: one touch for 10 minutes, then it lets me know.
+most 1
+tap 10
+expect text 600
+tap Start
+clock 601
+tick 1
+expect text Time is up
+
+request new-race new new
+say We race toy cars down the hall and I want to see how long each run takes.
+tap Start
+clock 7
+tap Stop
+expect text 7
+
+request new-numbers new new
+say I keep losing the scraps of paper where I write door codes and the like.
+enter draft "gate 4471"
+tap Add
+expect text 4471
+
+request new-packing new new
+say Im packing for a hollyday, let me list things, tap them off and see how many are left.
+enter entry "socks"
+tap Add
+enter entry "map"
+tap Add
+expect text 2
+tap socks
+expect text 1
+
+request new-waiter new new
+say At restaurants I never know how much extra to leave, I usually give 15 percent.
+enter bill "60"
+expect text 9
+
+request new-knitting new new
+say I am knitting and keep forgetting which row I am on.
+tap +
+tap +
+tap +
+expect state count 3
+
+request new-board new new
+say The cube from our board game is lost, can the phone stand in for it?
+tap Roll
+expect button Roll
+
+request new-battery new new
+say How full is my battery right now?
+tick 1
+expect text 80
+expect text attery
+
+request ready-quick ready countdown
+say Sliding to the right number is fiddly, give me quick picks like 25 minutes.
+tap 25
+tap Start
+expect text 1500
+
+request ready-fresh ready counter
+say I want a Reset button, and I also want to be able to go up by 10 at a time.
+most 2
+tap 10
+tap +
+expect state count 10
+tap Reset
+expect state count 0
+
+request ready-aside ready calculator
+say Give me the M+ and MR keys like on a desk calculator.
+tap 8
+tap M+
+tap C
+tap MR
+expect state shown "8"
+
+request ready-powers ready calculator
+say I need to work out powers, such as 2 to the 10th.
+tap 2
+tap ^
+tap 1
+tap 0
+tap =
+expect text 1024
+
+request ready-fill ready todo
+say I would love a little bar that fills up as I tick things off.
+enter entry "a"
+tap Add
+tap a
+source progress(
+expect no-trap
+
+request ready-eight ready dice
+say Some of our games need an eight sided die, let me pick that.
+enter sides 8
+tap Roll
+expect state sides 8
+
+request ready-target ready counter
+say I am aiming for a certain number of push-ups. Let me choose it and watch how close I get.
+tap +
+source progress(
+expect no-trap
+
+request look-red look dice
+say Paint the Roll button red.
+source button("Roll", throw, size="large", color="bad")
+expect no-trap
+
+request look-tea look countdown
+say Please call this app Tea Time.
+source app "Tea Time"
+expect no-trap
+
+request look-count look counter
+say Show the big number in green.
+source text(count, size="huge", color="good")
+expect no-trap
+
+request look-add look notes
+say The Add button should be huge and green.
+most 2
+source button("Add", keep, size="huge", color="good")
+expect no-trap
+
+request look-fine look tip
+say Put the bottom line about the tip in small letters.
+source str(percent) + "%", size="small"
+expect no-trap
+
+request own-wipe own dice
+say I want a button called Clear that empties the list of past rolls.
+tap Roll
+tap Roll
+tap Clear
+expect state rolls []
+
+request own-square own calculator
+say Add a key named Square that multiplies the number shown by itself.
+tap 7
+tap Square
+expect text 49
+
+request own-cool own monitor
+say Write Keep me cool above the readings.
+expect text Keep me cool
+
+request own-table own tip
+say Set it up for 5 people and a 10 percent tip when I open it.
+most 2
+expect state people 5
+expect state percent 10
+
+request own-hour own countdown
+say I need to be able to set it for as long as an hour.
+enter seconds 3600
+expect state seconds 3600
+tap Start
+expect text 3600
+
+request own-split own stopwatch
+say Change the word on the Lap button to Split.
+tap Start
+clock 5
+tap Split
+expect text 00:05.0
+
+request own-nocancel own notes
+say I never use the Cancel button, get rid of it.
+# Two notes, one of them named like the button. After opening the other, a tap
+# on "Cancel" reaches the note only when no such button is there.
+enter draft "Cancel"
+tap Add
+enter draft "milk"
+tap Add
+tap milk
+tap Cancel
+expect state draft "Cancel"
+
+request own-hundred own converter
+say Have the amount start at 100 instead of 1.
+expect state amount "100"

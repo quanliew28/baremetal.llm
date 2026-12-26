@@ -1,0 +1,14 @@
+BMLLM: REC now t=192603 core=7 wdt_armed=1 wdt_ago=5 deadline_left_s=-1 temp_max=40700
+BMLLM: REC heap used=1225348496 high_sampled=1225349712 largest_free=6434771952
+BMLLM: REC usb cfg=1 link=0 eps=0x471 rx=1130038394 tx=1135793970 model=idle err=-/0
+BMLLM: REC gap usb longest=10 since=0
+BMLLM: REC gap tick longest=10 since=5
+BMLLM: REC gap wdt longest=10 since=5
+BMLLM: REC gap main longest=26 since=0
+BMLLM: REC gap display longest=22 since=0
+BMLLM: REC gap thermal longest=1000 since=0
+BMLLM: REC ev t=23921 core=0 boot 0
+BMLLM: REC ev t=23921 core=0 usb-link 0
+BMLLM: REC ev t=24690 core=7 disk-given 0
+BMLLM: REC ev t=24695 core=7 model-state 2
+BMLLM: REC ev t=24777 core=7 model-state 1

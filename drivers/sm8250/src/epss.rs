@@ -66,7 +66,7 @@ impl EpssFreq {
     fn read32(&self, base: usize, off: usize) -> u32 {
         // SAFETY: constructor contract guarantees the 0x1000-byte MMIO domain;
         // every offset used here is fixed and 4-byte aligned.
-        unsafe { ((base + off) as *const u32).read_volatile() }
+        unsafe { crate::mmio::read32(base + off) }
     }
 
     /// Maps a logical CPU index 0..=7 to its EPSS frequency domain.

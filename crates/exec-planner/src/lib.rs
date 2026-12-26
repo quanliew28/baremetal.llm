@@ -3,16 +3,33 @@
 //!
 //! A [`Plan`] comes from, in this order of precedence: what was asked for by
 //! hand ([`Plan::overridden`]), a stored profile that matches this [`Identity`]
-//! exactly ([`decode`]), or the caller's safe default. [`tune`] measures a few
-//! candidates within a time budget to make such a profile. Nothing here
-//! changes a result, only where and in what pieces it is computed.
+//! exactly ([`decode`], [`decode_goal`]), or the caller's safe default. A
+//! [`Tuner`] makes such a profile step by step, [`tune`] in one call, and an
+//! [`IdleRunner`] while the device is not used. A plan changes only where and
+//! in what pieces a result is computed; the tuner still checks the tokens.
 //!
-//! `no_std`, no allocation, no `unsafe`; the caller does the file and clock
-//! work, so a native build can use it too.
+//! `no_std` with `alloc`, no `unsafe`; the caller does the file, clock and
+//! sensor work, so a native build can use it too.
 #![no_std]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
 use core::fmt::Write;
+
+mod goal;
+mod idle;
+mod record;
+mod stats;
+mod store;
+mod tuner;
+
+pub use goal::*;
+pub use idle::*;
+pub use record::*;
+pub use stats::*;
+pub use store::{decode_goal, decode_refused, encode_goal, encode_refused, MAX_REFUSED_BYTES};
+pub use tuner::*;
 
 /// The prefill chunks tried and accepted.
 pub const BATCHES: [u16; 4] = [16, 32, 64, 128];
@@ -236,6 +253,8 @@ pub struct Candidates<'a> {
 /// writing workers. `speed` measures a plan (higher is better, `None`: it
 /// failed); `now` is a clock in milliseconds. No measurement is started that
 /// would pass `budget_ms` if it took as long as the longest so far.
+///
+/// One run per plan and no token check: a [`Tuner`] is the careful way.
 pub fn tune(
     start: Plan,
     candidates: &Candidates<'_>,
@@ -243,81 +262,23 @@ pub fn tune(
     now: &mut dyn FnMut() -> u64,
     speed: &mut dyn FnMut(Plan, Measure) -> Option<u64>,
 ) -> Tuned {
-    let begun = now();
-    let mut longest = 0u64;
-    let mut out = Tuned {
-        plan: start,
-        measured: 0,
-        complete: true,
-    };
-    let mut timed = |plan: Plan, what: Measure, out: &mut Tuned| -> Option<u64> {
-        let before = now();
-        if before.saturating_sub(begun).saturating_add(longest) >= budget_ms {
-            out.complete = false;
-            return None;
-        }
-        let rate = speed(plan, what);
-        longest = longest.max(now().saturating_sub(before));
-        out.measured += 1;
-        rate
-    };
-    let better = |rate: u64, held: u64| {
-        u128::from(rate) * 100 > u128::from(held) * u128::from(100 + MARGIN_PERCENT)
-    };
-
-    if let Some(mut held) = timed(out.plan, Measure::Prefill, &mut out) {
-        for &n in candidates.workers {
-            let plan = Plan {
-                prefill_workers: n,
-                ..out.plan
-            };
-            if plan == out.plan || !plan.valid() {
-                continue;
+    let mut tuner = Tuner::quick(start, candidates, budget_ms);
+    loop {
+        match tuner.next(now()) {
+            Do::Measure { plan, what, .. } => {
+                let what = match what {
+                    Probe::Prefill => Measure::Prefill,
+                    _ => Measure::Decode,
+                };
+                let sample = speed(plan, what).map(|value| Sample {
+                    value,
+                    temp_mc: None,
+                });
+                tuner.measured(sample, now());
             }
-            if let Some(rate) = timed(plan, Measure::Prefill, &mut out) {
-                if better(rate, held) {
-                    (held, out.plan) = (rate, plan);
-                }
-            }
-        }
-        for &batch in candidates.batches {
-            let plan = Plan { batch, ..out.plan };
-            if plan == out.plan || !plan.valid() {
-                continue;
-            }
-            if let Some(rate) = timed(plan, Measure::Prefill, &mut out) {
-                if better(rate, held) {
-                    (held, out.plan) = (rate, plan);
-                }
-            }
-        }
-        if candidates.kquant {
-            let plan = Plan {
-                fast_kquant: !out.plan.fast_kquant,
-                ..out.plan
-            };
-            if let Some(rate) = timed(plan, Measure::Prefill, &mut out) {
-                if better(rate, held) {
-                    out.plan = plan;
-                }
-            }
+            // A quick tuner asks for none.
+            Do::Check { .. } => tuner.checked(false, now()),
+            Do::Finished(done) => return done.tuned,
         }
     }
-    if let Some(mut held) = timed(out.plan, Measure::Decode, &mut out) {
-        for &n in candidates.workers {
-            let plan = Plan {
-                decode_workers: n,
-                ..out.plan
-            };
-            if plan == out.plan || !plan.valid() {
-                continue;
-            }
-            if let Some(rate) = timed(plan, Measure::Decode, &mut out) {
-                if better(rate, held) {
-                    (held, out.plan) = (rate, plan);
-                }
-            }
-        }
-    }
-    out
 }

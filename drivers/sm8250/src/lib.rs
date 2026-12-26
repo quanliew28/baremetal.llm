@@ -4,6 +4,7 @@
 //!   FIFO mode, register offsets from mainline Linux v6.12.
 //! * [`tlmm`] - TLMM GPIO subset (mux/pull/drive, input/output, interrupts).
 //! * [`tsens`] - read-only Qualcomm TSENS v2 temperature sensor.
+//! * [`rng`] - the hardware random generator, read-only but for its clock vote.
 //! * [`epss`] - read-only Qualcomm EPSS CPU frequency observer.
 //! * [`ufs_probe`] - read-only alioth UFSHCI handoff snapshot.
 //!
@@ -19,6 +20,8 @@ extern crate std;
 pub mod epss;
 pub mod gcc;
 pub mod geni_spi;
+pub mod mmio;
+pub mod rng;
 pub mod rpmh;
 pub mod tlmm;
 pub mod tsens;

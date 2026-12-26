@@ -51,8 +51,8 @@ fn measure(platform: &KernelPlatform) -> Result<(), String> {
     let device = start::device()?;
     // The runner checks the GPU's own heat after every submission.
     let mut runner = Runner::new(device).map_err(|e| e.to_string())?;
-    let done = membench::gpu(&mut runner, &pool, &now, plan, &mut say)
-        .map_err(|e| format!("gpu: {e}"));
+    let done =
+        membench::gpu(&mut runner, &pool, &now, plan, &mut say).map_err(|e| format!("gpu: {e}"));
     if runner.hung() {
         crate::gpu_mode::reset_hung();
     }

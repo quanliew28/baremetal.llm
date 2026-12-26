@@ -199,12 +199,12 @@ impl Tlmm {
     unsafe fn read32(&self, off: usize) -> u32 {
         // SAFETY: `base + off` is inside the caller-provided TLMM window and
         // 4-byte aligned for the offsets used by this module.
-        unsafe { ((self.base + off) as *const u32).read_volatile() }
+        unsafe { crate::mmio::read32(self.base + off) }
     }
 
     unsafe fn write32(&self, off: usize, value: u32) {
         // SAFETY: same window/alignment contract as `read32`.
-        unsafe { ((self.base + off) as *mut u32).write_volatile(value) }
+        unsafe { crate::mmio::write32(self.base + off, value) }
     }
 
     /// Configures a pin as a GPIO with the given pull and drive strength
@@ -299,8 +299,7 @@ impl Tlmm {
         // SAFETY: checked pin index; CTL/IO/INTR_CFG are the fixed 0x00/0x04/
         // 0x08 4-byte-aligned registers inside the caller-provided TLMM window.
         unsafe {
-            let read =
-                |delta: usize| -> u32 { ((self.base + off + delta) as *const u32).read_volatile() };
+            let read = |delta: usize| -> u32 { crate::mmio::read32(self.base + off + delta) };
             Ok(PinConfig {
                 ctl: read(0),
                 io: read(4),

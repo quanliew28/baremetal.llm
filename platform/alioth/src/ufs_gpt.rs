@@ -67,7 +67,7 @@ pub fn requested(bootargs: Option<&str>) -> bool {
 fn mmio_read(off: usize) -> u32 {
     // SAFETY: UFSHCI window, Device memory (identity map, or MMU off during
     // early boot); aligned 32-bit load of a readable register.
-    unsafe { ((ALIOTH_UFSHCI_BASE + off) as *const u32).read_volatile() }
+    unsafe { crate::mmio::read32(ALIOTH_UFSHCI_BASE + off) }
 }
 
 /// Set once boot has excluded the firmware request-list pages from the heap.
@@ -139,7 +139,7 @@ impl UfsHw for Hw {
         debug_assert!(matches!(off, 0x58 | 0x5c | 0x20));
         // SAFETY: UFSHCI window; the driver writes only the doorbell, the
         // slot-clear and the interrupt-status (write-1-to-clear) registers.
-        unsafe { ((ALIOTH_UFSHCI_BASE + off) as *mut u32).write_volatile(value) }
+        unsafe { crate::mmio::write32(ALIOTH_UFSHCI_BASE + off, value) }
     }
 
     fn dma_sync(&mut self, addr: usize, len: usize) {

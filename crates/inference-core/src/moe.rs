@@ -3725,11 +3725,18 @@ mod tests {
             patch_kv_u32(&mut bytes, "granitemoe.context_length", value);
             let err = granite_pipeline_error(&bytes)
                 .unwrap_or_else(|| panic!("context_length={value} accepted"));
+            let key = "granitemoe.context_length";
+            let expected = if value == 0 {
+                GgufError::InvalidConfig(key)
+            } else {
+                GgufError::OutOfRange {
+                    key,
+                    value: value.into(),
+                    max: model_format::GRANITEMOE_MAX_SEQ_LEN as u64,
+                }
+            };
             assert!(
-                matches!(
-                    err,
-                    Model(GgufError::InvalidConfig("granitemoe.context_length"))
-                ),
+                matches!(err, Model(e) if e == expected),
                 "context_length={value}: unexpected {err:?}"
             );
         }

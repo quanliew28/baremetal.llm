@@ -9,7 +9,7 @@ use alloc::format;
 use alloc::string::String;
 use platform_api::Rect;
 
-pub(crate) const ROWS: [Setting; 16] = [
+pub(crate) const ROWS: [Setting; 18] = [
     Setting::Temperature,
     Setting::TopK,
     Setting::TopP,
@@ -26,6 +26,8 @@ pub(crate) const ROWS: [Setting; 16] = [
     Setting::SplitPane,
     Setting::Thinking,
     Setting::ThinkingHistory,
+    Setting::PowerProfile,
+    Setting::ScreenBlank,
 ];
 
 pub(crate) fn row_setting(index: usize) -> Option<Setting> {
@@ -50,6 +52,8 @@ fn row_label(index: usize) -> (&'static str, &'static str) {
         13 => ("", "split pane (landscape)"),
         14 => ("CHAT", "thinking (reasoning)"),
         15 => ("", "thinking history"),
+        16 => ("POWER", "profile"),
+        17 => ("", "screen blank"),
         _ => ("", ""),
     }
 }
@@ -77,6 +81,11 @@ fn value_text(app: &App, setting: Setting) -> String {
                 format!("{} s pacing", s.pacing_interval_s)
             }
         }
+        Setting::PowerProfile => String::from(app.power_profile().map_or("custom", |p| p.name())),
+        Setting::ScreenBlank => match s.screen_minutes {
+            0 => String::from("off"),
+            m => format!("dim {m} min, black {} min", m * 2),
+        },
         Setting::KeyboardLargeTargets => yes_no(s.keyboard_large_targets),
         Setting::SplitPane => yes_no(s.split_pane),
         Setting::Thinking => {
@@ -187,6 +196,10 @@ pub fn render(app: &mut App, canvas: &mut Canvas, layout: &Layout) {
             }
         ),
         (status_text, status_fg),
+        (
+            String::from("a profile sets workers, screen blank and telemetry refresh; clocks and guards stay as booted"),
+            theme.text_dim
+        ),
     ] {
         let mut wrapped = alloc::vec::Vec::new();
         super::wrap_text(&line.0, max_cols as usize, &mut wrapped);
@@ -205,32 +218,52 @@ pub fn render(app: &mut App, canvas: &mut Canvas, layout: &Layout) {
     }
     let list_top = y.saturating_add(fh / 2);
     let mut list_bottom = content.y.saturating_add(content.h);
-    if app.cfg.allow_reboot && content.h >= row_h.saturating_mul(2) {
+    let controls = [
+        (
+            app.cfg.allow_poweroff,
+            HitAction::PowerOff,
+            "Power off (untried on this phone)",
+            "Tap again to power off",
+        ),
+        (
+            app.cfg.allow_reboot,
+            HitAction::Reboot,
+            "Reboot",
+            "Tap again to reboot",
+        ),
+    ];
+    for (shown, action, label, again) in controls {
+        if !shown || list_bottom.saturating_sub(list_top) < row_h.saturating_mul(2) {
+            continue;
+        }
         list_bottom -= row_h;
-        let reboot = Rect {
+        let rect = Rect {
             x: content.x,
             y: list_bottom,
             w: content.w,
             h: row_h,
         };
-        let armed = app.confirm.is_armed();
-        let label = if armed {
-            "Tap again to reboot"
-        } else {
-            "Reboot"
-        };
-        draw_button_clipped(canvas, layout, reboot, label, armed, true);
-        app.hit(reboot, HitAction::Reboot);
+        let armed = app.confirm.is_armed_for(rect, app.now_ns);
+        draw_button_clipped(
+            canvas,
+            layout,
+            rect,
+            if armed { again } else { label },
+            armed,
+            true,
+        );
+        app.hit(rect, action);
     }
     let body_h = list_bottom.saturating_sub(list_top);
     let row_h = row_h.max(1);
     let visible = (body_h / row_h).max(1) as usize;
     let selected = app.config_selected.min(ROWS.len() - 1);
-    let start = if selected >= visible {
-        (selected + 1 - visible).min(ROWS.len().saturating_sub(visible))
-    } else {
-        0
-    };
+    let mut start = app.config_top;
+    if app.config_follow {
+        start = start.clamp((selected + 1).saturating_sub(visible), selected);
+    }
+    start = start.min(ROWS.len().saturating_sub(visible));
+    app.config_top = start;
     let control_w = layout.min_touch.max(layout.font_w.saturating_mul(2));
     let dec_w = control_w.min(content.w / 4).max(1);
     let min_label_w = layout.font_w.saturating_mul(8).min(content.w / 3);

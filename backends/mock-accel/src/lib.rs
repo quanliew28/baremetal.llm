@@ -753,6 +753,7 @@ fn raw_weight_bytes(weight_ty: DType, rows: u32, cols: u32) -> Option<u64> {
         }
         DType::F16
         | DType::Q4_0
+        | DType::Q4_1
         | DType::Q4_0x4
         | DType::Q8_0x4
         | DType::Q4_K
@@ -860,6 +861,7 @@ fn compute_prepared_matmul(
                 }
                 DType::F16
                 | DType::Q4_0
+                | DType::Q4_1
                 | DType::Q4_0x4
                 | DType::Q8_0x4
                 | DType::Q4_K

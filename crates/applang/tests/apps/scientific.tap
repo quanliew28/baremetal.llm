@@ -1,0 +1,60 @@
+app "Scientific"
+
+state shown = ""
+state degrees = true
+state last = 0
+
+fn radians(x):
+    if degrees:
+        return x * pi() / 180
+    return x
+
+fn run(name, x):
+    if name == "sin":
+        return sin(radians(x))
+    elif name == "cos":
+        return cos(radians(x))
+    elif name == "tan":
+        return tan(radians(x))
+    elif name == "log":
+        return log(x)
+    elif name == "exp":
+        return exp(x)
+    elif name == "sqrt":
+        return sqrt(x)
+    return pow(x, 2)
+
+view:
+    title("Scientific")
+    text(shown, size="huge", color="accent")
+    toggle(degrees, "Degrees")
+    grid(3):
+        buttons(["sin", "cos", "tan", "log", "exp", "sqrt", "x2"], apply)
+    grid(4):
+        buttons("7 8 9 / 4 5 6 * 1 2 3 - 0 . = +", press)
+    button("C", handler=clear)
+
+on press(key):
+    if key == "=":
+        last = calc(shown)
+        shown = str(last)
+    else:
+        shown += key
+
+on apply(name):
+    value = num(shown)
+    if value == none:
+        shown = "error"
+        return
+    last = round(run(name, value), 6)
+    shown = str(last)
+
+on clear:
+    shown = ""
+    last = 0
+
+test "square":
+    tap("7")
+    tap("x2")
+    expect(last == 49)
+    expect(shown == "49")

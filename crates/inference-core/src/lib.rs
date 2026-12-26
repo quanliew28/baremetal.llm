@@ -53,14 +53,18 @@ pub use exec_graph::{BackendCosts, OpTimingSample, ScheduleStatsSnapshot, Therma
 pub mod audio;
 pub mod chat;
 pub mod checkpoint;
+pub mod constraint;
 pub mod conversation;
 pub mod kbench;
 mod lfm3;
 mod math;
+mod shard;
+pub use shard::ShardInput;
 pub mod memory;
 pub mod moe;
 pub mod mtp;
 mod paged_accel;
+pub mod parked;
 pub mod quarantine;
 pub use quarantine::{
     QuarantineAttachError, QuarantineDepot, QuarantineDepotError, QuarantineReclaimReport,
@@ -1630,11 +1634,7 @@ impl KvStorage {
     /// is freed before the new one is asked for; if that is refused, the old
     /// size is allocated again (`Ok(false)`). An error leaves no cache at all.
     pub(crate) fn resize_empty(&mut self, from: usize, to: usize) -> Result<bool, InferenceError> {
-        let (ty, elems) = match self {
-            Self::F32(v) => (KvType::F32, v.len()),
-            Self::F16(v) => (KvType::F16, v.len()),
-            Self::Q8_0(v) => (KvType::Q8_0, v.len() / Q8_0_BLOCK_BYTES * QK),
-        };
+        let (ty, elems) = self.shape();
         let wanted = elems / from.max(1) * to;
         *self = Self::F32(Vec::new());
         if let Ok(kv) = Self::alloc(ty, wanted) {
@@ -1643,6 +1643,15 @@ impl KvStorage {
         }
         *self = Self::alloc(ty, elems)?;
         Ok(false)
+    }
+
+    /// Its type, and how many values it holds.
+    pub(crate) fn shape(&self) -> (KvType, usize) {
+        match self {
+            Self::F32(v) => (KvType::F32, v.len()),
+            Self::F16(v) => (KvType::F16, v.len()),
+            Self::Q8_0(v) => (KvType::Q8_0, v.len() / Q8_0_BLOCK_BYTES * QK),
+        }
     }
 
     /// Bytes currently allocated for KV storage.
@@ -3203,6 +3212,7 @@ fn eligible_weight_request(
         }
         GgmlType::F16
         | GgmlType::Q4_0
+        | GgmlType::Q4_1
         | GgmlType::Q4_0x4
         | GgmlType::Q8_0x4
         | GgmlType::Q4_K
@@ -5505,6 +5515,7 @@ fn weight_contract_reason(
         }
         GgmlType::F16
         | GgmlType::Q4_0
+        | GgmlType::Q4_1
         | GgmlType::Q4_0x4
         | GgmlType::Q8_0x4
         | GgmlType::Q4_K
@@ -7831,7 +7842,9 @@ fn attention_pooled<L: KvLayout>(
             }
             let k_slice = &kv_cache[L::slot_range(kb, kv_len_max * g.head_dim)];
             let v_slice = &kv_cache[L::slot_range(vb, kv_len_max * g.head_dim)];
-            if n == 1 {
+            // The one-token step has its own call; a token left over from a
+            // longer chunk goes the way the rest of the chunk went.
+            if c == 1 {
                 L::attention_head(
                     kernel,
                     &queries[..g.head_dim],
@@ -7921,6 +7934,21 @@ fn attention_forward<L: KvLayout>(
             let q_off0 = t0 * g.d + head * g.head_dim;
             for _ in 0..n {
                 exec.record(OpKind::AttentionHead);
+            }
+            if c == 1 {
+                L::attention_head(
+                    exec.kernel(),
+                    &q[q_off0..q_off0 + g.head_dim],
+                    k_slice,
+                    v_slice,
+                    kv_len_max,
+                    g.head_dim,
+                    g.scale,
+                    &mut sc_all[..kv_len_max],
+                    &mut out_all[..g.head_dim],
+                );
+                q[q_off0..q_off0 + g.head_dim].copy_from_slice(&out_all[..g.head_dim]);
+                continue;
             }
             L::attention_head_batch(
                 exec.kernel(),
@@ -10019,7 +10047,9 @@ impl<'m, 'a> Session<'m, 'a> {
         hook_layer: impl FnMut(usize) -> bool,
         paged: Option<&mut paged_weights::PagedWeights<'_>>,
     ) -> Result<(), InferenceError> {
-        let r = self.forward_llama(tokens, phase, base_pos, backend, pool, hook_layer, paged);
+        let r = self.forward_llama(
+            tokens, phase, base_pos, backend, pool, hook_layer, paged, None,
+        );
         self.lost = backend.lost();
         if self.lost {
             return Err(BACKEND_LOST);
@@ -10037,6 +10067,7 @@ impl<'m, 'a> Session<'m, 'a> {
         pool: &dyn WorkerPool,
         mut hook_layer: impl FnMut(usize) -> bool,
         paged: Option<&mut paged_weights::PagedWeights<'_>>,
+        residual: Option<&[f32]>,
     ) -> Result<(), InferenceError> {
         if paged.is_some() {
             return self.forward_paged(tokens, phase, base_pos, backend, pool, hook_layer, paged);
@@ -10082,8 +10113,10 @@ impl<'m, 'a> Session<'m, 'a> {
         let kv_cache = &mut ls.kv;
         let graphs = &mut ls.graphs[0];
 
-        let token_embd = *model.token_embd.resident().ok_or_else(graph_error)?;
-        {
+        if let Some(row) = residual {
+            x[..d].copy_from_slice(row);
+        } else {
+            let token_embd = *model.token_embd.resident().ok_or_else(graph_error)?;
             let mut embed_exec = LlamaEmbedExecutor {
                 backend,
                 counters,

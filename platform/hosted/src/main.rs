@@ -5,10 +5,18 @@
 //! `run_cli` below.
 //! OWNER: Agent D.
 
+#[cfg(feature = "apps")]
+mod agent_cli;
+#[cfg(feature = "apps")]
+mod apps_cli;
 mod bench;
 mod data;
+#[cfg(feature = "apps")]
+mod demo_cli;
 mod models;
 mod profile_mem;
+#[cfg(feature = "apps")]
+mod propose_cli;
 mod tune;
 
 use backend_aarch64::Aarch64;
@@ -81,6 +89,7 @@ usage:
           the file is read; it never switches to paging. --max-bytes bounds
           the session only)
   bmllm bench --model M [options]       (bmllm bench --help for options)
+  bmllm propose MODEL|none REPORT       (a proposal to review; needs --features apps)
   bmllm tune --model M [--budget S]     (measure and store a profile)
   bmllm profile-mem [--workers N] [--affinity auto|fast|none] [--gpu-max-clock]
           (memory bandwidth of CPU, GPU and both, and synchronisation costs)
@@ -1001,6 +1010,22 @@ fn run_cli() -> Result<(), String> {
         println!("{}", version_line());
         return Ok(());
     }
+    #[cfg(feature = "apps")]
+    if cmd == "agent" {
+        return agent_cli::run(&args[1..]);
+    }
+    #[cfg(feature = "apps")]
+    if cmd == "app-trial" {
+        return apps_cli::trial(&args[1..]);
+    }
+    #[cfg(feature = "apps")]
+    if cmd == "app-demo" {
+        return demo_cli::run(&args[1..]);
+    }
+    #[cfg(feature = "apps")]
+    if cmd == "propose" {
+        return propose_cli::run(&args[1..]);
+    }
     if cmd == "tune" {
         return tune::run(&args[1..]);
     }
@@ -1056,6 +1081,18 @@ fn main() -> ExitCode {
     if std::env::var_os("BMLLM_GEMM4X4").is_some_and(|v| v == "0") {
         backend_aarch64::set_x4_interleaved(false);
         eprintln!("gemm4x4: off, 8-token Q4_0/Q8_0 prompt kernels");
+    }
+    // `gemm`, the register kernel, is the default.
+    if let Some(name) = std::env::var_os("BMLLM_ATTN") {
+        if name == "old" || name == "shared" {
+            backend_aarch64::set_gemm_attention(false);
+            backend_aarch64::set_shared_attention(name == "shared");
+        }
+        eprintln!("attention: BMLLM_ATTN={}", name.to_string_lossy());
+    }
+    if std::env::var_os("BMLLM_FASTEXP").is_some_and(|v| v == "0") {
+        backend_aarch64::set_fast_exp(false);
+        eprintln!("fastexp: off, two-step exp scaling");
     }
     if std::env::var_os("BMLLM_KQUANT").is_some_and(|v| v == "old") {
         backend_aarch64::set_fast_kquant(false);

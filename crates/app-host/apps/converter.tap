@@ -1,0 +1,60 @@
+app "Converter"
+uses storage
+
+state amount = "1"
+state group = "Length"
+state unit = "km"
+state units = {"Length": ["km", "mi", "m", "ft", "cm", "in"], "Weight": ["kg", "lb", "g", "oz"], "Volume": ["l", "gal", "ml", "cup"], "Temp": ["C", "F", "K"]}
+state factor = {"km": 1000, "mi": 1609.344, "m": 1, "ft": 0.3048, "cm": 0.01, "in": 0.0254, "kg": 1000, "lb": 453.59237, "g": 1, "oz": 28.349523125, "l": 1000, "gal": 3785.411784, "ml": 1, "cup": 236.5882365}
+
+fn convert(value, from, to):
+    if group == "Temp":
+        celsius = value
+        if from == "F":
+            celsius = (value - 32) * 5 / 9
+        if from == "K":
+            celsius = value - 273.15
+        if to == "F":
+            return celsius * 9 / 5 + 32
+        if to == "K":
+            return celsius + 273.15
+        return celsius
+    return value * factor[from] / factor[to]
+
+view:
+    row:
+        for name in keys(units):
+            if name == group:
+                button(name, kind, color="accent")
+            else:
+                button(name, kind)
+    input(amount, hint="amount")
+    row:
+        for each in units[group]:
+            if each == unit:
+                button(each, choose, color="accent")
+            else:
+                button(each, choose)
+    value = num(amount)
+    if value == none:
+        text("Type a number to convert.", color="bad")
+    else:
+        rows = []
+        for each in units[group]:
+            if each != unit:
+                rows = append(rows, [str(round(convert(value, unit, each), 4)), each])
+        card(title=amount + " " + unit + " is"):
+            table(rows)
+
+on kind(name):
+    group = name
+    unit = units[name][0]
+
+on choose(name):
+    unit = name
+
+test "freezing":
+    tap("Temp")
+    enter(amount, "0")
+    expect(convert(0, "C", "F") == 32)
+    expect(convert(212, "F", "C") == 100)

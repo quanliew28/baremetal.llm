@@ -136,6 +136,7 @@ fn tui_settings_dto_round_trips_through_both_records() {
         output_tokens: 32,
         stop_at_eos: false,
         ui_enabled: false,
+        screen_minutes: 15,
     };
     let (settings, prefs) = dto.to_persisted();
     assert_eq!(dto.sampler_config(), settings.to_sampler_config());

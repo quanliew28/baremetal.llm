@@ -27,3 +27,53 @@ private-ipv4	crates/web-chat/tests/page.rs	fixed address of the phone's own USB 
 private-ipv4	docs/lfm3/REPORT.md	fixed address of the phone's own USB network, the same on every phone
 email	tests/vectors/lfm3_tokenizer.json	reserved example.com address as tokenizer input
 email	tools/lfm3/tok_vectors.py	reserved example.com address as tokenizer input
+
+# USB files: the fixed addresses of the phone's own USB link, the same on every phone.
+gitleaks:curl-auth-user	docs/usb-files/WEBDAV.md	usage example with the placeholder CODE
+private-ipv4	crates/tui/src/app/tests/files.rs	fixed address of the USB link between phone and computer
+private-ipv4	crates/web-chat/examples/dav_server.rs	fixed address of the USB link between phone and computer
+private-ipv4	crates/web-chat/tests/big.rs	fixed address of the USB link between phone and computer
+private-ipv4	crates/web-chat/tests/common/mod.rs	fixed address of the USB link between phone and computer
+private-ipv4	crates/web-chat/tests/dav_disk.rs	fixed address of the USB link between phone and computer
+private-ipv4	crates/web-chat/tests/matrix.rs	fixed address of the USB link between phone and computer
+private-ipv4	crates/web-chat/tests/dav.rs	fixed address of the USB link between phone and computer
+private-ipv4	crates/web-chat/tests/files.rs	fixed address of the USB link between phone and computer
+private-ipv4	crates/web-chat/tests/verify_http.rs	fixed address of the USB link between phone and computer
+private-ipv4	docs/USB-FILES.md	fixed address of the USB link between phone and computer
+private-ipv4	docs/usb-files/HTTP-API.md	fixed address of the USB link between phone and computer
+private-ipv4	docs/usb-files/MODELS.md	fixed address of the USB link between phone and computer
+private-ipv4	docs/usb-files/WEBDAV.md	fixed address of the USB link between phone and computer
+private-ipv4	tools/phase29/combined.sh	fixed address of the USB link between phone and computer
+private-ipv4	tools/phase29/replug.sh	fixed address of the USB link between phone and computer
+email	crates/net-fetch/src/manager.rs	made-up login at the reserved name a.example
+email	crates/net-tls/ring-asm/sha256-armv8-linux64.S	address of the published author of OpenSSL's assembly
+email	crates/net-tls/ring-asm/sha512-armv8-linux64.S	address of the published author of OpenSSL's assembly
+private-ipv4	crates/net-fetch/src/manager.rs	the phone's fixed USB address or a made-up example network, no real one
+private-ipv4	crates/net-http/src/redirect/tests.rs	the phone's fixed USB address or a made-up example network, no real one
+private-ipv4	crates/net-http/src/url/tests.rs	the phone's fixed USB address or a made-up example network, no real one
+private-ipv4	crates/openai-api/tests/client.rs	the phone's fixed USB address or a made-up example network, no real one
+private-ipv4	crates/web-chat/src/net/config.rs	the phone's fixed USB address or a made-up example network, no real one
+private-ipv4	crates/web-chat/tests/net.rs	the phone's fixed USB address or a made-up example network, no real one
+private-ipv4	crates/web-chat/tests/v1.rs	the phone's fixed USB address or a made-up example network, no real one
+private-ipv4	docs/phase36/CONTRACTS.md	the phone's fixed USB address or a made-up example network, no real one
+private-ipv4	docs/phase36/NETWORK-ARCHITECTURE.md	the phone's fixed USB address or a made-up example network, no real one
+private-ipv4	docs/phase36/OPENAI-API.md	the phone's fixed USB address or a made-up example network, no real one
+private-ipv4	docs/phase36/REVIEW.md	the phone's fixed USB address or a made-up example network, no real one
+private-ipv4	docs/phase36/ROUTING.md	the phone's fixed USB address or a made-up example network, no real one
+private-ipv4	docs/phase36/USB-INTERNET.md	the phone's fixed USB address or a made-up example network, no real one
+private-ipv4	docs/phase37/MICROPHONE-BRIDGE.md	the phone's fixed USB address or a made-up example network, no real one
+private-ipv4	docs/phase37/REVIEW-SOFTWARE.md	the phone's fixed USB address or a made-up example network, no real one
+private-ipv4	tools/companion/companion.py	the phone's fixed USB address or a made-up example network, no real one
+private-ipv4	tools/companion/test_companion.py	the phone's fixed USB address or a made-up example network, no real one
+private-ipv4	tools/phase36/openai_client.py	the phone's fixed USB address or a made-up example network, no real one
+private-ipv4	tools/phase36/relay.py	the phone's fixed USB address or a made-up example network, no real one
+private-ipv4	docs/phase36/FINAL-REPORT.md	the phone's fixed USB address or a made-up example network, no real one
+
+# Wi-Fi: the LLC header of an injected A-MSDU read as an address, and example addresses.
+mac-address	docs/wifi/DATA.md	fixed protocol bytes named in CVE-2020-24588, not a device address
+mac-address	docs/wifi/REVIEW.md	fixed protocol bytes named in CVE-2020-24588, not a device address
+private-ipv4	docs/wifi/REVIEW.md	the USB cable's own fixed subnet in an example
+private-ipv4	crates/web-chat/tests/wifi.rs	made-up lease of a simulated access point
+private-ipv4	docs/phase41/README.md	documented fixed USB phone address
+private-ipv4	tools/phase41/pool.py	RFC1918 network bounds and protocol-defined USB Host
+private-ipv4	tools/phase41/test_pool.py	synthetic address validation cases and fixed USB Host

@@ -41,7 +41,7 @@ pub fn requested(bootargs: Option<&str>) -> bool {
 fn ufs_read(off: usize) -> u32 {
     // SAFETY: the UFSHCI window (0x01d84000 + 0x3000) is in the Device
     // identity map; aligned 32-bit loads of documented readable registers.
-    unsafe { ((ALIOTH_UFSHCI_BASE + off) as *const u32).read_volatile() }
+    unsafe { crate::mmio::read32(ALIOTH_UFSHCI_BASE + off) }
 }
 
 /// Prints the snapshot. Read-only.

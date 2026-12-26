@@ -104,7 +104,7 @@ static mut RAILS_VOTED: bool = false;
 fn vote_touch_rails() -> Result<(), rpmh::RpmhError> {
     // SAFETY: the apps RSC DRV-2 window is device MMIO in the default
     // Device-nGnRE low mapping; the version register is read-only.
-    let id = unsafe { (rpmh::ALIOTH_APPS_RSC_DRV2 as *const u32).read_volatile() };
+    let id = unsafe { crate::mmio::read32(rpmh::ALIOTH_APPS_RSC_DRV2) };
     let layout = rpmh::RscLayout::for_version(id)?;
     let cmd_db = |off: usize| -> u8 {
         // SAFETY: `off` is bounds-checked by `cmd_db_lookup` against the
@@ -121,9 +121,9 @@ fn vote_touch_rails() -> Result<(), rpmh::RpmhError> {
     let tcs = rpmh::ALIOTH_APPS_RSC_DRV2 + rpmh::ALIOTH_TCS_OFFSET;
     // SAFETY: TCS registers of the apps RSC (device MMIO); only the first
     // ACTIVE TCS is used and `send_active` refuses it if already in use.
-    let read = |off: usize| unsafe { ((tcs + off) as *const u32).read_volatile() };
+    let read = |off: usize| unsafe { crate::mmio::read32(tcs + off) };
     // SAFETY: same TCS window and single-owner contract as `read`.
-    let write = |off: usize, v: u32| unsafe { ((tcs + off) as *mut u32).write_volatile(v) };
+    let write = |off: usize, v: u32| unsafe { crate::mmio::write32(tcs + off, v) };
     for (resource, millivolts) in [(vdd, 3000), (vio, 1800)] {
         rpmh::send_active(
             layout,

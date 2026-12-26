@@ -69,6 +69,9 @@ pub struct LoadedModel {
 }
 
 impl LoadedModel {
+    pub(crate) fn from_parts(buf: Vec<u8>, off: usize, len: usize) -> Self {
+        Self { buf, off, len }
+    }
     pub fn bytes(&self) -> &[u8] {
         &self.buf[self.off..self.off + self.len]
     }
@@ -172,6 +175,9 @@ pub struct LoadedShards {
 }
 
 impl LoadedShards {
+    pub(crate) fn from_models(shards: Vec<LoadedModel>) -> Self {
+        Self { shards }
+    }
     /// 1-shard view of an already loaded single-file model.
     pub fn from_single(model: LoadedModel) -> Self {
         Self {
@@ -232,7 +238,9 @@ impl From<GgufError> for ModelError {
             }
             GgufError::UnsupportedArchitecture => Self::BadTensor("architecture"),
             GgufError::MissingTensor => Self::BadTensor("missing tensor"),
-            GgufError::InvalidConfig(k) => Self::BadTensor(k),
+            GgufError::InvalidConfig(k) | GgufError::OutOfRange { key: k, .. } => {
+                Self::BadTensor(k)
+            }
             GgufError::InvalidSplit(r) => Self::Split(r),
             GgufError::AllocFailed => Self::AllocFailed { needed: 0 },
         }

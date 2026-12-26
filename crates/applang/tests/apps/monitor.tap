@@ -1,0 +1,43 @@
+app "Monitor"
+uses telemetry, time
+
+state temperatures = []
+state charge = 0
+state used = 0
+state total = 1
+state ticks = 0
+
+fn keep(values, value):
+    values = append(values, value)
+    while len(values) > 60:
+        values = slice(values, 1)
+    return values
+
+view:
+    title("System")
+    table([["battery", str(charge) + " %"], ["memory", str(used) + " / " + str(total)]])
+    progress(used / total)
+    chart(temperatures, kind="line")
+    if len(temperatures) > 0:
+        text("now " + str(temperatures[-1]), color="good")
+    gap()
+    button("Measure", measure)
+
+on tick():
+    ticks += 1
+    if ticks % 10 == 0:
+        measure()
+
+on measure():
+    temperatures = keep(temperatures, temperature())
+    charge = battery()
+    used = memory_used()
+    total = max(memory_total(), 1)
+
+test "keeps sixty":
+    values = []
+    for i in range(70):
+        values = keep(values, i)
+    expect(len(values) == 60)
+    expect(values[0] == 10)
+    expect(sum([1, 2, 3]) == 6)

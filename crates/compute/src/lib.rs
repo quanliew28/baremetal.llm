@@ -48,6 +48,10 @@ pub enum GgmlType {
     F32,
     F16,
     Q4_0,
+    /// 4-bit affine in blocks of `QK` ([`Q4_1_BLOCK_BYTES`]): a scale and a
+    /// minimum per block. Pairs with `Q8_0` activations. Common "Q4_0" files
+    /// hold a few tensors of it.
+    Q4_1,
     Q8_0,
     /// Internal layout, never read from a GGUF: GGUF `Q4_0` rows repacked in
     /// groups of four (see [`repack_q4_0x4`]). Same bytes per row and per
@@ -110,7 +114,10 @@ impl GgmlType {
     /// Whether matvec/matmul over this type consume Q8_0-quantized
     /// activations (only the legacy `QK = 32` quantized layouts).
     pub const fn is_q8_activated(self) -> bool {
-        matches!(self, Self::Q4_0 | Self::Q8_0 | Self::Q4_0x4 | Self::Q8_0x4)
+        matches!(
+            self,
+            Self::Q4_0 | Self::Q4_1 | Self::Q8_0 | Self::Q4_0x4 | Self::Q8_0x4
+        )
     }
     /// Whether matvec/matmul over this type consume Q8_K-quantized
     /// activations (`QK_K = 256` super-blocks).
@@ -132,7 +139,9 @@ impl GgmlType {
     pub const fn activation_kind(self) -> Option<ActivationKind> {
         match self {
             Self::F32 | Self::F16 => None,
-            Self::Q4_0 | Self::Q8_0 | Self::Q4_0x4 | Self::Q8_0x4 => Some(ActivationKind::Q8_0),
+            Self::Q4_0 | Self::Q4_1 | Self::Q8_0 | Self::Q4_0x4 | Self::Q8_0x4 => {
+                Some(ActivationKind::Q8_0)
+            }
             Self::Q4_K
             | Self::Q5_K
             | Self::Q6_K
@@ -149,6 +158,7 @@ impl GgmlType {
             0 => Some(Self::F32),
             1 => Some(Self::F16),
             2 => Some(Self::Q4_0),
+            3 => Some(Self::Q4_1),
             8 => Some(Self::Q8_0),
             10 => Some(Self::Q2_K),
             11 => Some(Self::Q3_K),
@@ -165,6 +175,7 @@ impl GgmlType {
             Self::F16 => 1,
             // The data is GGUF Q4_0, only reordered.
             Self::Q4_0 | Self::Q4_0x4 => 2,
+            Self::Q4_1 => 3,
             Self::Q8_0 | Self::Q8_0x4 => 8,
             Self::Q4_K | Self::Q4_Kx4 => 12,
             Self::Q5_K => 13,
@@ -179,6 +190,7 @@ impl GgmlType {
             Self::F32 => "F32",
             Self::F16 => "F16",
             Self::Q4_0 => "Q4_0",
+            Self::Q4_1 => "Q4_1",
             Self::Q8_0 => "Q8_0",
             Self::Q4_0x4 => "Q4_0x4",
             Self::Q8_0x4 => "Q8_0x4",
@@ -196,7 +208,7 @@ impl GgmlType {
     pub const fn block_elems(self) -> usize {
         match self {
             Self::F32 | Self::F16 => 1,
-            Self::Q4_0 | Self::Q8_0 | Self::Q4_0x4 | Self::Q8_0x4 => QK,
+            Self::Q4_0 | Self::Q4_1 | Self::Q8_0 | Self::Q4_0x4 | Self::Q8_0x4 => QK,
             Self::Q4_K
             | Self::Q5_K
             | Self::Q6_K
@@ -213,6 +225,7 @@ impl GgmlType {
             Self::F32 => 4,
             Self::F16 => 2,
             Self::Q4_0 | Self::Q4_0x4 => Q4_0_BLOCK_BYTES,
+            Self::Q4_1 => Q4_1_BLOCK_BYTES,
             Self::Q8_0 | Self::Q8_0x4 => Q8_0_BLOCK_BYTES,
             Self::Q4_K | Self::Q4_Kx4 => Q4_K_BLOCK_BYTES,
             Self::Q5_K => Q5_K_BLOCK_BYTES,
@@ -240,6 +253,9 @@ pub const Q8_0_BLOCK_BYTES: usize = 2 + QK;
 /// `Q4_0`: `f16 d` + `u8 qs[16]`; element `i < 16` is `(qs[i] & 0xF) - 8`,
 /// element `i + 16` is `(qs[i] >> 4) - 8`; value = `d * q`.
 pub const Q4_0_BLOCK_BYTES: usize = 2 + QK / 2;
+/// `Q4_1`: `f16 d` + `f16 min` + `u8 qs[16]`; element `i < 16` is `qs[i] &
+/// 0xF`, element `i + 16` is `qs[i] >> 4`; value = `d * q + min`.
+pub const Q4_1_BLOCK_BYTES: usize = 4 + QK / 2;
 
 /// Elements per K-quant super-block.
 pub const QK_K: usize = 256;
@@ -1598,6 +1614,20 @@ pub fn dequantize_row(ty: GgmlType, src: &[u8], out: &mut [f32]) {
                     let q = blk[2 + j];
                     o[j] = d * f32::from((q & 0x0F) as i8 - 8);
                     o[j + QK / 2] = d * f32::from((q >> 4) as i8 - 8);
+                }
+            }
+        }
+        GgmlType::Q4_1 => {
+            for (blk, o) in src
+                .chunks_exact(Q4_1_BLOCK_BYTES)
+                .zip(out.chunks_exact_mut(QK))
+            {
+                let d = f16::f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                let min = f16::f16_to_f32(u16::from_le_bytes([blk[2], blk[3]]));
+                for j in 0..QK / 2 {
+                    let q = blk[4 + j];
+                    o[j] = d * f32::from(q & 0x0F) + min;
+                    o[j + QK / 2] = d * f32::from(q >> 4) + min;
                 }
             }
         }

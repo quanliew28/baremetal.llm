@@ -1,0 +1,32 @@
+app "Calculator"
+uses storage
+
+state shown = ""
+state history = []
+
+fn solve(text):
+    return str(calc(text))
+
+view:
+    text(shown, size="large")
+    grid(4):
+        buttons("7 8 9 / 4 5 6 * 1 2 3 - 0 . = +", press)
+        button("C", clear)
+    list(history)
+
+on press(key):
+    if key == "=":
+        history = append(history, shown + " = " + solve(shown))
+        shown = solve(shown)
+    else:
+        shown = shown + key
+
+on clear():
+    shown = ""
+
+test "adds":
+    tap("2")
+    tap("+")
+    tap("3")
+    tap("=")
+    expect(shown == "5")

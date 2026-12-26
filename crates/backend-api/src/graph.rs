@@ -281,7 +281,7 @@ fn validate_matrix(weight_ty: DType, rows: u32, cols: u32) -> Result<(), Backend
     }
     if matches!(
         weight_ty,
-        DType::Q4_0 | DType::Q8_0 | DType::Q4_0x4 | DType::Q8_0x4
+        DType::Q4_0 | DType::Q4_1 | DType::Q8_0 | DType::Q4_0x4 | DType::Q8_0x4
     ) && !cols.is_multiple_of(32)
     {
         return Err(BackendError::InvalidArgument(
@@ -308,7 +308,7 @@ pub fn validate_graph(graph: &OpGraph<'_>) -> Result<(), BackendError> {
             GraphOp::MatVec { weight_ty, q8, .. } | GraphOp::MatMul { weight_ty, q8, .. } => {
                 if (matches!(
                     weight_ty,
-                    DType::Q4_0 | DType::Q8_0 | DType::Q4_0x4 | DType::Q8_0x4
+                    DType::Q4_0 | DType::Q4_1 | DType::Q8_0 | DType::Q4_0x4 | DType::Q8_0x4
                 ) || weight_ty.is_q8_k_activated())
                     && q8.is_none()
                 {

@@ -1,0 +1,10 @@
+PASS	bakery	0	bakery-00		2 replies, 0 refused, 73 tokens, 3.2 s	- original expect state loaves 100 / tap Bake / expect state loaves 102
+PASS	garden	0	garden-00		2 replies, 0 refused, 69 tokens, 4.5 s	- original expect state seeds 101 / tap Plant / expect state seeds 99
+PASS	library	0	library-00		2 replies, 0 refused, 68 tokens, 4.2 s	- original expect state books 102 / tap Return / expect state books 106
+PASS	bus	0	bus-00		2 replies, 0 refused, 68 tokens, 4.3 s	- original expect state passengers 103 / tap Board / expect state passengers 108
+PASS	robot	0	robot-00		2 replies, 0 refused, 68 tokens, 4.3 s	- original expect state power 104 / tap Charge / expect state power 110
+PASS	hike	0	hike-00		2 replies, 0 refused, 72 tokens, 4.5 s	- original expect state altitude 105 / tap Climb / expect state altitude 112
+FAIL	arcade	0	arcade-00	trusted test "arcade-00": step 3: the view does not show "114"	2 replies, 0 refused, 69 tokens, 5.2 s	- original expect state tickets 106 / tap Win / expect state tickets 98
+PASS	warehouse	0	warehouse-00		2 replies, 0 refused, 69 tokens, 4.3 s	- original expect state units 107 / tap Receive / expect state units 116
+PASS	pond	0	pond-00		2 replies, 0 refused, 75 tokens, 4.4 s	- original expect state litres 108 / tap Pour / expect state litres 110
+FAIL	hotel	0	hotel-00	trusted test "hotel-00": step 6: there is no button "Book"	2 replies, 0 refused, 70 tokens, 4.4 s	- original expect state rooms 109 / tap Rooms / expect state rooms 104

@@ -42,3 +42,4 @@ pub use event::{
 pub use ring::ByteRing;
 pub use setup::{Recipient, RequestType, SetupPacket};
 pub use trb::{Trb, TrbType, TRB_STATUS_SETUP_PENDING};
+pub mod msc;

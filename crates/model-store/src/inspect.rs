@@ -14,7 +14,8 @@ use alloc::vec::Vec;
 use compute::GgmlType;
 use model_format::lfm3::Lfm3Config;
 use model_format::{
-    hadamard, qwen35_config_from_header, GgufError, MetaArray, MetaValue, TensorHeader,
+    granite_moe_config_from_header, hadamard, llama_config_from_header, qwen35_config_from_header,
+    shapes, GgufError, MetaArray, MetaValue, TensorHeader,
 };
 use storage_api::FileStore;
 
@@ -32,6 +33,12 @@ pub struct InspectLimits {
     /// [`MAX_READ_WINDOW`]).
     pub chunk: usize,
 }
+
+/// [`ModelInfo::unsupported_reason`] for a tensor type the engine lacks. It
+/// needs no file but the one that has the tensor.
+pub const UNSUPPORTED_TYPE: &str = "tensor type not supported by this engine";
+/// The same for the architecture.
+pub const UNSUPPORTED_ARCH: &str = "unsupported architecture";
 
 /// Upper bound for the inspection read window.
 const MAX_READ_WINDOW: usize = 64 * 1024;
@@ -637,7 +644,6 @@ fn read_value(
 /// layouts (`ggml-common.h` block structs: facts only).
 fn foreign_type(id: u32) -> Option<(&'static str, u64, u64)> {
     Some(match id {
-        3 => ("Q4_1", 32, 20),
         6 => ("Q5_0", 32, 22),
         7 => ("Q5_1", 32, 24),
         9 => ("Q8_1", 32, 36),
@@ -733,7 +739,40 @@ fn rotation_support(
         .saturating_add(512))
 }
 
-fn inspect(src: &mut dyn ReadAt, lim: &InspectLimits) -> Result<ModelInfo, ModelError> {
+/// The loader's checks on types: values it reads as `f32`, the LFM3
+/// convolution kernels, the Granite MoE activations and the Q8_0/Q8_K mix.
+fn type_refusal(
+    tensors: &[(String, [u64; 4], u32)],
+    types: &[u32],
+    arch: Option<&str>,
+) -> Option<GgufError> {
+    let (mut q8, mut q8_k) = (false, false);
+    for ((name, _, n_dims), &id) in tensors.iter().zip(types) {
+        let ty = GgmlType::from_id(id)?;
+        let unsupported = Some(GgufError::UnsupportedTensorType { ggml_type: id });
+        if *n_dims == 1 && ty != GgmlType::F32 {
+            return unsupported;
+        }
+        if name.ends_with("shortconv.conv.weight") && !matches!(ty, GgmlType::F32 | GgmlType::F16) {
+            return unsupported;
+        }
+        if arch == Some("granitemoe") && ty.is_q8_k_activated() {
+            return unsupported;
+        }
+        // Expert stacks are read in four types only.
+        if *n_dims == 3 && ty == GgmlType::Q4_1 {
+            return unsupported;
+        }
+        q8 |= ty.is_q8_activated();
+        q8_k |= ty.is_q8_k_activated();
+    }
+    // LFM3 quantizes each input to what its own matrices need.
+    (q8 && q8_k && arch != Some("lfm3")).then_some(GgufError::InvalidConfig(
+        "mixed Q8_0 and Q8_K quantized weights are not supported",
+    ))
+}
+
+pub(crate) fn inspect(src: &mut dyn ReadAt, lim: &InspectLimits) -> Result<ModelInfo, ModelError> {
     let file_size = src.size()?;
     let window = ReadWindow::new(src, lim.chunk.clamp(1, MAX_READ_WINDOW))?;
     let mut w = Win {
@@ -788,11 +827,17 @@ fn inspect(src: &mut dyn ReadAt, lim: &InspectLimits) -> Result<ModelInfo, Model
         let keep_string = is_rotation
             || matches!(
                 key.as_str(),
-                "general.name" | "general.architecture" | "tokenizer.ggml.model"
+                "general.name"
+                    | "general.architecture"
+                    | "tokenizer.ggml.model"
+                    | "llama.rope.scaling.type"
+                    | "granitemoe.rope.scaling.type"
             );
         let keep_qwen = is_rotation
             || key.starts_with("qwen35.")
             || key.starts_with("lfm3.")
+            || key.starts_with("llama.")
+            || key.starts_with("granitemoe.")
             || key == "general.architecture"
             || key == "tokenizer.ggml.tokens";
         let v = read_value(&mut w, lim, keep_string, keep_qwen, is_rotation)?;
@@ -869,6 +914,9 @@ fn inspect(src: &mut dyn ReadAt, lim: &InspectLimits) -> Result<ModelInfo, Model
     }
     let qwen35_arch = arch.as_deref() == Some("qwen35");
     let lfm3_arch = arch.as_deref() == Some("lfm3");
+    let llama_arch = arch.as_deref() == Some("llama");
+    let granite_arch = arch.as_deref() == Some("granitemoe");
+    let known_arch = qwen35_arch || lfm3_arch || llama_arch || granite_arch;
 
     let mut params = 0u64;
     let mut by_type: Vec<(u32, &'static str, u64)> = Vec::new(); // (id, name, bytes)
@@ -882,7 +930,7 @@ fn inspect(src: &mut dyn ReadAt, lim: &InspectLimits) -> Result<ModelInfo, Model
         if l > lim.max_string_len {
             return Err(ModelError::Limit("string_len"));
         }
-        let tensor_name = if qwen35_arch || lfm3_arch {
+        let tensor_name = if known_arch {
             let len = usize::try_from(l).map_err(|_| ModelError::Limit("string_len"))?;
             let bytes = w.read_bytes_vec(len)?;
             Some(String::from_utf8(bytes).map_err(|_| ModelError::InvalidUtf8)?)
@@ -1005,7 +1053,9 @@ fn inspect(src: &mut dyn ReadAt, lim: &InspectLimits) -> Result<ModelInfo, Model
     let mut qwen_cfg = None;
     let mut lfm3_cfg = None;
     let mut rotation = Ok(None);
-    if qwen35_arch || lfm3_arch {
+    // Why the config or the tensors would make `Model::load` refuse.
+    let mut refusal: Option<GgufError> = None;
+    if known_arch {
         let mut metas: Vec<(&str, MetaValue)> = Vec::new();
         for m in &qwen_meta {
             let value = if let Some(s) = &m.str_val {
@@ -1042,13 +1092,37 @@ fn inspect(src: &mut dyn ReadAt, lim: &InspectLimits) -> Result<ModelInfo, Model
                 n_dims: *n_dims,
             })
             .collect();
+        let shape_of = |name: &str| {
+            qwen_tensors
+                .iter()
+                .zip(&qwen_types)
+                .find(|((n, _, _), _)| n == name)
+                .map(|((_, dims, n_dims), ty)| (*dims, *n_dims, *ty))
+        };
         if lfm3_arch {
-            lfm3_cfg = Lfm3Config::from_header(&metas, &headers).ok();
-            if has_rotation {
-                rotation = Err("prism.hadamard: unsupported architecture");
+            match Lfm3Config::from_header(&metas, &headers) {
+                Ok(cfg) => lfm3_cfg = Some(cfg),
+                Err(e) => refusal = Some(e),
             }
+        } else if qwen35_arch {
+            match qwen35_config_from_header(&metas, &headers) {
+                Ok(cfg) => qwen_cfg = Some(cfg),
+                Err(e) => refusal = Some(e),
+            }
+        } else if llama_arch {
+            refusal = llama_config_from_header(&metas, &headers)
+                .and_then(|cfg| shapes::check_llama(&cfg, &shape_of))
+                .err();
         } else {
-            qwen_cfg = qwen35_config_from_header(&metas, &headers).ok();
+            refusal = granite_moe_config_from_header(&metas, &headers)
+                .and_then(|cfg| shapes::check_granite_moe(&cfg, &shape_of))
+                .err();
+        }
+        if refusal.is_none() {
+            refusal = type_refusal(&qwen_tensors, &qwen_types, arch.as_deref());
+        }
+        if has_rotation && !qwen35_arch {
+            rotation = Err("prism.hadamard: unsupported architecture");
         }
         if let (true, Some(cfg)) = (has_rotation, qwen_cfg.as_ref()) {
             rotation = rotation_support(&metas, &headers, &qwen_types, cfg.n_layers).map(Some);
@@ -1057,27 +1131,19 @@ fn inspect(src: &mut dyn ReadAt, lim: &InspectLimits) -> Result<ModelInfo, Model
         rotation = Err("prism.hadamard: unsupported architecture");
     }
 
-    let (supported, unsupported_reason) = if qwen35_arch || lfm3_arch {
-        if !runnable_types {
-            (false, Some("tensor type not supported by this engine"))
-        } else if qwen35_arch && qwen_cfg.is_none() {
-            (false, Some("invalid qwen35 config"))
-        } else if lfm3_arch && lfm3_cfg.is_none() {
-            (false, Some("invalid lfm3 config"))
-        } else if let Err(reason) = rotation {
-            (false, Some(reason))
-        } else {
-            (true, None)
-        }
-    } else if let Err(reason) = rotation {
-        (false, Some(reason))
-    } else if arch.as_deref() != Some("llama") {
-        (false, Some("architecture is not llama"))
-    } else if !runnable_types {
-        (false, Some("tensor type not supported by this engine"))
+    // In the order `Model::load` refuses.
+    let why = if !runnable_types {
+        Some(UNSUPPORTED_TYPE)
+    } else if !known_arch {
+        Some(UNSUPPORTED_ARCH)
+    } else if let (false, Err(reason)) = (qwen35_arch, rotation) {
+        Some(reason)
+    } else if let Some(e) = refusal {
+        Some(e.reason())
     } else {
-        (true, None)
+        rotation.err()
     };
+    let (supported, unsupported_reason) = (why.is_none(), why);
     let rotation_bytes = rotation.ok().flatten();
     let mut context_len = pick(".context_length");
     let mut embedding = pick(".embedding_length");

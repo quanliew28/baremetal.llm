@@ -1,0 +1,3 @@
+# expect: 2 syntax must name the app
+view:
+    gap()

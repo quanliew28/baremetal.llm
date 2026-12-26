@@ -1,0 +1,3 @@
+# expect: 1 syntax no `view:`
+app "A"
+state a = 1

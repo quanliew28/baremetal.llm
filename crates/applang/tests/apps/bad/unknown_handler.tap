@@ -1,0 +1,7 @@
+# expect: 4 unknown-name did you mean `clear`?
+app "A"
+view:
+    button("C", claer)
+
+on clear():
+    pass

@@ -1,0 +1,45 @@
+app "Drawing"
+
+state x = 50
+state y = 30
+state dots = []
+state name = "Sun"
+
+view:
+    canvas(60):
+        rect(0, 0, 100, 60, color="dim")
+        circle(x, y, 8, "warn")
+        for i in range(8):
+            angle = i * pi() / 4
+            line(x, y, x + 14 * cos(angle), y + 14 * sin(angle), color="warn")
+        for dot in dots:
+            circle(dot[0], dot[1], 1)
+        label(x - 4, y + 20, upper(name))
+    row:
+        button("left", move)
+        button("right", move)
+        button("up", move)
+        button("down", move)
+    button("dot", mark)
+
+on move(way):
+    if way == "left":
+        x -= 5
+    elif way == "right":
+        x += 5
+    elif way == "up":
+        y -= 5
+    else:
+        y += 5
+    x = min(max(x, 0), 100)
+    y = min(max(y, 0), 60)
+
+on mark():
+    dots = append(dots, [x, y])
+
+test "moves":
+    tap("left")
+    tap("up")
+    tap("dot")
+    expect(x == 45 and y == 25)
+    expect(dots == [[45, 25]])

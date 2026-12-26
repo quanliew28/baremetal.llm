@@ -39,6 +39,9 @@ pub enum Fault {
     NoMaxClock,
     /// Submission n completes normally but one output word is wrong.
     WrongWord(u64),
+    /// The GPU is reset during the n-th submission: it never completes and
+    /// what the arena held is gone.
+    Reset(u64),
     /// The n-th submission is refused and nothing runs, as by a speed vote.
     Refused(u64),
     /// The n-th submission completes too hot and without its fence word.
@@ -49,6 +52,12 @@ pub enum Fault {
 
 #[derive(Debug)]
 pub struct Sim {
+    /// Submissions by weight ([`Device::pace_weight`]), 8 and more together.
+    /// Of a fixed size: tests count the heap.
+    pub weights: [u64; 9],
+    weight: u32,
+    /// The bytes of its arena; `None`: no limit.
+    pub room: Option<u64>,
     /// A submission timed out and may still be running.
     hung: bool,
     pub freed: u64,
@@ -82,10 +91,15 @@ struct Args {
 impl Sim {
     pub fn new(fault: Fault) -> Sim {
         Sim {
+            weights: [0; 9],
+            weight: 1,
+            room: None,
             hung: false,
             freed: 0,
             pending: None,
-            buffers: Vec::new(),
+            // More than any test makes, so that the list never grows while a
+            // test counts the heap.
+            buffers: Vec::with_capacity(512),
             fault,
             submissions: 0,
             allocs: 0,
@@ -365,6 +379,12 @@ impl Sim {
         if matches!(self.fault, Fault::NoFence(k) | Fault::HotNoFence(k) if k == n) {
             return Ok(Duration::from_micros(100));
         }
+        if self.fault == Fault::Reset(n) {
+            for b in self.buffers.iter_mut() {
+                b.fill(0x5a5a_5a5a);
+            }
+            return Err("simulated reset".into());
+        }
         let before: Vec<Vec<u32>> = if matches!(self.fault, Fault::WrongWord(k) if k == n) {
             self.buffers.clone()
         } else {
@@ -403,6 +423,20 @@ impl Sim {
 
 impl Device for Sim {
     type Buf = usize;
+
+    fn free_bytes(&self) -> Option<u64> {
+        let used: u64 = self
+            .buffers
+            .iter()
+            .filter(|b| !b.is_empty())
+            .map(|b| (b.len() as u64 * 4).next_multiple_of(4096))
+            .sum();
+        Some(self.room.unwrap_or(1 << 40).saturating_sub(used))
+    }
+
+    fn pace_weight(&mut self, weight: u32) {
+        self.weight = weight;
+    }
 
     fn chip_id(&self) -> u32 {
         adreno::registers::A650_CHIP_ID
@@ -462,6 +496,8 @@ impl Device for Sim {
     fn begin(&mut self, ib: usize, dwords: usize) -> Result<(), String> {
         assert!(self.pending.is_none(), "submitted while running");
         assert!(!self.hung, "submitted to a hung GPU");
+        let weight = std::mem::replace(&mut self.weight, 1);
+        self.weights[weight.min(8) as usize] += 1;
         if self.fault == Fault::Refused(self.submissions + 1) {
             self.submissions += 1;
             return Err("simulated refused speed vote".into());

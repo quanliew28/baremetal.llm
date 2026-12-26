@@ -1,0 +1,10 @@
+app "Lift Floor"
+state floor = 3
+view:
+    text(floor)
+    button("Up", up)
+    button("Down", down)
+on up():
+    floor += 1
+on down():
+    floor -= 1

@@ -42,19 +42,39 @@ pub fn phase(phase: Phase) {
         crate::gpu_mode::rest();
     }
     #[cfg(feature = "alioth")]
+    record_model(match phase {
+        Phase::Idle => flight_recorder::ModelState::Idle,
+        Phase::Loading => flight_recorder::ModelState::Loading,
+        _ => flight_recorder::ModelState::Generating,
+    });
+    #[cfg(feature = "alioth")]
     crate::board::cpufreq::set_phase(phase);
     #[cfg(not(feature = "alioth"))]
     let _ = phase;
 }
 
+#[cfg(feature = "alioth")]
+fn record_model(state: flight_recorder::ModelState) {
+    if flight_recorder::RECORDER.model(state) {
+        platform_alioth::failsafe::note(flight_recorder::Kind::Model, state as u32);
+    }
+}
+
 /// Marks model loading until dropped, so that every way out of a load,
 /// errors included, returns the governor to idle.
 #[must_use = "dropping the marker ends the loading phase"]
-pub struct Loading(());
+pub struct Loading {
+    /// A load may keep the main loop from turning for a while.
+    #[cfg(feature = "alioth")]
+    _long: platform_alioth::failsafe::LongStep,
+}
 
 pub fn loading() -> Loading {
     phase(Phase::Loading);
-    Loading(())
+    Loading {
+        #[cfg(feature = "alioth")]
+        _long: platform_alioth::failsafe::long_step(),
+    }
 }
 
 impl Drop for Loading {

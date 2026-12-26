@@ -1,0 +1,61 @@
+app "Chart"
+uses ai, network
+
+state values = [3, 1, 4, 1, 5]
+state entry = ""
+state reply = ""
+state kind = "bar"
+state words = []
+
+view:
+    title("Chart")
+    chart(values, kind=kind)
+    table([["count", len(values)], ["sum", sum(values)], ["most", highest(values)]])
+    input(entry, hint="a number")
+    row:
+        button("Add", add)
+        button("Line", flip)
+        button("Ask", question)
+        button("Get", get)
+    text(reply)
+
+fn highest(items):
+    best = none
+    for item in items:
+        if best == none or item > best:
+            best = item
+    return best
+
+on add():
+    n = num(entry)
+    if n == none:
+        return
+    values = append(values, n)
+    entry = ""
+
+on flip():
+    if kind == "bar":
+        kind = "line"
+    else:
+        kind = "bar"
+
+on question():
+    ask("Describe " + str(values))
+
+on get():
+    fetch("example.com")
+
+on answer(text):
+    reply = text
+
+on fetched(text):
+    words = split(replace(lower(text), "\n", " "))
+    reply = str(len(words))
+
+test "adds":
+    enter(entry, "9")
+    tap("Add")
+    expect(highest(values) == 9)
+    expect(len(values) == 6)
+    tap("Line")
+    expect(kind == "line")

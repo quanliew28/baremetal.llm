@@ -1,0 +1,7 @@
+# expect: 7 syntax there are no methods
+app "A"
+state a = []
+view:
+    button("x", go)
+on go():
+    a.append(1)

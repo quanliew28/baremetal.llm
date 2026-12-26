@@ -1,0 +1,4 @@
+# expect: 4 unknown-name state name = ""
+app "A"
+view:
+    input(name)

@@ -1,0 +1,8 @@
+# `ring` (under `crates/net-tls`) has C and assembly to build for the bare
+# target. Clang does that on macOS and Linux alike, with no C library: the last
+# flag is `ring`'s own switch for building without `assert.h`.
+[env]
+CC_aarch64_unknown_none = "clang"
+CFLAGS_aarch64_unknown_none = "-ffreestanding -nostdlibinc -DRING_CORE_NOSTDLIBINC=1"
+# Apple's `ar` cannot archive ELF objects as it is.
+AR_aarch64_unknown_none = { value = "crates/net-tls/ar-elf.sh", relative = true }

@@ -6,18 +6,30 @@ license.workspace = true
 description = "The chat's web page over the phone's USB network card: addresses, HTTP and the pairing code"
 
 [dependencies]
+file-share = { path = "../file-share" }
+openai-api = { path = "../openai-api" }
+wlan = { path = "../wlan" }
 smoltcp = { version = "=0.14.0", default-features = false, features = [
     "alloc",
     "auto-icmp-echo-reply",
     "medium-ethernet",
     "proto-dhcpv4",
     "proto-ipv4",
+    "socket-dhcpv4",
     "socket-tcp",
     "socket-udp",
 ] }
 
 [dev-dependencies]
-smoltcp = { version = "=0.14.0", default-features = false, features = ["socket-dhcpv4"] }
+block-device = { path = "../block-device" }
+fs-exfat = { path = "../fs-exfat", features = ["image-builder"] }
+net-download = { path = "../net-download" }
+net-fetch = { path = "../net-fetch" }
+net-tls = { path = "../net-tls" }
+# For the model file that the download test fetches.
+compute.workspace = true
+model-format.workspace = true
+storage-api = { path = "../storage-api" }
 
 [lints]
 workspace = true

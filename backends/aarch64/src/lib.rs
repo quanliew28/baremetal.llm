@@ -101,6 +101,52 @@ pub fn x4_interleaved() -> bool {
     X4_INTERLEAVED.load(Ordering::Relaxed)
 }
 
+static FAST_EXP: AtomicBool = AtomicBool::new(true);
+
+/// Selects the shorter `exp` scaling in softmax and SwiGLU (the default), with
+/// the same results as the longer one.
+pub fn set_fast_exp(on: bool) {
+    FAST_EXP.store(on, Ordering::Relaxed);
+}
+
+/// Whether [`set_fast_exp`] left the shorter `exp` on.
+pub fn fast_exp() -> bool {
+    FAST_EXP.load(Ordering::Relaxed)
+}
+
+static SHARED_ATTENTION: AtomicBool = AtomicBool::new(true);
+
+/// Selects the binary16 K/V attention kernel that widens each block of rows
+/// once for its queries and takes two K rows a step (the default for heads that
+/// [`set_gemm_attention`] cannot take, or with that off), with the
+/// same results as the older one.
+pub fn set_shared_attention(on: bool) {
+    SHARED_ATTENTION.store(on, Ordering::Relaxed);
+}
+
+/// Whether [`set_shared_attention`] left the shared kernel on.
+pub fn shared_attention() -> bool {
+    SHARED_ATTENTION.load(Ordering::Relaxed)
+}
+
+static GEMM_ATTENTION: AtomicBool = AtomicBool::new(true);
+
+/// Selects the binary16 K/V attention kernel that keeps the queries in
+/// registers (the default), for
+/// [`attention_head_f16_batch`](Aarch64::attention_head_f16_batch) and the
+/// one-token [`attention_head_f16`](Aarch64::attention_head_f16) alike, so
+/// that a prompt gives the same bits however it is cut. Its rounding differs
+/// from the other kernels'. Heads it cannot take (not a multiple of 4, or
+/// over 128) keep theirs in both calls.
+pub fn set_gemm_attention(on: bool) {
+    GEMM_ATTENTION.store(on, Ordering::Relaxed);
+}
+
+/// Whether [`set_gemm_attention`] turned the register kernel on.
+pub fn gemm_attention() -> bool {
+    GEMM_ATTENTION.load(Ordering::Relaxed)
+}
+
 #[cfg(target_arch = "aarch64")]
 mod kquant_fast;
 #[cfg(target_arch = "aarch64")]
@@ -109,6 +155,8 @@ mod kquant_low;
 mod neon;
 #[cfg(target_arch = "aarch64")]
 pub mod probe;
+#[cfg(target_arch = "aarch64")]
+mod q4_1;
 #[cfg(target_arch = "aarch64")]
 mod ternary;
 #[cfg(target_arch = "aarch64")]
@@ -230,6 +278,18 @@ impl Backend for Aarch64 {
                     } else {
                         // SAFETY: `neon` is set; block lengths validated.
                         unsafe { neon::matvec_q4_0_neon(w, xq, rows, out) };
+                    }
+                    return;
+                }
+                GgmlType::Q4_1 => {
+                    let xq = x.q8.expect("quantized matvec requires q8 activation");
+                    assert_eq!(xq.len(), w.cols() / QK * Q8_0_BLOCK_BYTES);
+                    if self.dotprod() {
+                        // SAFETY: `neon` and `dotprod` are set; block lengths
+                        // were validated above and in `w`.
+                        unsafe { q4_1::matvec(w, xq, rows, out) };
+                    } else {
+                        backend_scalar::Scalar.matvec(w, x, rows, out);
                     }
                     return;
                 }
@@ -691,6 +751,17 @@ pub fn matmul(
                 }
                 return;
             }
+            GgmlType::Q4_1 if backend.dotprod() => {
+                let q = xq.expect("quantized matmul requires q8 activations");
+                for t in 0..tokens {
+                    let to = &mut out[t * row_count..(t + 1) * row_count];
+                    // SAFETY: `neon` + `dotprod` are set; shapes validated.
+                    unsafe { q4_1::matvec(w, &q[t * qrow..(t + 1) * qrow], rows.clone(), to) };
+                }
+                return;
+            }
+            // The scalar reference, below.
+            GgmlType::Q4_1 => {}
             GgmlType::Q4_0x4 if backend.dotprod() => {
                 let q = xq.expect("quantized matmul requires q8 activations");
                 // SAFETY: `neon` + `dotprod` are set; shapes validated above.
@@ -917,8 +988,11 @@ pub fn attention_head_f16(
     out: &mut [f32],
 ) {
     assert_eq!(q.len(), head_dim);
-    assert_eq!(k.len(), kv_len * head_dim);
-    assert_eq!(v.len(), kv_len * head_dim);
+    let elements = kv_len
+        .checked_mul(head_dim)
+        .expect("attention_head_f16: length overflow");
+    assert_eq!(k.len(), elements);
+    assert_eq!(v.len(), elements);
     assert!(scores.len() >= kv_len);
     assert_eq!(out.len(), head_dim);
     #[cfg(not(target_arch = "aarch64"))]
@@ -927,20 +1001,11 @@ pub fn attention_head_f16(
     if backend.fp16() && kv_len > 0 {
         // SAFETY: `neon` and `fp16` are set and shapes are validated above.
         unsafe {
-            neon::attention_head_f16_batch(
-                1,
-                q,
-                0,
-                k,
-                v,
-                &[kv_len],
-                head_dim,
-                scale,
-                scores,
-                0,
-                out,
-                0,
-            );
+            if gemm_attention() && neon::gemm_takes(head_dim) {
+                neon::attention_f16_gemm_one(q, k, v, kv_len, head_dim, scale, scores, out);
+                return;
+            }
+            neon::attention_f16_exact(1, q, 0, k, v, &[kv_len], head_dim, scale, scores, 0, out, 0);
         }
         return;
     }
@@ -948,7 +1013,8 @@ pub fn attention_head_f16(
 }
 
 /// F16-KV variant of [`attention_head_batch`]: each token's result is
-/// bit-identical to [`attention_head_f16`] on its own prefix.
+/// bit-identical to [`attention_head_f16`] on its own prefix, with either
+/// setting of [`set_gemm_attention`].
 #[allow(clippy::too_many_arguments)]
 pub fn attention_head_f16_batch(
     backend: &Aarch64,

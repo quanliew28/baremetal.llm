@@ -1,0 +1,4 @@
+# expect: 4 syntax no closing quote
+app "A"
+view:
+    text("abc)

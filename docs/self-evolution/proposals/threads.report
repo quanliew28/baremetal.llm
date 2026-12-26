@@ -1,0 +1,12 @@
+bmllm-report 1
+commit 852d5e1046f62d397aa21b5d92eb2594666a709f
+device hosted-macos
+model LFM3-Omni-2B-Q4_0
+evidence VERIFIED_HOST
+note development computer, not a phone; 10 cores, load 27.10 31.37 40.48; then 17.43 27.90 38.25
+measure prefill_rate mtok/s 107230 58470 5
+measure decode_rate mtok/s 27210 14670 5
+measure prefill_rate@workers2 mtok/s 53800 16400 5
+measure decode_rate@workers2 mtok/s 22350 11070 5
+measure prefill_rate@workers4 mtok/s 90550 20510 5
+measure decode_rate@workers4 mtok/s 28480 5440 5

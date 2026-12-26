@@ -154,13 +154,13 @@ impl Tsens {
     fn read_srot(&self, off: usize) -> u32 {
         // SAFETY: `srot_base + off` is a fixed register offset inside the
         // constructor's validated SROT window (4-byte aligned).
-        unsafe { ((self.srot_base + off) as *const u32).read_volatile() }
+        unsafe { crate::mmio::read32(self.srot_base + off) }
     }
 
     fn read_tm(&self, off: usize) -> u32 {
         // SAFETY: `tm_base + off` is a fixed register offset inside the
         // constructor's validated TM window (4-byte aligned, <= 0x1ff).
-        unsafe { ((self.tm_base + off) as *const u32).read_volatile() }
+        unsafe { crate::mmio::read32(self.tm_base + off) }
     }
 
     pub fn sensor_count(&self) -> u8 {

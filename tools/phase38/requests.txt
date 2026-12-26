@@ -1,0 +1,609 @@
+# Phase 38 development set. Related phrasings share tests. Never claim independent holdout accuracy.
+
+request p001 new new
+say Make a calculator for arithmetic
+tap 4
+tap *
+tap 5
+tap =
+expect text 20
+
+request p002 new new
+say I want a keypad to multiply two prices
+tap 4
+tap *
+tap 5
+tap =
+expect text 20
+
+request p003 new new
+say Work out products and sums
+tap 4
+tap *
+tap 5
+tap =
+expect text 20
+
+request p004 new new
+say Give me a basic pocket calculator
+tap 4
+tap *
+tap 5
+tap =
+expect text 20
+
+request p005 new new
+say Time my sprint with a stopwatch
+tap Start
+clock 8
+tap Stop
+expect text 8
+
+request p006 new new
+say Measure elapsed time at the track
+tap Start
+clock 8
+tap Stop
+expect text 8
+
+request p007 new new
+say Let me record laps on a run
+tap Start
+clock 8
+tap Stop
+expect text 8
+
+request p008 new new
+say Build a stopwatch for swimming practice
+tap Start
+clock 8
+tap Stop
+expect text 8
+
+request p009 new new
+say Make a countdown timer
+enter seconds 30
+tap Start
+clock 31
+tick 1
+expect text Time is up
+
+request p010 new new
+say Count down the seconds before launch
+enter seconds 30
+tap Start
+clock 31
+tick 1
+expect text Time is up
+
+request p011 new new
+say I need a timer with a slider
+enter seconds 30
+tap Start
+clock 31
+tick 1
+expect text Time is up
+
+request p012 new new
+say Time a short break and alert me at the end
+enter seconds 30
+tap Start
+clock 31
+tick 1
+expect text Time is up
+
+request p013 new new
+say Convert Celsius into Fahrenheit
+tap Temp
+expect text 33.8
+
+request p014 new new
+say Build a unit converter
+tap Temp
+expect text 33.8
+
+request p015 new new
+say How many degrees Fahrenheit is one Celsius?
+tap Temp
+expect text 33.8
+
+request p016 new new
+say Show weight and volume conversions plus temperatures
+tap Temp
+expect text 33.8
+
+request p017 new new
+say Make me a notebook
+enter draft "orchid"
+tap Add
+expect text orchid
+
+request p018 new new
+say I need somewhere to jot down short messages
+enter draft "orchid"
+tap Add
+expect text orchid
+
+request p019 new new
+say Remember my parking location in a note
+enter draft "orchid"
+tap Add
+expect text orchid
+
+request p020 new new
+say Give me a scratchpad for ideas
+enter draft "orchid"
+tap Add
+expect text orchid
+
+request p021 new new
+say Build a grocery checklist
+enter entry "water"
+tap Add
+expect text 1
+tap water
+expect text 0
+
+request p022 new new
+say Let me tick off my errands
+enter entry "water"
+tap Add
+expect text 1
+tap water
+expect text 0
+
+request p023 new new
+say Make a to do list for my garden
+enter entry "water"
+tap Add
+expect text 1
+tap water
+expect text 0
+
+request p024 new new
+say Track unfinished chores
+enter entry "water"
+tap Add
+expect text 1
+tap water
+expect text 0
+
+request p025 new new
+say Split my dinner bill
+enter bill "80"
+expect text 12
+expect state people 2
+
+request p026 new new
+say Help me calculate gratuities
+enter bill "80"
+expect text 12
+expect state people 2
+
+request p027 new new
+say Make a tip calculator
+enter bill "80"
+expect text 12
+expect state people 2
+
+request p028 new new
+say Share the check with friends including a tip
+enter bill "80"
+expect text 12
+expect state people 2
+
+request p029 new new
+say I need a tally counter
+tap +
+tap +
+tap -
+expect state count 1
+
+request p030 new new
+say Count visitors coming and going
+tap +
+tap +
+tap -
+expect state count 1
+
+request p031 new new
+say Track repetitions with plus and minus
+tap +
+tap +
+tap -
+expect state count 1
+
+request p032 new new
+say Make a simple counter for boxes
+tap +
+tap +
+tap -
+expect state count 1
+
+request p033 new new
+say Roll a die for me
+tap Roll
+expect button Roll
+expect state sides 6
+
+request p034 new new
+say I need dice for a game
+tap Roll
+expect button Roll
+expect state sides 6
+
+request p035 new new
+say Keep the last dice rolls
+tap Roll
+expect button Roll
+expect state sides 6
+
+request p036 new new
+say Generate a random die roll
+tap Roll
+expect button Roll
+expect state sides 6
+
+request p037 new new
+say Build a battery monitor
+tick 1
+expect text 80
+expect text attery
+
+request p038 new new
+say Tell me the device temperature and charge
+tick 1
+expect text 80
+expect text attery
+
+request p039 new new
+say Show system memory and battery
+tick 1
+expect text 80
+expect text attery
+
+request p040 new new
+say Create a device status dashboard
+tick 1
+expect text 80
+expect text attery
+
+request p041 feature counter
+say Add a reset control
+tap +
+tap Reset
+expect state count 0
+
+request p042 feature counter
+say Return the count to zero with Reset
+tap +
+tap Reset
+expect state count 0
+
+request p043 feature counter
+say Put a Reset button below the tally
+tap +
+tap Reset
+expect state count 0
+
+request p044 feature counter
+say Count in steps of five
+tap 5
+tap +
+expect state count 5
+
+request p045 feature counter
+say Let me switch between 1, 5 and 10
+tap 5
+tap +
+expect state count 5
+
+request p046 feature counter
+say Give me larger counting increments
+tap 5
+tap +
+expect state count 5
+
+request p047 feature counter
+say Add a goal slider
+enter goal 45
+expect state goal 45
+source progress(
+
+request p048 feature counter
+say Show progress towards a target
+enter goal 45
+expect state goal 45
+source progress(
+
+request p049 feature counter
+say Give me a bar and a goal
+enter goal 45
+expect state goal 45
+source progress(
+
+request p050 feature calculator
+say Square the current value with one key
+tap 6
+tap Square
+expect text 36
+
+request p051 feature calculator
+say Add a Square key
+tap 6
+tap Square
+expect text 36
+
+request p052 feature calculator
+say I want a shortcut called Square for x times x
+tap 6
+tap Square
+expect text 36
+
+request p053 feature calculator
+say Include scientific functions
+expect button sqrt(
+expect button pi
+
+request p054 feature calculator
+say Let me calculate sine and logarithms
+expect button sqrt(
+expect button pi
+
+request p055 feature calculator
+say Add square roots and pi
+expect button sqrt(
+expect button pi
+
+request p056 feature calculator
+say Keep a history of sums
+tap 3
+tap +
+tap 5
+tap =
+tap C
+expect text 3+5 = 8
+
+request p057 feature calculator
+say Show my past calculations
+tap 3
+tap +
+tap 5
+tap =
+tap C
+expect text 3+5 = 8
+
+request p058 feature calculator
+say Save the result of every calculation in a list
+tap 3
+tap +
+tap 5
+tap =
+tap C
+expect text 3+5 = 8
+
+request p059 feature dice
+say Add a Clear button for old results
+tap Roll
+tap Clear
+expect state rolls []
+
+request p060 feature dice
+say Let me clear the rolls list
+tap Roll
+tap Clear
+expect state rolls []
+
+request p061 feature dice
+say Wipe the roll history with Clear
+tap Roll
+tap Clear
+expect state rolls []
+
+request p062 feature dice
+say Let me select a twelve sided die
+enter sides 12
+expect state sides 12
+
+request p063 feature dice
+say Add a slider for sides
+enter sides 12
+expect state sides 12
+
+request p064 feature dice
+say Support different numbers of faces
+enter sides 12
+expect state sides 12
+
+request p065 feature todo
+say Add a progress bar
+source progress(
+enter entry "task"
+tap Add
+tap task
+expect no-trap
+
+request p066 feature todo
+say Show the fraction of completed tasks as a bar
+source progress(
+enter entry "task"
+tap Add
+tap task
+expect no-trap
+
+request p067 feature todo
+say Visualise my progress through this list
+source progress(
+enter entry "task"
+tap Add
+tap task
+expect no-trap
+
+request p068 feature countdown
+say Add presets for one and five minutes
+tap 5
+expect state seconds 300
+
+request p069 feature countdown
+say I want a 5 minute shortcut
+tap 5
+expect state seconds 300
+
+request p070 feature countdown
+say Let me select minutes from buttons
+tap 5
+expect state seconds 300
+
+request p071 title calculator
+say Rename this app to Sums.
+source app "Sums"
+expect no-trap
+
+request p072 title stopwatch
+say Call this app Track Day.
+source app "Track Day"
+expect no-trap
+
+request p073 title countdown
+say Please name this app Tea Break.
+source app "Tea Break"
+expect no-trap
+
+request p074 title converter
+say Rename the app to Measures.
+source app "Measures"
+expect no-trap
+
+request p075 title notes
+say Rename app to Field Notes.
+source app "Field Notes"
+expect no-trap
+
+request p076 title todo
+say Change its name to Weekend.
+source app "Weekend"
+expect no-trap
+
+request p077 title tip
+say The new name should be Cafe.
+source app "Cafe"
+expect no-trap
+
+request p078 title counter
+say Call this app Inventory.
+source app "Inventory"
+expect no-trap
+
+request p079 title dice
+say Please rename this app to Tabletop.
+source app "Tabletop"
+expect no-trap
+
+request p080 title monitor
+say Give it the title Vital Signs.
+source app "Vital Signs"
+expect no-trap
+
+request p081 look dice
+say Make the Roll button small and red.
+most 2
+source button("Roll", throw, size="small", color="bad")
+expect no-trap
+
+request p082 look dice
+say Make the Roll button huge and red.
+most 2
+source button("Roll", throw, size="huge", color="bad")
+expect no-trap
+
+request p083 look stopwatch
+say Make the Lap button small and green.
+most 2
+source button("Lap", lap, size="small", color="good")
+expect no-trap
+
+request p084 look stopwatch
+say Make the Lap button huge and green.
+most 2
+source button("Lap", lap, size="huge", color="good")
+expect no-trap
+
+request p085 look counter
+say Make the + button small and yellow.
+most 2
+source button("+", more, size="small", color="warn")
+expect no-trap
+
+request p086 look counter
+say Make the + button huge and yellow.
+most 2
+source button("+", more, size="huge", color="warn")
+expect no-trap
+
+request p087 look notes
+say Make the Add button small and grey.
+most 2
+source button("Add", keep, size="small", color="dim")
+expect no-trap
+
+request p088 look notes
+say Make the Add button huge and grey.
+most 2
+source button("Add", keep, size="huge", color="dim")
+expect no-trap
+
+request p089 look countdown
+say Make the Start button small and bright.
+most 2
+source button("Start", start, size="small", color="accent")
+expect no-trap
+
+request p090 look countdown
+say Make the Start button huge and bright.
+most 2
+source button("Start", start, size="huge", color="accent")
+expect no-trap
+
+request p091 custom tip
+say Default to a group of four
+expect state people 4
+
+request p092 custom tip
+say Start the tip at twenty percent
+expect state percent 20
+
+request p093 custom converter
+say Initially enter 50 in the amount field
+expect state amount "50"
+
+request p094 custom countdown
+say Start with three minutes on the clock
+expect state seconds 180
+
+request p095 custom counter
+say Begin counting at 9
+expect state count 9
+
+request p096 custom notes
+say Display Ideas above the notes
+expect text Ideas
+
+request p097 custom dice
+say Put Good luck at the top
+expect text Good luck
+source text("Good luck"
+
+request p098 custom stopwatch
+say Rename Lap to Mark
+expect button Mark
+
+request p099 custom calculator
+say Add a Double key to multiply by 2
+tap 8
+tap Double
+expect text 16
+
+request p100 custom counter
+say Add a button called Dozen that adds twelve
+tap Dozen
+expect state count 12

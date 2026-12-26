@@ -1,0 +1,23 @@
+app "Tip"
+
+state bill = "40"
+state percent = 15
+state people = 2
+
+fn tip_of(amount, part):
+    return round(amount * part / 100, 2)
+
+view:
+    title("Tip")
+    input(bill, hint="bill")
+    slider(percent, 0, 30)
+    slider(people, 1, 12)
+    amount = num(bill) or 0
+    tip = tip_of(amount, percent)
+    card(title="Each pays"):
+        text(round((amount + tip) / people, 2), size="huge")
+    text("tip " + str(tip) + " at " + str(percent) + "%")
+
+test "tip":
+    expect(tip_of(40, 15) == 6)
+    expect(num(bill) == 40)

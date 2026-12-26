@@ -15,11 +15,21 @@ path = "src/paged_cli.rs"
 
 [features]
 default = []
+# `bmllm agent`: tasks with tools.
+apps = ["dep:agent", "dep:app-host", "dep:applang", "dep:tui", "tui/apps"]
 # Run the full 64-token TinyLlama parity in debug `cargo test` too (slow).
 large-model-full-parity = []
 
 [dev-dependencies]
 tui.workspace = true
+# For examples/api_server.rs: the phone's web server over a wire in memory.
+web-chat = { path = "../../crates/web-chat" }
+smoltcp = { version = "=0.14.0", default-features = false, features = [
+    "alloc",
+    "medium-ethernet",
+    "proto-ipv4",
+    "socket-tcp",
+] }
 
 [dependencies]
 platform-api.workspace = true
@@ -38,6 +48,10 @@ persist.workspace = true
 gpu-offload = { path = "../../crates/gpu-offload" }
 kgsl = { path = "../../crates/kgsl" }
 exec-planner = { path = "../../crates/exec-planner" }
+agent = { path = "../../crates/agent", optional = true }
+app-host = { path = "../../crates/app-host", optional = true }
+applang = { path = "../../crates/applang", optional = true }
+tui = { workspace = true, optional = true }
 
 [lints]
 workspace = true

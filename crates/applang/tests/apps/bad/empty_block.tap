@@ -1,0 +1,5 @@
+# expect: 3 indent block under this line is empty
+app "A"
+view:
+on go():
+    pass

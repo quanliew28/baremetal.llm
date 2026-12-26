@@ -151,7 +151,7 @@ type Entries = Vec<(u32, u64)>;
 /// Typed application data over a FileStore. Callers serialize mutations for a
 /// given store root. Opening does not scan or write to storage.
 pub struct Store<'a> {
-    files: &'a mut dyn FileStore,
+    pub(crate) files: &'a mut dyn FileStore,
     quotas: Quotas,
     issues: Vec<Issue>,
 }
@@ -196,7 +196,7 @@ impl<'a> Store<'a> {
         core::mem::take(&mut self.issues)
     }
 
-    fn issue(&mut self, path: &str, kind: IssueKind) {
+    pub(crate) fn issue(&mut self, path: &str, kind: IssueKind) {
         let issue = Issue {
             path: path.to_string(),
             kind,
@@ -225,7 +225,7 @@ impl<'a> Store<'a> {
     }
 
     /// Bound allocations independently of both reported file sizes and quotas.
-    fn read(&mut self, path: &str) -> Result<Vec<u8>, PersistError> {
+    pub(crate) fn read(&mut self, path: &str) -> Result<Vec<u8>, PersistError> {
         let size = self.files.size(path)?;
         if size > MAX_FILE_BYTES as u64 {
             return Err(PersistError::Corrupt("file exceeds format size limit"));
@@ -335,7 +335,7 @@ impl<'a> Store<'a> {
         self.issue(path, issue);
     }
 
-    fn load<T>(
+    pub(crate) fn load<T>(
         &mut self,
         path: &str,
         decode: impl FnOnce(&[u8]) -> Result<T, PersistError>,
@@ -372,7 +372,7 @@ impl<'a> Store<'a> {
         }
     }
 
-    fn save_single(
+    pub(crate) fn save_single(
         &mut self,
         path: &str,
         bytes: &[u8],
@@ -420,6 +420,9 @@ impl<'a> Store<'a> {
         self.load(MODEL_PATH, ModelSelection::decode)
     }
 
+    /// The caller saves a selection only once the model has loaded, so it is
+    /// also noted in the catalogue. A catalogue that cannot be written is an
+    /// [`Issue`], not a failed selection.
     pub fn save_model(&mut self, record: &ModelSelection) -> Result<(), PersistError> {
         self.save_single(
             MODEL_PATH,
@@ -427,7 +430,11 @@ impl<'a> Store<'a> {
             self.quotas.model_bytes,
             Kind::ModelSel,
             ModelSelection::CURRENT_VERSION,
-        )
+        )?;
+        if let Err(error) = self.note_model_loaded(record) {
+            self.issue(crate::CATALOGUE_PATH, IssueKind::Io(error));
+        }
+        Ok(())
     }
 
     pub fn next_conversation_id(&mut self) -> Result<u32, PersistError> {
@@ -438,7 +445,7 @@ impl<'a> Store<'a> {
         &mut self,
         id: u32,
     ) -> Result<Option<ConversationRecord>, PersistError> {
-        self.load(&Series::Conversation.path(id), |bytes| {
+        let record = self.load(&Series::Conversation.path(id), |bytes| {
             let record = ConversationRecord::decode(bytes)?;
             if record.id != id {
                 return Err(PersistError::Corrupt(
@@ -446,7 +453,16 @@ impl<'a> Store<'a> {
                 ));
             }
             Ok(record)
-        })
+        })?;
+        match record {
+            Some(mut record) => {
+                if let Some(name) = self.chat_name(id)? {
+                    record.title = name;
+                }
+                Ok(Some(record))
+            }
+            None => Ok(None),
+        }
     }
 
     pub fn list_conversations(&mut self) -> Result<Vec<ConversationInfo>, PersistError> {
@@ -472,11 +488,31 @@ impl<'a> Store<'a> {
     }
 
     /// [`Self::save_conversation`] that does not remove `keep` either.
+    ///
+    /// A chat that is already saved keeps the title it has: `record` may carry
+    /// the name given to it, as [`Self::load_conversation`] returns it.
     pub fn save_conversation_keeping(
         &mut self,
         record: &ConversationRecord,
         keep: Option<u32>,
     ) -> Result<(), PersistError> {
+        let path = Series::Conversation.path(record.id);
+        let own = self
+            .load(&path, ConversationRecord::decode)
+            .ok()
+            .flatten()
+            .filter(|saved| saved.id == record.id && saved.title != record.title);
+        let renamed;
+        let record = match own {
+            Some(saved) => {
+                renamed = ConversationRecord {
+                    title: saved.title,
+                    ..record.clone()
+                };
+                &renamed
+            }
+            None => record,
+        };
         let bytes = record.encode()?;
         if bytes.len() > self.quotas.conversation_bytes {
             return quota();
@@ -485,12 +521,18 @@ impl<'a> Store<'a> {
         others.retain(|(id, _)| *id != record.id);
         let evict = self.plan_conversation_evictions(&others, bytes.len(), keep)?;
         self.check_write(bytes.len())?;
-        let path = Series::Conversation.path(record.id);
         self.protect_existing(
             &path,
             Kind::Conversation,
             ConversationRecord::CURRENT_VERSION,
         )?;
+        // A crash after eviction can leave a name behind. Clear it before
+        // committing a new identity, even when a previous cleanup was interrupted.
+        match self.files.size(&path) {
+            Err(StorageError::NotFound) => self.forget_chat_name(record.id)?,
+            Err(error) => return Err(error.into()),
+            Ok(_) => {}
+        }
         self.write(CONV_DIR, &path, &bytes)?;
         self.evict(Series::Conversation, &evict);
         Ok(())
@@ -540,7 +582,8 @@ impl<'a> Store<'a> {
 
     /// Deletion is an explicit user action and can remove an unreadable record.
     pub fn remove_conversation(&mut self, id: u32) -> Result<(), PersistError> {
-        Ok(self.files.remove(&Series::Conversation.path(id))?)
+        self.files.remove(&Series::Conversation.path(id))?;
+        self.forget_chat_name(id)
     }
 
     pub fn load_benchmarks(&mut self) -> Result<Vec<(u32, BenchSummary)>, PersistError> {
@@ -681,7 +724,14 @@ impl<'a> Store<'a> {
         for &id in ids {
             let path = series.path(id);
             match self.files.remove(&path) {
-                Ok(()) => removed += 1,
+                Ok(()) => {
+                    removed += 1;
+                    if matches!(series, Series::Conversation) {
+                        if let Err(error) = self.forget_chat_name(id) {
+                            self.issue(crate::CHAT_NAMES_PATH, IssueKind::Io(error));
+                        }
+                    }
+                }
                 Err(error) => {
                     self.issue(&path, IssueKind::EvictionFailed(error.into()));
                     break;

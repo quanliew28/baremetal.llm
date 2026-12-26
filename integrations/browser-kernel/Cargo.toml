@@ -1,0 +1,56 @@
+[workspace]
+resolver = "3"
+exclude = ["baremetal.web"]
+
+[package]
+name = "browser-kernel-adapter"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[features]
+default = []
+# The kernel image with the browser: opens with `/browser` in the chat.
+browser = ["dep:bmllm-kernel"]
+# Opens the showcase page at start, without a command.
+browser-demo = ["browser"]
+# The browser's memory overlay is on, and each closing prints its peak.
+browser-stats = ["browser"]
+# Embed BMLLM_MODEL_PATH into the image (QEMU board).
+embed-model = ["browser", "bmllm-kernel/embed-model"]
+# The same for the phone's board, with the kernel features of those names.
+alioth = ["browser", "bmllm-kernel/alioth"]
+alioth-smp = ["browser", "bmllm-kernel/alioth-smp"]
+
+[[bin]]
+name = "bmllm-kernel-browser"
+path = "src/variant_bin.rs"
+required-features = ["browser"]
+
+[dependencies]
+platform-api = { path = "../../crates/platform-api" }
+tui = { path = "../../crates/tui" }
+bmllm-kernel = { path = "../../kernel", features = ["guest"], optional = true }
+# `baremetal.web` is a link to a checkout of that project; see README.md.
+web-core = { path = "baremetal.web/crates/web-core" }
+web-engine = { path = "baremetal.web/crates/web-engine", features = ["neon"] }
+web-apps = { path = "baremetal.web/crates/web-apps" }
+
+[lints.rust]
+unknown_lints = "allow"
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+lto = "fat"
+panic = "abort"
+debug = 1
+
+[profile.dev]
+panic = "abort"

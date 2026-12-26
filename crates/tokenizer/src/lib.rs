@@ -26,6 +26,13 @@ pub enum TokenizerError {
     UnsupportedModel,
     BadVocab,
     TooManyTokens,
+    /// A special-token id that names no token: negative, too wide or past the
+    /// end of the vocabulary.
+    BadTokenId {
+        key: &'static str,
+        id: i128,
+        vocab: usize,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -556,18 +563,24 @@ fn is_punct_or_symbol(c: char) -> bool {
     )
 }
 
-fn meta_id(g: &Gguf<'_>, key: &'static str) -> Result<Option<u32>, TokenizerError> {
-    match g.get(key) {
-        None => Ok(None),
-        Some(MetaValue::U32(v)) => Ok(Some(v)),
-        Some(MetaValue::U64(v)) => Ok(u32::try_from(v).ok()),
-        Some(MetaValue::I32(v)) => Ok(u32::try_from(v).ok()),
-        Some(MetaValue::I64(v)) => Ok(u32::try_from(v).ok()),
-        Some(MetaValue::U16(v)) => Ok(Some(u32::from(v))),
-        Some(MetaValue::I16(v)) => Ok(u32::try_from(v).ok()),
-        Some(MetaValue::U8(v)) => Ok(Some(u32::from(v))),
-        Some(MetaValue::I8(v)) => Ok(u32::try_from(v).ok()),
-        Some(_) => Err(TokenizerError::BadVocab),
+/// The special-token id under `key`, or `None` when the file has none. An id
+/// outside a vocabulary of `vocab` tokens is refused.
+fn meta_id(g: &Gguf<'_>, key: &'static str, vocab: usize) -> Result<Option<u32>, TokenizerError> {
+    let id: i128 = match g.get(key) {
+        None => return Ok(None),
+        Some(MetaValue::U8(v)) => v.into(),
+        Some(MetaValue::U16(v)) => v.into(),
+        Some(MetaValue::U32(v)) => v.into(),
+        Some(MetaValue::U64(v)) => v.into(),
+        Some(MetaValue::I8(v)) => v.into(),
+        Some(MetaValue::I16(v)) => v.into(),
+        Some(MetaValue::I32(v)) => v.into(),
+        Some(MetaValue::I64(v)) => v.into(),
+        Some(_) => return Err(TokenizerError::BadVocab),
+    };
+    match u32::try_from(id) {
+        Ok(v) if (v as usize) < vocab => Ok(Some(v)),
+        _ => Err(TokenizerError::BadTokenId { key, id, vocab }),
     }
 }
 
@@ -701,21 +714,9 @@ impl Tokenizer {
             ),
             ModelKind::Gpt2 => (None, None, None),
         };
-        let bos = match meta_id(g, "tokenizer.ggml.bos_token_id")? {
-            Some(id) if (id as usize) < n => Some(id),
-            Some(_) => bos_default,
-            None => bos_default,
-        };
-        let eos = match meta_id(g, "tokenizer.ggml.eos_token_id")? {
-            Some(id) if (id as usize) < n => Some(id),
-            Some(_) => eos_default,
-            None => eos_default,
-        };
-        let unk = match meta_id(g, "tokenizer.ggml.unknown_token_id")? {
-            Some(id) if (id as usize) < n => Some(id),
-            Some(_) => unk_default,
-            None => unk_default,
-        };
+        let bos = meta_id(g, "tokenizer.ggml.bos_token_id", n)?.or(bos_default);
+        let eos = meta_id(g, "tokenizer.ggml.eos_token_id", n)?.or(eos_default);
+        let unk = meta_id(g, "tokenizer.ggml.unknown_token_id", n)?.or(unk_default);
         let add_bos = match g.get("tokenizer.ggml.add_bos_token") {
             Some(MetaValue::Bool(b)) => b,
             Some(_) => return Err(TokenizerError::BadVocab),
@@ -1053,6 +1054,92 @@ impl Tokenizer {
         if ids.len() > limit {
             return Err(TokenizerError::TooManyTokens);
         }
+        out.try_reserve(ids.len())
+            .map_err(|_| TokenizerError::TooManyTokens)?;
+        out.extend_from_slice(&ids);
+        Ok(())
+    }
+
+    /// [`Self::encode`] for text that is data: no special token comes of it,
+    /// whatever it spells, and no BOS is added.
+    pub fn encode_plain(
+        &self,
+        text: &str,
+        max_tokens: usize,
+        out: &mut Vec<u32>,
+    ) -> Result<(), TokenizerError> {
+        let limit = max_tokens
+            .checked_sub(out.len())
+            .ok_or(TokenizerError::TooManyTokens)?;
+        if let Some(max_bytes) = limit.checked_mul(self.max_token_len) {
+            if self.max_token_len > 0 && text.len() > max_bytes {
+                return Err(TokenizerError::TooManyTokens);
+            }
+        }
+        // Cut after the first character of every special token's name, so that
+        // no piece holds a whole one. The last piece is on top of the stack.
+        let mut pieces: Vec<&str> = Vec::new();
+        try_push(&mut pieces, text)?;
+        let mut ids: Vec<u32> = Vec::new();
+        let mut first = true;
+        while let Some(piece) = pieces.pop() {
+            if piece.is_empty() {
+                continue;
+            }
+            let mut cut = None;
+            for (at, c) in piece.char_indices() {
+                let rest = &piece[at..];
+                let named = |&id: &u32| {
+                    let name = self.tokens[id as usize].as_str();
+                    name.len() > c.len_utf8() && rest.starts_with(name)
+                };
+                if self.specials.iter().any(named) {
+                    cut = Some(at + c.len_utf8());
+                    break;
+                }
+            }
+            let piece = match cut {
+                Some(at) => {
+                    let (head, tail) = piece.split_at(at);
+                    try_push(&mut pieces, tail)?;
+                    head
+                }
+                None => piece,
+            };
+            match self.model {
+                ModelKind::Spm => {
+                    let mut escaped = String::new();
+                    let len = piece
+                        .len()
+                        .checked_mul(ESCAPED_SPACE.len())
+                        .and_then(|len| len.checked_add(ESCAPED_SPACE.len()))
+                        .ok_or(TokenizerError::TooManyTokens)?;
+                    escaped
+                        .try_reserve(len)
+                        .map_err(|_| TokenizerError::TooManyTokens)?;
+                    if first && self.add_space_prefix {
+                        escaped.push_str(ESCAPED_SPACE);
+                    }
+                    for c in piece.chars() {
+                        if c == ' ' {
+                            escaped.push_str(ESCAPED_SPACE);
+                        } else {
+                            escaped.push(c);
+                        }
+                    }
+                    self.tokenize_spm(&escaped, &mut ids, limit)?;
+                }
+                ModelKind::Gpt2 => self.tokenize_bpe(piece, &mut ids, limit)?,
+            }
+            first = false;
+        }
+        // A name of one character, or one spelled by the byte mapping.
+        ids.retain(|&id| {
+            !matches!(
+                self.kind(id),
+                TokenKind::Control | TokenKind::UserDefined | TokenKind::Unknown
+            )
+        });
         out.try_reserve(ids.len())
             .map_err(|_| TokenizerError::TooManyTokens)?;
         out.extend_from_slice(&ids);
@@ -2260,5 +2347,46 @@ mod tests {
         assert!(!is_nfc_quick_check("❤\u{FE0F}"));
         // Arbitrary codepoints never panic.
         assert!(is_nfc_quick_check("\u{10FFFF}"));
+    }
+
+    /// `test_gguf` with the id under `key` replaced by a value of `ty`.
+    fn with_id(key: &str, ty: u32, value: &[u8]) -> Result<Tokenizer, TokenizerError> {
+        let mut bytes = test_gguf();
+        let at = bytes
+            .windows(key.len())
+            .position(|w| w == key.as_bytes())
+            .unwrap()
+            + key.len();
+        // The old entry is a type (u32) and a u32 value.
+        let new: Vec<u8> = ty.to_le_bytes().iter().chain(value).copied().collect();
+        bytes.splice(at..at + 8, new);
+        let g = Gguf::parse(&bytes, &Limits::default()).unwrap();
+        Tokenizer::from_gguf(&g)
+    }
+
+    #[test]
+    fn special_token_ids_outside_the_vocabulary_are_refused() {
+        let vocab = 270;
+        for key in [
+            "tokenizer.ggml.bos_token_id",
+            "tokenizer.ggml.eos_token_id",
+            "tokenizer.ggml.unknown_token_id",
+        ] {
+            let cases: [(u32, Vec<u8>, i128); 4] = [
+                // Past the end, negative, wider than 32 bits, the widest.
+                (4, 270u32.to_le_bytes().to_vec(), 270),
+                (5, (-1i32).to_le_bytes().to_vec(), -1),
+                (10, (1u64 << 32).to_le_bytes().to_vec(), 1 << 32),
+                (10, u64::MAX.to_le_bytes().to_vec(), u64::MAX.into()),
+            ];
+            for (ty, value, id) in cases {
+                assert_eq!(
+                    with_id(key, ty, &value).err(),
+                    Some(TokenizerError::BadTokenId { key, id, vocab }),
+                );
+            }
+            assert!(with_id(key, 4, &269u32.to_le_bytes()).is_ok());
+            assert_eq!(with_id(key, 7, &[1]).err(), Some(TokenizerError::BadVocab));
+        }
     }
 }

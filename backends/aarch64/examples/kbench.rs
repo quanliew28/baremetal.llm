@@ -18,8 +18,9 @@ use backend_aarch64::Aarch64;
 use backend_scalar::Scalar;
 use compute::f16::f32_to_f16;
 use compute::{
-    Activation, Backend, GgmlType, WeightMatrix, Q4_0_BLOCK_BYTES, Q4_K_BLOCK_BYTES,
-    Q5_K_BLOCK_BYTES, Q6_K_BLOCK_BYTES, Q8_0_BLOCK_BYTES, Q8_K_BLOCK_BYTES, QK, QK_K,
+    Activation, Backend, GgmlType, WeightMatrix, Q4_0_BLOCK_BYTES, Q4_1_BLOCK_BYTES,
+    Q4_K_BLOCK_BYTES, Q5_K_BLOCK_BYTES, Q6_K_BLOCK_BYTES, Q8_0_BLOCK_BYTES, Q8_K_BLOCK_BYTES, QK,
+    QK_K,
 };
 use platform_api::CpuFeatures;
 use std::hint::black_box;
@@ -155,6 +156,20 @@ impl MatvecCase {
                 ));
                 v
             }
+            GgmlType::Q4_1 => {
+                let mut v = Vec::with_capacity(rows * cols / QK * Q4_1_BLOCK_BYTES);
+                for _ in 0..rows {
+                    for b in 0..cols / QK {
+                        let s = 0.001 + (rng.byte() as f32) * 1e-4 + (b as f32) * 1e-6;
+                        v.extend_from_slice(&f32_to_f16(s).to_le_bytes());
+                        v.extend_from_slice(&f32_to_f16(-8.0 * s).to_le_bytes());
+                        for _ in 0..QK / 2 {
+                            v.push(rng.byte());
+                        }
+                    }
+                }
+                v
+            }
             GgmlType::Q4_0 => {
                 let mut v = Vec::with_capacity(rows * cols / QK * Q4_0_BLOCK_BYTES);
                 for _ in 0..rows {
@@ -251,7 +266,11 @@ impl MatvecCase {
     fn bytes(&self) -> f64 {
         let wb = self.rows * self.ty.row_bytes(self.cols).unwrap();
         let xb = match self.ty {
-            GgmlType::Q8_0 | GgmlType::Q4_0 | GgmlType::Q4_0x4 | GgmlType::Q8_0x4 => self.xq.len(),
+            GgmlType::Q8_0
+            | GgmlType::Q4_0
+            | GgmlType::Q4_1
+            | GgmlType::Q4_0x4
+            | GgmlType::Q8_0x4 => self.xq.len(),
             GgmlType::F32 => self.cols * 4,
             GgmlType::F16 => self.cols * 4,
             GgmlType::Q4_K
@@ -277,7 +296,7 @@ fn bench_matvec(b: &dyn Backend, c: &MatvecCase, out: &mut [f32]) -> f64 {
         f32: &c.x,
         q8: if matches!(
             c.ty,
-            GgmlType::Q8_0 | GgmlType::Q4_0 | GgmlType::Q4_0x4 | GgmlType::Q8_0x4
+            GgmlType::Q8_0 | GgmlType::Q4_0 | GgmlType::Q4_1 | GgmlType::Q4_0x4 | GgmlType::Q8_0x4
         ) {
             Some(&c.xq)
         } else {
@@ -814,6 +833,8 @@ fn main() {
 
     let q4_case = MatvecCase::new(GgmlType::Q4_0, rows, cols, 4);
     report_matvec(&format!("matvec Q4_0 {rows}x{cols}"), &q4_case, &q_paths);
+    let q41_case = MatvecCase::new(GgmlType::Q4_1, rows, cols, 4);
+    report_matvec(&format!("matvec Q4_1 {rows}x{cols}"), &q41_case, &q_paths);
     let q4x4_case = MatvecCase::new(GgmlType::Q4_0x4, rows, cols, 4);
     report_matvec(
         &format!("matvec Q4_0x4 {rows}x{cols}"),

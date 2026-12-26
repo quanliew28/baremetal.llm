@@ -161,6 +161,7 @@ if [ "$strict" -eq 1 ]; then
     set -e
     cargo test --release -p inference-core --test qwen35_parity
     cargo test --release -p tui --test thinking_history
+    cargo test --release -p tui --test parked_chat
     cargo test --release -p platform-hosted --test parity
     cargo test --release -p tokenizer --test parity
     tools/check-sampled-hash.sh

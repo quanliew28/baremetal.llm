@@ -1,0 +1,10 @@
+app "Tally"
+state tally = 0
+view:
+    text(tally)
+    button("Pack", add)
+    button("Empty", reset)
+on add():
+    tally += 6
+on reset():
+    tally = 0

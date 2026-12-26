@@ -27,8 +27,8 @@ use backend_aarch64::Aarch64;
 use backend_scalar::Scalar;
 use compute::f16::f16_to_f32;
 use compute::{
-    get_scale_min_k4, GgmlType, WeightMatrix, K_SCALE_SIZE, Q4_0_BLOCK_BYTES, Q4_K_BLOCK_BYTES,
-    Q5_K_BLOCK_BYTES, Q6_K_BLOCK_BYTES, Q8_0_BLOCK_BYTES, QK, QK_K,
+    get_scale_min_k4, GgmlType, WeightMatrix, K_SCALE_SIZE, Q4_0_BLOCK_BYTES, Q4_1_BLOCK_BYTES,
+    Q4_K_BLOCK_BYTES, Q5_K_BLOCK_BYTES, Q6_K_BLOCK_BYTES, Q8_0_BLOCK_BYTES, QK, QK_K,
 };
 use inference_core::{KvType, Model, NoHook, Session, SessionOptions};
 use model_format::{Gguf, Limits, Qwen35Config};
@@ -275,6 +275,10 @@ fn dot_row_f64(ty: GgmlType, row: &[u8], cols: usize, x: &[f64]) -> f64 {
             }
             s
         }
+        GgmlType::Q4_1 => {
+            let values = dequant_row_f64(ty, row, cols);
+            values.iter().zip(x).map(|(w, x)| w * x).sum()
+        }
         GgmlType::Q4_0 => {
             let mut s = 0f64;
             for (b, blk) in row.chunks_exact(Q4_0_BLOCK_BYTES).enumerate() {
@@ -416,6 +420,16 @@ fn dequant_row_f64(ty: GgmlType, row: &[u8], cols: usize) -> Vec<f64> {
                 let d = f64_of_f16_le(&blk[..2]);
                 for j in 0..QK {
                     out[b * QK + j] = d * f64::from(blk[2 + j] as i8);
+                }
+            }
+        }
+        GgmlType::Q4_1 => {
+            for (b, blk) in row.chunks_exact(Q4_1_BLOCK_BYTES).enumerate() {
+                let (d, min) = (f64_of_f16_le(&blk[..2]), f64_of_f16_le(&blk[2..4]));
+                for j in 0..QK / 2 {
+                    let q = blk[4 + j];
+                    out[b * QK + j] = d * f64::from(q & 0x0F) + min;
+                    out[b * QK + j + QK / 2] = d * f64::from(q >> 4) + min;
                 }
             }
         }

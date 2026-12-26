@@ -1,0 +1,991 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Phone voice and camera</title>
+<style id="style">
+:root { color-scheme: light dark; --bg:#fbfaf8; --side:#f1efea; --text:#1d1c1a; --dim:#6b675f; --line:#dedad2; --mine:#e6ebf5; --accent:#2f5bb7; --on:#fff; --bad:#a93226 }
+@media (prefers-color-scheme: dark) { :root { --bg:#181817; --side:#20201e; --text:#ecebe7; --dim:#a19d94; --line:#35342f; --mine:#28324a; --accent:#8fb0f5; --on:#10182a; --bad:#f0958a } }
+* { box-sizing: border-box }
+body { margin:0 auto; max-width:46rem; padding:1rem; background:var(--bg); color:var(--text); font:16px/1.5 system-ui, sans-serif }
+h1 { font-size:1.25rem; margin:0 }
+h2 { font-size:1rem; margin:0 0 .5rem }
+section { background:var(--side); border:1px solid var(--line); border-radius:12px; padding:.75rem 1rem; margin:1rem 0 }
+button, textarea, input, select { font:inherit; color:inherit }
+button { border:1px solid var(--line); background:transparent; border-radius:8px; padding:.4rem .8rem; cursor:pointer }
+button:disabled { opacity:.5; cursor:default }
+button[aria-pressed=true] { background:var(--mine); border-color:var(--accent) }
+button.main { background:var(--accent); border-color:var(--accent); color:var(--on) }
+:focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+select { max-width:100%; min-width:0; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:.35rem .5rem }
+.row { display:flex; flex-wrap:wrap; gap:.5rem; align-items:center; margin:.5rem 0 }
+.dim { color:var(--dim); font-size:.875rem; font-variant-numeric:tabular-nums }
+.bad { color:var(--bad) }
+.lamp { display:inline-flex; align-items:center; gap:.4rem; font-size:.875rem; color:var(--dim) }
+.lamp::before { content:""; width:.75rem; height:.75rem; border-radius:50%; border:1px solid var(--line) }
+.lamp.live { color:var(--bad); font-weight:600 }
+.lamp.live::before { background:var(--bad); border-color:var(--bad) }
+#talk { min-width:12rem; padding:.8rem 1.2rem; touch-action:none; user-select:none; -webkit-user-select:none }
+meter { width:12rem }
+#log > div { white-space:pre-wrap; overflow-wrap:anywhere; margin:0 0 .75rem }
+#log .user { background:var(--mine); border-radius:12px; padding:.6rem .9rem }
+#log .note { color:var(--dim); font-size:.875rem }
+#log .error { color:var(--bad) }
+#log .struck { opacity:.55; text-decoration:line-through }
+[hidden] { display:none !important }
+video, canvas { max-width:100%; max-height:24rem; border-radius:8px; display:block }
+canvas { touch-action:none; cursor:crosshair }
+input[type=number] { width:5rem; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:.2rem .4rem }
+textarea { width:100%; resize:vertical; background:var(--bg); border:1px solid var(--line); border-radius:10px; padding:.55rem .75rem }
+dialog { border:1px solid var(--line); border-radius:12px; background:var(--bg); color:var(--text); max-width:22rem; padding:1.25rem }
+dialog::backdrop { background:rgb(0 0 0 / .45) }
+dialog form { display:flex; gap:.5rem }
+dialog input { flex:1; min-width:0; letter-spacing:.2em; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:.4rem .6rem }
+</style>
+</head>
+<body>
+<h1>Voice and camera for the phone's chat</h1>
+<p class="dim">Sound and pictures are taken by this computer. The model runs on the phone. A recording is sent whole when
+you stop: there is no streaming speech recognition.</p>
+
+<section aria-labelledby="voicehead">
+  <h2 id="voicehead">Voice</h2>
+  <div class="row">
+    <label>Microphone <select id="micpick"><option value="">Default</option></select></label>
+    <span id="miclamp" class="lamp" role="status">Microphone off</span>
+  </div>
+  <div class="row">
+    <button id="talk" type="button" class="main" disabled aria-describedby="talkhelp">Talk</button>
+    <button id="stop" type="button" disabled>Stop and send</button>
+    <button id="cancel" type="button" disabled>Cancel</button>
+    <meter id="level" min="0" max="1" value="0" aria-label="Sound level"></meter>
+  </div>
+  <p id="talkhelp" class="dim">Hold the button or the Space key while you speak, or press once to start and again to stop.
+  At most 60 seconds.</p>
+  <div class="row">
+    <label><input id="handsfree" type="checkbox" disabled> Hands-free: listen, and send when I stop speaking</label>
+    <label><input id="aloud" type="checkbox" checked> Speak the replies</label>
+  </div>
+  <div class="row" role="group" aria-label="What to do with what you say">
+    <button id="writedown" type="button" aria-pressed="false" data-task="Write down exactly what is said.">Write down what I say</button>
+    <button id="translate" type="button" aria-pressed="false" data-task="Translate what is said into English.">Translate what I say into English</button>
+  </div>
+  <p class="dim">With one of these pressed, the next recording is sent with that question. The model is a small one: it
+  gets words wrong, and translation is weaker than writing down.</p>
+  <div id="state" class="dim" role="status">Ready.</div>
+</section>
+
+<section aria-labelledby="camhead">
+  <h2 id="camhead">Camera</h2>
+  <div class="row">
+    <label>Camera <select id="campick"><option value="">Default</option></select></label>
+    <span id="camlamp" class="lamp" role="status">Camera off</span>
+  </div>
+  <div class="row">
+    <button id="camon" type="button">Start camera</button>
+    <button id="capture" type="button" class="main" disabled>Capture</button>
+    <button id="retake" type="button" disabled>Retake</button>
+    <button id="camoff" type="button" disabled>Stop camera</button>
+    <label><input id="keep" type="checkbox"> Keep the camera on after capture</label>
+  </div>
+  <video id="preview" muted playsinline hidden aria-label="Camera preview"></video>
+  <div id="stillbox" hidden>
+    <canvas id="still" role="img" aria-label="Captured picture. Drag to crop, or set the edges below."></canvas>
+    <div class="row">
+      <button id="rotate" type="button">Turn 90 degrees</button>
+      <label>Cut left % <input id="cl" type="number" min="0" max="99" value="0"></label>
+      <label>top % <input id="ct" type="number" min="0" max="99" value="0"></label>
+      <label>right % <input id="cr" type="number" min="0" max="99" value="0"></label>
+      <label>bottom % <input id="cb" type="number" min="0" max="99" value="0"></label>
+    </div>
+    <div class="row">
+      <span id="stillsize" class="dim"></span>
+      <button id="sendpic" type="button" class="main" disabled>Send picture with the question</button>
+    </div>
+  </div>
+</section>
+
+<section aria-labelledby="askhead2">
+  <h2 id="askhead2">Question</h2>
+  <textarea id="text" rows="2" aria-label="Question" placeholder="Question for a picture or a recording, or a message"></textarea>
+  <div class="row">
+    <button type="button" data-ask="Read the text in this picture.">Read the text</button>
+    <button type="button" data-ask="Translate the text in this picture into English.">Translate</button>
+    <button type="button" data-ask="Summarise what this picture shows.">Summarise</button>
+    <button id="sendtext" type="button" disabled>Send text only</button>
+    <button id="new" type="button" disabled>New chat</button>
+  </div>
+</section>
+
+<section aria-labelledby="replyhead">
+  <h2 id="replyhead">Chat</h2>
+  <div id="say" class="dim" role="status"></div>
+  <div id="times" class="dim"></div>
+  <div id="log" aria-live="polite"></div>
+</section>
+
+<dialog id="ask" aria-labelledby="askhead">
+  <strong id="askhead">Enter the code from the phone</strong>
+  <p id="askwhy">It is on the phone's System page.</p>
+  <form method="dialog">
+    <input id="code" inputmode="numeric" autocomplete="off" maxlength="6" aria-label="Code">
+    <button class="main">Open</button>
+  </form>
+</dialog>
+
+<script id="worklet" type="text/plain">
+// Collects the first channel into blocks of 512 samples.
+class Collect extends AudioWorkletProcessor {
+  constructor() { super(); this.block = new Float32Array(512); this.have = 0; }
+  process(inputs) {
+    const input = inputs[0][0];
+    if (!input) return true;
+    for (let i = 0; i < input.length; i++) {
+      this.block[this.have++] = input[i];
+      if (this.have === this.block.length) {
+        this.port.postMessage(this.block.slice());
+        this.have = 0;
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('collect', Collect);
+</script>
+
+<script id="pure">
+'use strict';
+// Nothing here touches the page: the tests run it in node.
+const RATE = 16000, MAX_SECONDS = 60, MAX_PIXELS = 2 * 1024 * 1024;
+
+const gcd = (a, b) => b ? gcd(b, a % b) : a;
+
+// A windowed-sinc low-pass (Blackman) at once with the change of rate. It passes
+// up to 7 kHz of 16 kHz and stops from 8 kHz.
+function resample(input, from, to = RATE) {
+  if (from === to) return Float32Array.from(input);
+  const g = gcd(from, to), up = to / g, down = from / g;
+  const low = Math.min(from, to);
+  const cut = low / from * 0.46875;
+  const half = Math.ceil(2.75 * from / (low / 16));
+  const phases = new Map();
+  const taps = p => {
+    let t = phases.get(p);
+    if (t) return t;
+    t = new Float64Array(2 * half);
+    let sum = 0;
+    for (let k = 0; k < t.length; k++) {
+      const x = k - half + 1 - p / up, a = 2 * Math.PI * cut * x, w = Math.PI * x / half;
+      t[k] = (x ? Math.sin(a) / (Math.PI * x) : 2 * cut) * (0.42 + 0.5 * Math.cos(w) + 0.08 * Math.cos(2 * w));
+      sum += t[k];
+    }
+    for (let k = 0; k < t.length; k++) t[k] /= sum;
+    phases.set(p, t);
+    return t;
+  };
+  const out = new Float32Array(Math.floor(input.length * up / down));
+  for (let n = 0; n < out.length; n++) {
+    const at = n * down, first = Math.floor(at / up) - half + 1, t = taps(at % up);
+    let v = 0;
+    const end = Math.min(t.length, input.length - first);
+    for (let k = Math.max(0, -first); k < end; k++) v += t[k] * input[first + k];
+    out[n] = v;
+  }
+  return out;
+}
+
+function pcm16(samples) {
+  const out = new Int16Array(samples.length);
+  for (let i = 0; i < out.length; i++) out[i] = Math.max(-32768, Math.min(32767, Math.round(samples[i] * 32768)));
+  return out;
+}
+
+function level(samples) {
+  let sum = 0;
+  for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
+  return Math.sqrt(sum / (samples.length || 1));
+}
+
+// The samples of a WAV file as the phone makes it, from sample `from` on.
+const WAV_HEAD = 44;
+function wavSamples(bytes, from) {
+  const view = new DataView(bytes);
+  const out = new Float32Array(Math.max(0, Math.floor((bytes.byteLength - WAV_HEAD) / 2) - from));
+  for (let i = 0; i < out.length; i++) out[i] = view.getInt16(WAV_HEAD + 2 * (from + i), true) / 32768;
+  return out;
+}
+
+// When a piece of `length` seconds starts: right after the one before, or now
+// if that has run out. `gap` is the silence this leaves between the two.
+function schedule(end, now, length) {
+  const at = Math.max(end, now);
+  return { at, end: at + length, gap: end ? at - end : 0 };
+}
+
+// Speech or not, by loudness above the room's noise. ms is the block's length.
+const newVad = () => ({ floor: 0.005, loud: 0, quiet: 0, waited: 0, speaking: false });
+function hear(v, rms, ms) {
+  const loud = rms > Math.max(0.015, v.floor * 3);
+  const n = { ...v };
+  let event = null;
+  if (!v.speaking) {
+    if (!loud) n.floor = v.floor * 0.95 + rms * 0.05;
+    n.loud = loud ? v.loud + ms : 0;
+    n.waited = v.waited + ms;
+    if (n.loud >= 100) { n.speaking = true; n.quiet = 0; event = 'start'; }
+    else if (n.waited >= 30000) event = 'silence';
+  } else {
+    n.quiet = loud ? 0 : v.quiet + ms;
+    if (n.quiet >= 800) event = 'end';
+  }
+  return { vad: n, event };
+}
+
+// The states of docs/phase37/VOICE-CONVERSATION.md. The microphone is open only
+// in requestingPermission and listening, so every new recording opens it again.
+const LIMITS = {
+  idle: 0, requestingPermission: 30000, listening: 70000, endpointDetected: 30000, transcribing: 60000,
+  thinking: 120000, generatingText: 120000, generatingAudio: 180000, speaking: 70000,
+  interrupted: 10000, cancelling: 10000, error: 10000, recovering: 10000,
+};
+const WORKING = ['transcribing', 'thinking', 'generatingText', 'generatingAudio', 'speaking'];
+const newMachine = () => ({ state: 'idle', since: 0, handsFree: false, held: false, turn: 0 });
+
+function enter(m, state, now) {
+  return { ...m, state, since: now,
+    turn: state === 'requestingPermission' ? m.turn + 1 : m.turn,
+    handsFree: state === 'idle' || state === 'error' ? false : m.handsFree };
+}
+const rest = (m, now) => enter(m, m.handsFree ? 'requestingPermission' : 'idle', now);
+
+function step(m, event, now) {
+  if (event === 'talkPressed') m = { ...m, held: true };
+  if (event === 'talkReleased') m = { ...m, held: false };
+  const s = m.state, working = WORKING.includes(s);
+  const listens = s === 'listening' || s === 'requestingPermission';
+  const to = state => enter(m, state, now);
+  switch (event) {
+    case 'reset': return s === 'idle' ? m : to('idle');
+    case 'handsFreeOn':
+      if (s === 'idle') return enter({ ...m, handsFree: true }, 'requestingPermission', now);
+      return listens || working || s === 'endpointDetected' || s === 'interrupted' ? { ...m, handsFree: true } : m;
+    case 'handsFreeOff': {
+      const off = { ...m, handsFree: false };
+      return m.handsFree && listens ? enter(off, 'idle', now) : off;
+    }
+    case 'micLost': return listens ? to('idle') : { ...m, handsFree: false };
+    case 'cancel':
+      if (working || s === 'interrupted') return enter({ ...m, handsFree: false }, 'cancelling', now);
+      return s === 'idle' ? m : to('idle');
+    case 'failed': return s === 'idle' || s === 'error' || s === 'recovering' ? m : to('error');
+    case 'send': return s === 'idle' || s === 'error' || s === 'recovering' ? to('endpointDetected') : m;
+    case 'talkPressed':
+      if (s === 'idle' || s === 'error' || s === 'recovering') return to('requestingPermission');
+      return working ? to('interrupted') : m;
+    case 'talkReleased': return s === 'listening' && !m.handsFree ? to('endpointDetected') : m;
+    case 'permissionGranted':
+      return s !== 'requestingPermission' ? m : to(m.held || m.handsFree ? 'listening' : 'idle');
+    case 'permissionDenied': return s === 'requestingPermission' ? to('idle') : m;
+    case 'speechStart': return s === 'listening' ? { ...m, since: now } : m;
+    case 'speechEnd': return s === 'listening' && m.handsFree ? to('endpointDetected') : m;
+    case 'stopAndSend':
+    case 'tooLong': return s === 'listening' ? to('endpointDetected') : m;
+    case 'silence': return s === 'listening' && m.handsFree ? to('idle') : m;
+    case 'submitted': return s === 'endpointDetected' ? to('transcribing') : m;
+    case 'transcribed': return s === 'transcribing' ? to('thinking') : m;
+    case 'noSpeech': return s === 'transcribing' ? rest(m, now) : m;
+    case 'textStarted': return s === 'thinking' ? to('generatingText') : m;
+    case 'speechQueued': return s === 'thinking' || s === 'generatingText' ? to('generatingAudio') : m;
+    case 'playbackStarted': return s === 'generatingAudio' ? to('speaking') : m;
+    case 'playbackGap': return s === 'speaking' ? to('generatingAudio') : m;
+    case 'playbackDone': return s === 'generatingAudio' || s === 'speaking' ? rest(m, now) : m;
+    case 'playbackFailed': return s === 'generatingAudio' || s === 'speaking' ? to('error') : m;
+    case 'replyDone': return s === 'thinking' || s === 'generatingText' ? rest(m, now) : m;
+    case 'progress': return working || s === 'endpointDetected' ? { ...m, since: now } : m;
+    case 'cancelDone':
+      if (s === 'cancelling') return to('idle');
+      return s !== 'interrupted' ? m : to(m.held || m.handsFree ? 'requestingPermission' : 'idle');
+    default: return m;
+  }
+}
+
+// What a time limit does.
+function tick(m, now) {
+  const limit = LIMITS[m.state];
+  if (!limit || now - m.since < limit) return m;
+  if (m.state === 'error') return enter(m, 'recovering', now);
+  const quietly = ['requestingPermission', 'listening', 'recovering', 'cancelling', 'interrupted'];
+  return enter(m, quietly.includes(m.state) ? 'idle' : 'error', now);
+}
+
+// The size a picture is sent at: never larger, at most max pixels.
+function fit(w, h, max = MAX_PIXELS) {
+  const scale = Math.min(1, Math.sqrt(max / (w * h)));
+  const width = Math.max(1, Math.min(max, Math.floor(w * scale)));
+  return { w: width, h: Math.max(1, Math.min(Math.floor(max / width), Math.floor(h * scale))) };
+}
+
+// RGBA pixels a quarter turn to the right.
+function turn(data, w, h) {
+  const out = new Uint8ClampedArray(data.length);
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const from = (y * w + x) * 4, to = (x * h + h - 1 - y) * 4;
+      for (let c = 0; c < 4; c++) out[to + c] = data[from + c];
+    }
+  return { data: out, w: h, h: w };
+}
+
+// The part that is left of w by h after cutting these percentages off its edges.
+function cropRect(w, h, left, top, right, bottom) {
+  const part = v => Math.max(0, Math.min(99, Number(v) || 0)) / 100;
+  const x = Math.min(w - 1, Math.round(w * part(left))), y = Math.min(h - 1, Math.round(h * part(top)));
+  return { x, y,
+    w: Math.max(1, w - x - Math.round(w * part(right))),
+    h: Math.max(1, h - y - Math.round(h * part(bottom))) };
+}
+
+function crop(data, w, r) {
+  const out = new Uint8ClampedArray(r.w * r.h * 4);
+  for (let y = 0; y < r.h; y++) {
+    const from = ((r.y + y) * w + r.x) * 4;
+    out.set(data.subarray(from, from + r.w * 4), y * r.w * 4);
+  }
+  return { data: out, w: r.w, h: r.h };
+}
+
+function rgb(rgba) {
+  const out = new Uint8Array(rgba.length / 4 * 3);
+  for (let i = 0, o = 0; i < rgba.length; i += 4) { out[o++] = rgba[i]; out[o++] = rgba[i + 1]; out[o++] = rgba[i + 2]; }
+  return out;
+}
+</script>
+
+<script id="app">
+'use strict';
+const $ = id => document.getElementById(id);
+const wait = ms => new Promise(done => setTimeout(done, ms));
+const clock = () => performance.now();
+const PHONE_RATE = 24000;
+const PIECE = 60000, TAIL_MS = 500, HOLD_MS = 300, PREROLL_MS = 500;
+
+let code = '';                               // kept in this tab's memory only
+let chat = { v: '0', have: 0, keep: '0' };   // where the phone's news goes on
+let lines = [], phone = {}, running = false;
+let machine = newMachine();
+let mic = null, camera = null, camTurn = 0;
+let recording = [], recorded = 0, rate = RATE, vad = newVad(), heard = false;
+let job = null;                              // the message the reply is awaited for
+let times = {};
+
+function say(text, bad) { $('say').textContent = text || ''; $('say').className = bad ? 'bad' : 'dim'; }
+const words = e => typeof e === 'string' ? e : 'The phone cannot be reached.';
+const act = work => work.catch(e => { if (e !== 'code') say(words(e), true); });
+
+function showTimes() {
+  const names = { capture: 'Capture', upload: 'Upload', word: 'First word', sound: 'First sound', pauses: 'Pauses' };
+  $('times').textContent = Object.keys(names).filter(k => k in times)
+    .map(k => names[k] + ' ' + (times[k] / 1000).toFixed(2) + ' s').join(' · ');
+}
+
+async function request(path, body) {
+  const post = body !== undefined;
+  const r = await fetch('/api/' + path, { method: post ? 'POST' : 'GET', body, headers: { 'X-Code': code }, cache: 'no-store' });
+  if (r.status === 401 || r.status === 429) { askCode(r.status === 429 ? 'Too many wrong codes. Wait a minute.' : code ? 'That code is not right.' : ''); throw 'code'; }
+  return r;
+}
+async function call(path, body) {
+  const r = await request(path, body);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw data.error || 'The phone refused that (' + r.status + ').';
+  return data;
+}
+
+function askCode(why) {
+  running = false;
+  $('askwhy').textContent = why || "It is on the phone's System page.";
+  if (!$('ask').open) { apply('reset'); $('code').value = ''; $('ask').showModal(); }
+}
+$('ask').addEventListener('close', () => { code = $('code').value.trim(); start(); });
+
+async function start() {
+  if (running) return;
+  running = true;
+  chat = { v: '0', have: 0, keep: '0' };
+  while (running) {
+    try {
+      const s = await call('chat?v=' + chat.v + '&n=' + chat.have + '&h=' + chat.keep);
+      show(s);
+    } catch (e) {
+      if (e === 'code') return;
+      say(words(e), true);
+      phone = {};
+      buttons();
+      await wait(1000);
+    }
+  }
+}
+
+function show(s) {
+  const news = s.v !== chat.v;
+  chat = s;
+  phone = s;
+  lines = lines.slice(0, s.from).concat(s.lines);
+  const log = $('log');
+  while (log.children.length > s.from) log.lastChild.remove();
+  for (const l of s.lines) {
+    const d = document.createElement('div');
+    d.className = l.role + (l.struck ? ' struck' : '');
+    d.hidden = l.role === 'note' && l.text.startsWith('[end: EOS');
+    d.textContent = l.text;
+    log.append(d);
+  }
+  if (s.note) say(s.note);
+  else if ($('say').className !== 'bad') say(s.ready && !s.sees ? 'This model takes text only. LFM3 takes pictures and sounds.' : '');
+  buttons();
+  if (job && job.sent) follow(s, news);
+}
+
+const users = () => lines.filter(l => l.role === 'user').length;
+
+// How far the reply to our message is.
+function follow(s, news) {
+  const mine = job;
+  if (news) apply('progress');
+  if (users() <= mine.users) return;
+  const after = lines.slice(lines.map(l => l.role).lastIndexOf('user') + 1);
+  const reply = after.some(l => l.role === 'reply' && l.text && !l.struck);
+  if (reply && !('word' in times)) { times.word = clock() - mine.sent; showTimes(); apply('textStarted'); }
+  // Asked for at once: the phone says each sentence as soon as it is written.
+  if (mine.speech === undefined && $('aloud').checked && s.sees && s.ready) {
+    mine.speech = { talk: 0, got: 0, asking: false, fetching: false, over: false };
+    askToSpeak(mine);
+  }
+  const speech = mine.speech;
+  if (speech && s.talk) {
+    speech.talk = s.talk;
+    if (s.samples > speech.got) return void act(fetchSound(mine));
+  }
+  if (s.busy) { if (speech) speech.went = true; return; }
+  if (!reply) {
+    const error = after.find(l => l.role === 'error');
+    job = null;
+    if (error) { say(error.text, true); apply('failed'); }
+    else { say('The model said nothing.'); apply('replyDone'); }
+  } else if (!speech) {
+    job = null;
+    apply('replyDone');
+  } else if (speech.asking || speech.fetching) {
+    return;
+  } else if (s.talk && s.more) {
+    // The reply is written; the phone waits to be asked for the rest.
+    if (speech.went) { speech.went = false; askToSpeak(mine); }
+  } else if (speech.got) {
+    speech.over = true;
+    if (s.cut) say('The end of the reply was not spoken.');
+    player.ended();
+  } else if (speech.asked) {
+    job = null;
+    say('The phone could not say this reply.', true);
+    apply('failed');
+  }
+}
+
+async function askToSpeak(mine) {
+  const speech = mine.speech;
+  speech.asking = true;
+  try {
+    apply('speechQueued');
+    await call('speak', '');
+    speech.asked = speech.went = true;
+  } catch (e) {
+    if (job === mine) { if (e !== 'code') say(words(e), true); job = null; apply('failed'); }
+  }
+  speech.asking = false;
+  if (job === mine) follow(phone, false);
+}
+
+// The sound only grows: what is new of it is played after what was.
+async function fetchSound(mine) {
+  const speech = mine.speech;
+  if (speech.fetching) return;
+  speech.fetching = true;
+  try {
+    const r = await request('said');
+    if (!r.ok) throw 'The sound could not be fetched.';
+    const bytes = await r.arrayBuffer();
+    // Stopped or interrupted while it came.
+    if (job !== mine) return;
+    const more = wavSamples(bytes, speech.got);
+    speech.got += more.length;
+    if (more.length) player.add(more, mine);
+  } catch (e) {
+    if (job !== mine) return;
+    job = null;
+    apply('playbackFailed');
+    throw e;
+  } finally {
+    speech.fetching = false;
+  }
+  if (job === mine) follow(phone, false);
+}
+
+// Plays pieces one after the other, without a break where the next is there.
+const player = {
+  context: null, playing: new Set(), end: 0, gaps: 0,
+  // A browser starts sound only for a page that was touched.
+  open() {
+    if (!this.context) this.context = new AudioContext();
+    if (this.context.state === 'suspended') this.context.resume().catch(() => {});
+  },
+  add(samples, mine) {
+    // Half-duplex: nothing plays while the microphone is open.
+    if (machine.state === 'listening' || machine.state === 'requestingPermission') return;
+    this.open();
+    const buffer = this.context.createBuffer(1, samples.length, PHONE_RATE);
+    buffer.copyToChannel(samples, 0);
+    const source = this.context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(this.context.destination);
+    const { at, end, gap } = schedule(this.end, this.context.currentTime, buffer.duration);
+    this.end = end;
+    this.gaps += gap;
+    this.playing.add(source);
+    source.onended = () => { this.playing.delete(source); this.ended(); };
+    source.start(at);
+    if (!('sound' in times)) times.sound = clock() - mine.sent;
+    if (this.gaps > 0.05) times.pauses = this.gaps * 1000;
+    showTimes();
+    apply('speechQueued');
+    apply('playbackStarted');
+  },
+  // Nothing is left to play: the turn is over, or the phone is behind.
+  ended() {
+    if (this.playing.size) return;
+    if (job && job.speech && !job.speech.over) return apply('playbackGap');
+    if (job && job.speech) job = null;
+    apply('playbackDone');
+  },
+  stop() {
+    for (const source of this.playing) { source.onended = null; source.stop(); }
+    this.playing.clear();
+    this.end = this.gaps = 0;
+  },
+};
+
+const SHOWN = {
+  idle: 'Ready.', requestingPermission: 'Opening the microphone…', listening: 'Listening.',
+  endpointDetected: 'Sending…', transcribing: 'The phone has it…', thinking: 'Thinking…',
+  generatingText: 'Answering…', generatingAudio: 'Making the sound…',
+  speaking: 'Speaking.', interrupted: 'Stopping the reply…', cancelling: 'Stopping…',
+  error: 'That did not work. Press Talk to go on.', recovering: 'Recovering…',
+};
+
+function apply(event) { become(step(machine, event, clock())); }
+
+// Do what follows from a new state.
+function become(next) {
+  const was = machine;
+  machine = next;
+  const s = machine.state, changed = s !== was.state;
+  if (s !== 'requestingPermission' && s !== 'listening') closeMic();
+  if (changed && s !== 'generatingAudio' && s !== 'speaking' && s !== 'idle') player.stop();
+  if (changed && (s === 'interrupted' || s === 'cancelling' || s === 'error' || (s === 'idle' && was.state !== 'idle'))) {
+    const old = job;
+    job = null;
+    if (s === 'idle') player.stop();
+    // Only a reply that we asked for is stopped.
+    if (old && old.sent && s !== 'idle')
+      call('stop', '').catch(() => {}).then(() => apply('cancelDone'));
+    else if (s === 'interrupted' || s === 'cancelling') queueMicrotask(() => apply('cancelDone'));
+  }
+  if (machine.turn !== was.turn) openMic(machine.turn, was.state === 'speaking' ? TAIL_MS : 0);
+  if (was.state === 'listening' && s === 'endpointDetected') act(sendRecording());
+  buttons();
+}
+setInterval(() => {
+  const next = tick(machine, clock());
+  if (next !== machine) become(next);
+}, 250);
+
+function buttons() {
+  const s = machine.state, media = !!(phone.ready && phone.sees);
+  const free = s === 'idle' || s === 'error' || s === 'recovering' || (s === 'listening' && machine.handsFree);
+  $('state').textContent = s === 'listening' && machine.handsFree ? 'Listening. Speak, then pause.' : SHOWN[s];
+  $('talk').disabled = !media && s === 'idle';
+  $('talk').setAttribute('aria-pressed', machine.held);
+  $('talk').textContent = s === 'listening' ? 'Listening…' : WORKING.includes(s) ? 'Interrupt and talk' : 'Talk';
+  $('stop').disabled = s !== 'listening';
+  $('cancel').disabled = s === 'idle';
+  $('cancel').textContent = WORKING.includes(s) ? 'Stop the reply' : 'Cancel';
+  $('handsfree').checked = machine.handsFree;
+  $('handsfree').disabled = !media && !machine.handsFree;
+  $('sendpic').disabled = !media || !free || !still;
+  $('sendtext').disabled = !phone.ready || !free;
+  $('new').disabled = !phone.ready || phone.busy || !free;
+}
+
+// The lamps say what the tracks are, not what the page means to do.
+const live = stream => !!stream && stream.getTracks().some(t => t.readyState === 'live');
+function lamps() {
+  for (const [id, stream, name] of [['miclamp', mic && mic.stream, 'Microphone'], ['camlamp', camera, 'Camera']]) {
+    const on = live(stream);
+    $(id).classList.toggle('live', on);
+    $(id).textContent = name + (on ? ' on' : ' off');
+  }
+}
+const stopTracks = stream => stream.getTracks().forEach(t => t.stop());
+
+async function devices() {
+  if (!navigator.mediaDevices) return;
+  const all = await navigator.mediaDevices.enumerateDevices();
+  for (const [id, kind, name] of [['micpick', 'audioinput', 'Microphone'], ['campick', 'videoinput', 'Camera']]) {
+    const pick = $(id), chosen = pick.value;
+    const found = all.filter(d => d.kind === kind && d.deviceId && d.deviceId !== 'default');
+    pick.replaceChildren(new Option('Default', ''), ...found.map((d, i) => new Option(d.label || name + ' ' + (i + 1), d.deviceId)));
+    pick.value = found.some(d => d.deviceId === chosen) ? chosen : '';
+  }
+}
+const chosen = id => $(id).value ? { deviceId: { exact: $(id).value } } : {};
+
+function closeMic() {
+  if (!mic) return;
+  const old = mic;
+  mic = null;
+  stopTracks(old.stream);
+  if (old.context) old.context.close().catch(() => {});
+  $('level').value = 0;
+  lamps();
+}
+
+async function openMic(turnAt, delay) {
+  const stale = () => machine.turn !== turnAt || machine.state !== 'requestingPermission' || document.hidden;
+  if (delay) await wait(delay);
+  if (stale()) return;
+  closeMic();
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, ...chosen('micpick') } });
+    // Released or cancelled while the browser was asking.
+    if (stale()) return stopTracks(stream);
+    const mine = mic = { stream, context: null };
+    lamps();
+    stream.getTracks()[0].onended = () => { if (mic === mine) { say('The microphone is gone.', true); apply('micLost'); lamps(); } };
+    devices();
+    const context = mine.context = new AudioContext();
+    await context.audioWorklet.addModule('/worklet.js');
+    if (mic !== mine || stale()) return;
+    const node = new AudioWorkletNode(context, 'collect', { numberOfOutputs: 0 });
+    recording = [];
+    recorded = 0;
+    rate = context.sampleRate;
+    vad = newVad();
+    heard = false;
+    node.port.onmessage = e => { if (mic === mine) block(e.data); };
+    context.createMediaStreamSource(stream).connect(node);
+    await context.resume();
+    if (mic !== mine || stale()) return;
+    apply('permissionGranted');
+    if (machine.state !== 'listening') say('Released before the microphone was open.');
+  } catch (e) {
+    if (stale()) return;
+    say(e.name === 'NotAllowedError' ? 'The browser did not allow the microphone.' : 'The microphone could not be opened.', true);
+    apply('permissionDenied');
+  }
+}
+
+function block(samples) {
+  if (machine.state !== 'listening') return;
+  const rms = level(samples);
+  $('level').value = Math.min(1, rms * 5);
+  recording.push(samples);
+  recorded += samples.length;
+  if (machine.handsFree) {
+    const { vad: next, event } = hear(vad, rms, samples.length / rate * 1000);
+    vad = next;
+    if (event === 'start') { heard = true; apply('speechStart'); }
+    if (event === 'end') return apply('speechEnd');
+    if (event === 'silence') { say('Nothing was said, so the microphone was turned off.'); return apply('silence'); }
+    // Before any speech only the last half second is kept.
+    while (!heard && recorded - recording[0].length > rate * PREROLL_MS / 1000) recorded -= recording.shift().length;
+  }
+  if (recorded >= rate * MAX_SECONDS) { say('A minute is the most. It was sent.'); apply('tooLong'); }
+}
+
+// The one place that knows how sound travels. The frames of
+// docs/phase37/MICROPHONE-BRIDGE.md can replace this.
+async function deliverSound(samples) {
+  await pieces('sound?n=' + samples.length, new Uint8Array(samples.buffer));
+}
+
+async function pieces(path, bytes) {
+  const mine = job;
+  // A cancelled message stops going out.
+  for (let at = 0; at < bytes.length && job === mine; at += PIECE) {
+    await call(path + '&at=' + at, bytes.subarray(at, at + PIECE));
+    apply('progress');
+  }
+}
+
+async function sendRecording() {
+  const parts = recording, total = Math.min(recorded, rate * MAX_SECONDS), from = rate;
+  recording = [];
+  recorded = 0;
+  const whole = new Float32Array(total);
+  let at = 0;
+  for (const p of parts) {
+    whole.set(p.subarray(0, total - at), at);
+    at += Math.min(p.length, total - at);
+  }
+  if (total < from / 5) { say('That was too short to send.'); return apply('cancel'); }
+  await wait(0);   // let the page show that it is sending
+  if (machine.state !== 'endpointDetected') return;   // cancelled meanwhile
+  const samples = pcm16(resample(whole, from).subarray(0, RATE * MAX_SECONDS));
+  times = { capture: total / from * 1000 };
+  const picked = document.querySelector('[data-task][aria-pressed=true]');
+  const question = picked ? picked.dataset.task : $('text').value.trim() || 'Answer what is said.';
+  if (picked) picked.setAttribute('aria-pressed', 'false');
+  await submit(() => deliverSound(samples), question);
+}
+
+// Upload what goes with it, if anything, send the question, then await the reply.
+async function submit(upload, text) {
+  // The sound of the reply before is over.
+  player.stop();
+  const mine = job = { users: users(), sent: 0 };
+  const began = clock();
+  showTimes();
+  try {
+    if (upload) await upload();
+    if (job !== mine) return;
+    await call('send' + (upload ? '?with=1' : ''), text);
+    // Cancelled while it was on the way.
+    if (job !== mine) return void await call('stop', '');
+    mine.sent = clock();
+    times.upload = mine.sent - began;
+    showTimes();
+    say('');
+    $('text').value = '';
+    apply('submitted');
+    apply('transcribed');
+    // The news of it may have come before the answer to the send.
+    follow(phone, false);
+  } catch (e) {
+    if (job !== mine) return;
+    if (e !== 'code') say(words(e), true);
+    job = null;
+    apply('failed');
+  }
+}
+
+// Holding and tapping both work: a short press stays on until the next one.
+let pressedAt = 0, latched = false;
+function down() {
+  if ($('talk').disabled) return;
+  const open = machine.state === 'listening' || machine.state === 'requestingPermission';
+  if (latched && open) { latched = false; return apply('talkReleased'); }
+  latched = false;
+  pressedAt = clock();
+  say('');
+  player.stop();
+  player.open();
+  apply('talkPressed');
+}
+function up() {
+  if (!pressedAt) return;
+  const short = clock() - pressedAt < HOLD_MS;
+  pressedAt = 0;
+  if (short) latched = true;
+  else apply('talkReleased');
+}
+const talk = $('talk');
+let pointed = 0;
+talk.onpointerdown = e => { if (e.button === 0) { talk.setPointerCapture(e.pointerId); pointed = clock(); down(); } };
+talk.onpointerup = talk.onpointercancel = talk.onlostpointercapture = up;
+talk.onkeydown = e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); if (!e.repeat) down(); } };
+talk.onkeyup = e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); up(); } };
+talk.onblur = up;
+// A screen reader may give only a click.
+talk.onclick = e => { if (e.detail === 0 && clock() - pointed > 1000) { down(); pressedAt = 0; latched = machine.held; } };
+
+$('stop').onclick = () => { latched = false; apply('talkReleased'); apply('stopAndSend'); };
+$('cancel').onclick = () => { latched = false; say(''); apply('cancel'); apply('talkReleased'); };
+$('handsfree').onchange = e => { say(''); apply(e.target.checked ? 'handsFreeOn' : 'handsFreeOff'); };
+for (const b of document.querySelectorAll('[data-task]')) b.onclick = () => {
+  const on = b.getAttribute('aria-pressed') !== 'true';
+  for (const other of document.querySelectorAll('[data-task]')) other.setAttribute('aria-pressed', 'false');
+  b.setAttribute('aria-pressed', on);
+};
+$('handsfree').addEventListener('click', () => player.open());
+$('micpick').onchange = () => { if (mic) apply('cancel'); };
+
+// The camera.
+let still = null, cropping = null;
+
+function stopCam() {
+  camTurn++;
+  if (camera) stopTracks(camera);
+  camera = null;
+  $('preview').srcObject = null;
+  $('preview').hidden = true;
+  $('capture').disabled = $('camoff').disabled = true;
+  lamps();
+}
+
+async function startCam() {
+  stopCam();
+  const mine = camTurn;
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1920 }, height: { ideal: 1080 }, ...chosen('campick') } });
+    if (mine !== camTurn || document.hidden) return stopTracks(stream);
+    camera = stream;
+    lamps();
+    stream.getTracks()[0].onended = () => { if (camera === stream) { stopCam(); say('The camera is gone.', true); } };
+    $('camoff').disabled = false;
+    $('preview').srcObject = stream;
+    $('preview').hidden = false;
+    await $('preview').play();
+    if (mine !== camTurn) return;
+    $('capture').disabled = false;
+    devices();
+  } catch (e) {
+    if (mine !== camTurn) return;
+    stopCam();
+    throw e.name === 'NotAllowedError' ? 'The browser did not allow the camera.' : 'The camera could not be opened.';
+  }
+}
+
+function capture() {
+  const began = clock(), v = $('preview');
+  if (!v.videoWidth) return;
+  const c = document.createElement('canvas');
+  c.width = v.videoWidth;
+  c.height = v.videoHeight;
+  const g = c.getContext('2d');
+  g.drawImage(v, 0, 0);
+  still = { data: g.getImageData(0, 0, c.width, c.height).data, w: c.width, h: c.height };
+  times = { capture: clock() - began };
+  showTimes();
+  if (!$('keep').checked) stopCam();
+  uncrop();
+  $('stillbox').hidden = false;
+  $('retake').disabled = false;
+  draw();
+  buttons();
+}
+
+const edges = () => ['cl', 'ct', 'cr', 'cb'].map(id => $(id).value);
+function uncrop() { for (const id of ['cl', 'ct', 'cr', 'cb']) $(id).value = 0; }
+
+function canvasOf(picture) {
+  const c = document.createElement('canvas');
+  c.width = picture.w;
+  c.height = picture.h;
+  c.getContext('2d').putImageData(new ImageData(picture.data, picture.w, picture.h), 0, 0);
+  return c;
+}
+
+// The whole picture, with what is cut off shaded.
+function draw() {
+  const c = $('still'), r = cropRect(still.w, still.h, ...edges()), size = fit(r.w, r.h);
+  c.width = still.w;
+  c.height = still.h;
+  const g = c.getContext('2d');
+  g.putImageData(new ImageData(still.data, still.w, still.h), 0, 0);
+  g.fillStyle = 'rgba(0,0,0,.6)';
+  g.fillRect(0, 0, c.width, r.y);
+  g.fillRect(0, r.y + r.h, c.width, c.height - r.y - r.h);
+  g.fillRect(0, r.y, r.x, r.h);
+  g.fillRect(r.x + r.w, r.y, c.width - r.x - r.w, r.h);
+  $('stillsize').textContent = 'Will send ' + size.w + ' × ' + size.h + ' pixels';
+}
+
+async function sendPicture() {
+  player.open();
+  const text = $('text').value.trim();
+  if (!text) return say('Write a question for the picture first, or press one of the three buttons.', true);
+  if (!still) return;
+  if (machine.handsFree) apply('cancel');
+  apply('send');
+  if (machine.state !== 'endpointDetected') return;
+  const part = crop(still.data, still.w, cropRect(still.w, still.h, ...edges()));
+  const size = fit(part.w, part.h);
+  const c = document.createElement('canvas');
+  c.width = size.w;
+  c.height = size.h;
+  const g = c.getContext('2d');
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(canvasOf(part), 0, 0, size.w, size.h);
+  const pixels = rgb(g.getImageData(0, 0, size.w, size.h).data);
+  times = 'capture' in times ? { capture: times.capture } : {};
+  await submit(() => pieces('picture?w=' + size.w + '&h=' + size.h, pixels), text);
+}
+
+$('camon').onclick = () => act(startCam());
+$('camoff').onclick = stopCam;
+$('capture').onclick = capture;
+$('retake').onclick = () => { still = null; $('stillbox').hidden = true; $('retake').disabled = true; buttons(); act(startCam()); };
+$('campick').onchange = () => { if (camera) act(startCam()); };
+$('rotate').onclick = () => { still = turn(still.data, still.w, still.h); uncrop(); draw(); };
+for (const id of ['cl', 'ct', 'cr', 'cb']) $(id).oninput = draw;
+function pointAt(e) {
+  const box = $('still').getBoundingClientRect();
+  const part = v => Math.max(0, Math.min(100, v * 100));
+  return [part((e.clientX - box.left) / box.width), part((e.clientY - box.top) / box.height)];
+}
+$('still').onpointerdown = e => { cropping = pointAt(e); $('still').setPointerCapture(e.pointerId); };
+$('still').onpointermove = e => {
+  if (!cropping) return;
+  const [x, y] = pointAt(e), [x0, y0] = cropping;
+  // A shake of the hand is not a crop.
+  if (Math.abs(x - x0) < 2 || Math.abs(y - y0) < 2) return;
+  $('cl').value = Math.floor(Math.min(x, x0));
+  $('ct').value = Math.floor(Math.min(y, y0));
+  $('cr').value = Math.floor(100 - Math.max(x, x0));
+  $('cb').value = Math.floor(100 - Math.max(y, y0));
+  draw();
+};
+$('still').onpointerup = $('still').onpointercancel = () => { cropping = null; };
+$('sendpic').onclick = () => act(sendPicture());
+
+for (const b of document.querySelectorAll('[data-ask]')) b.onclick = () => { $('text').value = b.dataset.ask; $('text').focus(); };
+
+function sendText() {
+  const text = $('text').value.trim();
+  if (!text || $('sendtext').disabled) return;
+  if (machine.handsFree) apply('cancel');
+  apply('send');
+  if (machine.state !== 'endpointDetected') return;
+  player.open();
+  times = {};
+  act(submit(null, text));
+}
+$('sendtext').onclick = sendText;
+$('text').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendText(); } };
+$('new').onclick = () => act(call('new', ''));
+
+// Nothing is captured while the page is not looked at.
+function leave() {
+  latched = false;
+  pressedAt = 0;
+  const s = machine.state;
+  if (s === 'listening' || s === 'requestingPermission') apply('cancel');
+  apply('handsFreeOff');
+  closeMic();
+  stopCam();
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) leave(); });
+addEventListener('pagehide', leave);
+addEventListener('error', () => { closeMic(); stopCam(); apply('failed'); });
+addEventListener('unhandledrejection', () => { closeMic(); stopCam(); apply('failed'); });
+
+if (navigator.mediaDevices) {
+  navigator.mediaDevices.ondevicechange = () => devices();
+  devices();
+} else say('This browser gives no microphone or camera to this page. Open it as http://127.0.0.1.', true);
+buttons();
+askCode();
+</script>
+</body>
+</html>

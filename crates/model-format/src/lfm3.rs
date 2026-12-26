@@ -3,7 +3,7 @@
 //! followed by a SwiGLU feed-forward block, with norms before and after both.
 
 use crate::{
-    layer_tensor_name, meta_f64, meta_usize, Gguf, GgufError, MetaValue, TensorHeader,
+    at_most, layer_tensor_name, meta_f64, meta_usize, Gguf, GgufError, MetaValue, TensorHeader,
     VALUE_TYPE_BOOL, VALUE_TYPE_STRING,
 };
 
@@ -13,6 +13,9 @@ pub const LFM3_MAX_LAYERS: usize = 128;
 pub const LFM3_MAX_CONV: usize = 32;
 /// Plausibility upper bound on `lfm3.context_length`.
 pub const LFM3_MAX_SEQ_LEN: usize = 1 << 24;
+
+/// Upper bound on `lfm3.attention.key_length` (the engine's scratch width).
+pub const LFM3_MAX_HEAD_DIM: usize = 512;
 
 /// What the first half of a layer is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,6 +138,8 @@ fn from_parts<'a>(
     if max_seq_len > LFM3_MAX_SEQ_LEN {
         return Err(Bad("lfm3.context_length"));
     }
+    at_most("lfm3.attention.sliding_window", window, LFM3_MAX_SEQ_LEN)?;
+    at_most("lfm3.attention.key_length", head_dim, LFM3_MAX_HEAD_DIM)?;
     if !(2..=LFM3_MAX_CONV).contains(&conv_width) {
         return Err(Bad("lfm3.shortconv.l_cache"));
     }

@@ -47,7 +47,8 @@ fn render_header(app: &App, canvas: &mut Canvas, layout: &Layout) {
     }
     let fh = layout.font_h.max(1);
     let lines = (rect.h / fh).min(2);
-    let cols = (rect.w / layout.font_w.max(1)).saturating_sub(1).max(1);
+    let room = rect.w.saturating_sub(super::radio_mark_width(app, layout));
+    let cols = (room / layout.font_w.max(1)).saturating_sub(1).max(1);
     let x = rect.x.saturating_add(layout.font_w / 2);
     let y = rect
         .y
@@ -327,21 +328,31 @@ pub(crate) fn chat_buttons(
     } else {
         ("Send", HitAction::ChatSend)
     };
-    let row = if app.chat_menu {
-        [
+    if app.camera_view().is_some() {
+        return camera_buttons(layout);
+    }
+    let mut row = if app.chat_menu {
+        alloc::vec![
             ("Clear", HitAction::ChatClear),
             ("Details", HitAction::ChatToggleTelemetry),
             ("Back", HitAction::ChatMenu),
         ]
     } else {
-        [
+        alloc::vec![
             ("New", HitAction::ChatNew),
             ("History", HitAction::Navigate(Screen::History)),
             ("More", HitAction::ChatMenu),
         ]
     };
+    if !app.chat_menu && app.camera_offered() {
+        row.push(match app.picture_waiting() {
+            true => ("Drop pic", HitAction::CameraDrop),
+            false => ("Camera", HitAction::CameraOpen),
+        });
+    }
+    let count = row.len() as u32;
     let toolbar = layout.plan.toolbar;
-    let beside = if toolbar.h > 0 { 1 } else { MAX_BUTTONS as u32 };
+    let beside = if toolbar.h > 0 { 1 } else { count + 1 };
     // Room for the longest label, "History", and its border.
     let ideal = layout
         .min_touch
@@ -359,12 +370,13 @@ pub(crate) fn chat_buttons(
         w: each,
         ..composer
     };
-    let mut buttons = Vec::with_capacity(MAX_BUTTONS);
+    let mut buttons = Vec::with_capacity(MAX_BUTTONS + 1);
     if toolbar.h > 0 {
-        let third = toolbar.w / 3;
+        let each = toolbar.w / count;
         for (i, (label, action)) in (0u32..).zip(row) {
-            let w = if i == 2 { toolbar.w - third * 2 } else { third };
-            let x = toolbar.x + third * i;
+            let last = i + 1 == count;
+            let w = if last { toolbar.w - each * i } else { each };
+            let x = toolbar.x + each * i;
             buttons.push((Rect { x, w, ..toolbar }, label, action));
         }
         buttons.push((place(0), send.0, send.1));
@@ -372,9 +384,83 @@ pub(crate) fn chat_buttons(
         for (i, (label, action)) in (0u32..).zip(row) {
             buttons.push((place(i), label, action));
         }
-        buttons.push((place(3), send.0, send.1));
+        buttons.push((place(count), send.0, send.1));
     }
     (prompt, buttons)
+}
+
+/// Close and Take, at the two ends of the toolbar or, without one, of the
+/// composer. The prompt box keeps the space between.
+fn camera_buttons(layout: &Layout) -> (Rect, Vec<(Rect, &'static str, HitAction)>) {
+    let composer = layout.plan.composer;
+    let bar = match layout.plan.toolbar {
+        t if t.h > 0 => t,
+        _ => composer,
+    };
+    let each = bar.w / 3;
+    let close = Rect { w: each, ..bar };
+    let take = Rect {
+        x: bar.x + bar.w - each,
+        w: each,
+        ..bar
+    };
+    let prompt = match layout.plan.toolbar.h > 0 {
+        true => composer,
+        false => Rect {
+            x: composer.x + each,
+            w: composer.w - each * 2,
+            ..composer
+        },
+    };
+    let buttons = alloc::vec![
+        (close, "Close", HitAction::CameraClose),
+        (take, "Take", HitAction::CameraTake),
+    ];
+    (prompt, buttons)
+}
+
+/// The camera's picture over the conversation, scaled to fit.
+fn render_view(app: &mut App, canvas: &mut Canvas, layout: &Layout) {
+    let area = layout.plan.conversation;
+    let theme = layout.theme;
+    // Drawn at twice the size asked for.
+    app.set_view_pixels((area.w / 2) as usize * (area.h / 2) as usize);
+    canvas.fill_rect(area, theme.background);
+    let Some(Some(picture)) = app.camera_view() else {
+        let at = (area.x + layout.font_w, area.y + layout.font_h);
+        let cols = area.w / layout.font_w.max(1);
+        let text = "Starting the camera";
+        return draw_text(canvas, layout, at, cols, text, theme.text, theme.background);
+    };
+    let (pw, ph) = (picture.width as u64, picture.height as u64);
+    if pw == 0 || ph == 0 || picture.rgb.len() as u64 != pw * ph * 3 {
+        return;
+    }
+    let w = u64::from(area.w).min(u64::from(area.h) * pw / ph);
+    let h = w * ph / pw;
+    let x0 = area.x + (area.w - w as u32) / 2;
+    let y0 = area.y + (area.h - h as u32) / 2;
+    for y in 0..h {
+        let row = (y * ph / h * pw) as usize * 3;
+        for x in 0..w {
+            let at = row + (x * pw / w) as usize * 3;
+            let p = &picture.rgb[at..at + 3];
+            let rgb = u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2]);
+            canvas.put_pixel(x0 + x as u32, y0 + y as u32, rgb);
+        }
+    }
+}
+
+/// The red square that says the camera is on, in the top right corner.
+fn render_mark(canvas: &mut Canvas, layout: &Layout) {
+    let side = 48.min(layout.full.w / 4);
+    let mark = Rect {
+        x: layout.full.x + layout.full.w - side - 8.min(side),
+        y: layout.full.y + 8,
+        w: side,
+        h: side,
+    };
+    canvas.fill_rect(mark, 0x00ff_0000);
 }
 
 fn render_composer(app: &mut App, canvas: &mut Canvas, layout: &Layout) {
@@ -457,7 +543,11 @@ fn render_strike_overlay(app: &App, canvas: &mut Canvas, layout: &Layout, conv: 
 pub fn render(app: &mut App, canvas: &mut Canvas, layout: &Layout) {
     let plan = layout.plan;
     render_header(app, canvas, layout);
-    if plan.conversation.w > 0 && plan.conversation.h > 0 {
+    let live = app.camera_view().is_some();
+    if live {
+        render_mark(canvas, layout);
+        render_view(app, canvas, layout);
+    } else if plan.conversation.w > 0 && plan.conversation.h > 0 {
         let text = text_rect(plan.conversation, layout.font_w);
         render_margins(app, canvas, layout, text);
         app.chat.grid.render(canvas, text, layout.font);

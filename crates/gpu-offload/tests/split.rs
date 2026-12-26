@@ -15,7 +15,8 @@ mod tq1_fixture;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use gpu_offload::{Config, GpuBackend, Loads, Ternary};
+use compute::{Backend, Phase};
+use gpu_offload::{Config, GpuBackend, Loads, PhaseTrace, Ternary, TraceLevel};
 use inference_core::Model;
 use model_format::{Gguf, Limits};
 use model_store::load::IntegrityPolicy;
@@ -332,4 +333,35 @@ fn integrity_bounds_and_allocation_are_refused_with_their_reason() {
         attempt(Some(digest.as_bytes()), 1 << 16, Fault::Alloc(5)),
         Err(Error::Gpu(_))
     ));
+}
+
+/// The trace is off unless asked for, counts every submission, and changes no
+/// token.
+#[test]
+fn a_trace_counts_the_submissions_and_leaves_the_tokens_alone() {
+    let bytes = models::mixed_llama();
+    let gguf = Gguf::parse(&bytes, &Limits::default()).unwrap();
+    let model = Model::load(&gguf).unwrap();
+    let cpu = cpu();
+    let traced = |level| {
+        let c = config(60, Ternary::T2, Loads::Texel);
+        let backend = GpuBackend::new(cpu.as_ref(), Sim::new(Fault::None), c).unwrap();
+        model
+            .for_each_offload_matrix(&mut |w| {
+                backend.upload(w);
+                Ok(())
+            })
+            .unwrap();
+        backend.set_trace(level);
+        backend.begin_phase(Phase::Prefill);
+        let tokens = generate(&model, &backend);
+        (tokens, backend.trace(), backend.stats())
+    };
+    let (off, none, _) = traced(TraceLevel::Off);
+    let (on, [read, write], stats) = traced(TraceLevel::Summary);
+    assert_eq!(off, on);
+    assert_eq!(none, [PhaseTrace::default(); 2]);
+    assert!(stats.submissions > 0);
+    assert_eq!(read.submissions + write.submissions, stats.submissions);
+    assert!(read.total() >= read.wait + read.readback);
 }

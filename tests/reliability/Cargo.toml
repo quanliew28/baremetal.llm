@@ -18,5 +18,9 @@ backend-aarch64.workspace = true
 platform-hosted = { path = "../../platform/hosted" }
 usb-acm = { path = "../../crates/usb-acm" }
 
+[dev-dependencies]
+file-share = { path = "../../crates/file-share" }
+model-store.workspace = true
+
 [lints]
 workspace = true

@@ -1,0 +1,4 @@
+# expect: 4 wrong-arguments takes 2 arguments, not 1
+app "A"
+view:
+    text(pow(2))

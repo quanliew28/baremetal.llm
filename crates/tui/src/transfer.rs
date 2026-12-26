@@ -97,6 +97,11 @@ pub struct Transfer {
 }
 
 impl Transfer {
+    /// Whether lines of a chat are still on their way out.
+    pub fn is_sending(&self) -> bool {
+        self.sending.is_some()
+    }
+
     pub fn handle(&mut self, command: TransferCommand, app: &mut App, out: &mut dyn FnMut(&str)) {
         // A reply is being added to a chat, and its time is not ours.
         if app.is_busy() {

@@ -1,0 +1,24 @@
+# POCO F3, 2026-12-25 09:14 to 09:20, kernel for e1 fd820e4c; d2 and d1 as in their manifests
+== e1 fd820e4c bmllm.battery=on bmllm.idle=on bmllm.stall=8 
+BMLLM: REC gap main longest=26 since=0
+BMLLM: TUI POWER idle=on waits=384822 waited_ms=13 up_ms=37449 screen=normal
+BMLLM: REC gap main longest=26 since=0
+BMLLM: TUI POWER idle=on waits=6340720 waited_ms=217 up_ms=95447 screen=normal
+BMLLM: REC hb t=64547 main=0 usb=0 temp=42200 link=0 rx_k=5661 tx_k=1143 err=-/0
+== d2 c8926b67 bmllm.idle=wfi bmllm.stall=8 
+BMLLM: STALL main loop silent_s=8 elr=0xa02f5788 spsr=0x60000145 wdt=1
+BMLLM: REC gap main longest=26 since=8007
+BMLLM: REC ev t=40047 core=7 main-stall 8
+BMLLM: REC hb t=51607 main=19567 usb=0 temp=42600 link=0 rx_k=5529 tx_k=1140 err=-/0
+== d1 c8926b67 bmllm.battery=on bmllm.stall=8 
+BMLLM: REC gap main longest=26 since=0
+BMLLM: TUI POWER idle=off waits=0 waited_ms=0 up_ms=36559 screen=normal
+BMLLM: REC gap main longest=26 since=0
+BMLLM: TUI POWER idle=off waits=0 waited_ms=0 up_ms=94553 screen=normal
+BMLLM: REC hb t=91720 main=0 usb=0 temp=43000 link=0 rx_k=8353 tx_k=1177 err=-/0
+== e2 c35ba625 bmllm.battery=on bmllm.idle=on bmllm.stall=8 (the wait uses up the pending event first)
+BMLLM: REC gap main longest=26 since=0
+BMLLM: TUI POWER idle=on waits=511 waited_ms=1726 up_ms=36456 screen=normal
+BMLLM: REC gap main longest=27 since=0
+BMLLM: TUI POWER idle=on waits=10480 waited_ms=35500 up_ms=94475 screen=normal
+BMLLM: REC hb t=101637 main=0 usb=0 temp=42200 link=0 rx_k=8331 tx_k=1218 err=-/0

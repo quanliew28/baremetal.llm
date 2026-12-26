@@ -15,11 +15,13 @@ storage-api = { path = "../storage-api" }
 benchmark.workspace = true
 compute.workspace = true
 model-format.workspace = true
+file-share = { path = "../file-share" }
 
 [dev-dependencies]
 inference-core.workspace = true
 tokenizer.workspace = true
 backend-scalar.workspace = true
+backend-aarch64 = { path = "../../backends/aarch64" }
 
 [lints]
 workspace = true

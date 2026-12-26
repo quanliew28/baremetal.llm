@@ -704,3 +704,12 @@ Reviewed by reading each site; no external audit.
 |---|---|
 | `platform/alioth/src/usb/dwc3.rs`: 64-bit reads and writes of the DMA pool | Only at offsets that are multiples of 8 in a page-aligned pool; the length is the caller's slice, inside the pool. |
 | `platform/alioth/src/usb/mod.rs`: `LOG_BUFFER`, `NET_RX`, `NET_TX` | Borrowed once, by `init`, which has one caller, in `boot.rs`; the driver then owns them and is used under `LOCK`. |
+
+## Added on 2026-12-26 (guest programs)
+
+| Id | Where | What | Why it is sound |
+|---|---|---|---|
+| SE-U1 | `kernel/src/guest.rs` `factory`, `extern` block (feature `guest` only, off by default) | calls `bmllm_guest_factory`, which the final binary defines | As `bmllm_accelerator_factory`: without the symbol the image does not link, and its signature is that binary's duty; the linker does not check it. |
+| SE-U2 | `integrations/browser-kernel/src/variant_bin.rs` | defines the two factories with `#[no_mangle]` | Both have the signatures the kernel declares; their bodies are safe code. |
+
+The crates `agent`, `applang` and `app-host` forbid unsafe code; test files there have a counting `GlobalAlloc` as P20-U16.

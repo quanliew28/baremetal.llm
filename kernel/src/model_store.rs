@@ -58,10 +58,7 @@ impl BootModel {
     /// embedded models are read-only and keep the plain layout. Hash the
     /// bytes before calling this. On error the buffer is partially rewritten
     /// and must not be used.
-    pub fn repack(
-        &mut self,
-        platform: &KernelPlatform,
-    ) -> Result<Option<RepackProofs>, String> {
+    pub fn repack(&mut self, platform: &KernelPlatform) -> Result<Option<RepackProofs>, String> {
         self.repack_with_q8(platform, true)
     }
 
@@ -247,7 +244,8 @@ fn session_estimate(
     let layers = info.layers.unwrap_or(0) as usize;
     let batch = crate::prefill_batch(info.file_size, layers, workers);
     let runtime = model_store::RuntimeConfig::new(context_len, INFERENCE_RESERVE)
-        .with_prefill_batch(batch);
+        .with_prefill_batch(batch)
+        .with_kv(crate::estimate_kv(&info));
     model_store::estimate(&info, &runtime).unwrap_or(loaded)
 }
 
@@ -341,6 +339,45 @@ fn load_from_disk(
     }
 }
 
+/// Why the model just loaded from a saved choice's path is not the one that
+/// was chosen. Every load path hashes what it read; should one not, only the
+/// size can be compared, and that is said.
+pub fn changed_since_saved(
+    store_host: &mut dyn tui::storage::StoreHost,
+    selection: &persist::ModelSelection,
+    loaded_sha256: &str,
+) -> Option<String> {
+    let path = &selection.model_id;
+    let changed = || format!("model file changed since it was last used: {path}");
+    if !loaded_sha256.is_empty() {
+        return (!persist::same_content(&selection.sha256_hex, loaded_sha256)).then(changed);
+    }
+    let mut size_changed = false;
+    store_host.with_store(&mut |files| {
+        let mut store = persist::Store::open(files, persist::Quotas::default());
+        size_changed = store.catalogue().is_ok_and(|list| {
+            list.iter().any(|(entry, state)| {
+                entry.path == *path && matches!(state, persist::ModelState::SizeChanged(_))
+            })
+        });
+    });
+    println!("BMLLM: MODEL restored={} content not verified", path);
+    size_changed.then(changed)
+}
+
+/// Says, for every model that has loaded before, whether it is still there.
+pub fn report_catalogue(store_host: &mut dyn tui::storage::StoreHost) {
+    store_host.with_store(&mut |files| {
+        let mut store = persist::Store::open(files, persist::Quotas::default());
+        for (entry, state) in store.catalogue().unwrap_or_default() {
+            println!(
+                "BMLLM: MODEL CATALOGUE path={} state={:?} size={} checksum={:?} loads={}",
+                entry.path, state, entry.size, entry.checksum, entry.loads
+            );
+        }
+    });
+}
+
 pub fn select(platform: &KernelPlatform) -> Option<BootModel> {
     if let Some(path) = platform
         .bootargs()
@@ -351,7 +388,13 @@ pub fn select(platform: &KernelPlatform) -> Option<BootModel> {
         .map(String::from)
     {
         match from_file(platform, &path) {
-            Ok((model, timing)) => return Some(BootModel::File { path, model, timing }),
+            Ok((model, timing)) => {
+                return Some(BootModel::File {
+                    path,
+                    model,
+                    timing,
+                })
+            }
             Err(reason) => {
                 // A requested disk model that cannot be loaded is refused;
                 // there is no silent fallback to the embedded model.

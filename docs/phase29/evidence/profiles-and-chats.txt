@@ -1,0 +1,28 @@
+ok   first model writes
+profile 1 ['TUI CONFIG engine session rebuilt (history restored) pending=false error=false']
+ok   profile 1 is taken
+   writes ('64', '44.85026') temp 48400
+ok   profile 1 writes
+profile 2 ['TUI CONFIG engine session rebuilt (history restored) pending=false error=false']
+ok   profile 2 is taken
+   writes ('64', '45.934055') temp 47700
+ok   profile 2 writes
+profile 3 ['TUI CONFIG engine session rebuilt (history restored) pending=false error=false']
+ok   profile 3 is taken
+   writes ('64', '44.22319') temp 47300
+ok   profile 3 writes
+profile 4 []
+ok   profile 4 is taken
+   writes ('64', '44.711773') temp 47700
+ok   profile 4 writes
+profile 5 []
+ok   profile 5 is taken
+   writes ('64', '45.51495') temp 47700
+ok   profile 5 writes
+long chat, first word ('64', '571.0755', '45.32285')
+gone back to it, first word ('64', '47.38693', '55.95483')
+after three others, first word ('64', '896.2355', '52.791786')
+ok   all three replied
+ok   going back is quicker than reading again: 47.38693 against 896.2355 ms
+ok   no panic or stall
+ui2: PASS

@@ -1,0 +1,49 @@
+app "Monitor"
+uses telemetry, time
+
+state heat = []
+state charge = "unknown"
+state used = "unknown"
+state total = "unknown"
+state temp = "unknown"
+state ticks = 0
+
+fn megabytes(bytes):
+    if bytes == "unknown":
+        return "unknown"
+    return str(floor(bytes / 1048576)) + " MB"
+
+fn with_unit(value, unit):
+    if value == "unknown":
+        return "unknown"
+    return str(value) + unit
+
+view:
+    table([["Temperature", with_unit(temp, " C")], ["Battery", with_unit(charge, " %")], ["Memory used", megabytes(used)], ["Memory total", megabytes(total)], ["Running for", str(floor(now() / 60)) + " min"]])
+    if used != "unknown" and total != "unknown":
+        progress(used / max(total, 1))
+    if len(heat) > 1:
+        card(title="Temperature, last minute"):
+            chart(heat, kind="line")
+    button("Measure now", measure, color="accent")
+
+on measure():
+    temp = temperature()
+    if temp != "unknown":
+        temp = round(temp, 1)
+        heat = append(heat, temp)
+        if len(heat) > 60:
+            heat = slice(heat, 1)
+    charge = battery()
+    used = memory_used()
+    total = memory_total()
+
+on tick():
+    ticks += 1
+    if ticks % 10 == 1:
+        measure()
+
+test "measures":
+    tap("Measure now")
+    expect(temp != "unknown")
+    expect(len(heat) == 1)

@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 use smoltcp::wire::{DhcpMessageType, DhcpPacket, DhcpRepr, Ipv4Address};
 
-use crate::server::{HOST_IP, PHONE_IP};
+use super::{HOST_IP, PHONE_IP};
 
 const LEASE_S: u32 = 3600;
 

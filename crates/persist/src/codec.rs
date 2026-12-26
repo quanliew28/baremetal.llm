@@ -19,6 +19,8 @@ pub enum Kind {
     Conversation = 4,
     BenchEntry = 5,
     LogRecord = 6,
+    Catalogue = 7,
+    ChatNames = 8,
 }
 
 impl Kind {
@@ -30,6 +32,8 @@ impl Kind {
             Self::Conversation => "conversation",
             Self::BenchEntry => "benchmark entry",
             Self::LogRecord => "log record",
+            Self::Catalogue => "model catalogue",
+            Self::ChatNames => "chat names",
         }
     }
 }

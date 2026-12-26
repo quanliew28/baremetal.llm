@@ -1,0 +1,58 @@
+app "Stopwatch"
+uses time
+
+state running = false
+state started = 0
+state total = 0
+state laps = []
+
+fn elapsed():
+    if running:
+        return total + now() - started
+    return total
+
+fn pad(n):
+    if n < 10:
+        return "0" + str(n)
+    return str(n)
+
+fn show(seconds):
+    whole = floor(seconds)
+    return pad(floor(whole / 60)) + ":" + pad(whole % 60)
+
+view:
+    text(show(elapsed()), size="huge")
+    row:
+        if running:
+            button("Stop", stop)
+        else:
+            button("Start", start)
+        button("Lap", lap)
+        button("Reset", reset)
+    list(laps)
+
+on start():
+    running = true
+    started = now()
+
+on stop():
+    total = elapsed()
+    running = false
+
+on lap():
+    laps = append(laps, show(elapsed()))
+
+on reset():
+    running = false
+    total = 0
+    laps = []
+
+on tick():
+    pass
+
+test "starts and stops":
+    tap("Start")
+    expect(running)
+    tap("Stop")
+    expect(not running)
+    expect(show(75) == "01:15")

@@ -23,6 +23,8 @@ const ASKED: [(&str, u32); 3] = [
     ("Which shape is on the right? Answer with one word.", 93744),
     ("How many shapes are there? Answer with one word.", 26),
 ];
+/// "The capital of France is Paris."
+const SENTENCE: &[u32] = &[597, 5205, 302, 3980, 355, 4741, 22];
 /// Sounds, their rows, the text with them, and what the reply has in it. In
 /// the first the reference leads by 0.33 only with " past" over "-past", which
 /// is left out.
@@ -98,8 +100,24 @@ fn run(engine: &mut dyn Engine) -> Result<usize, EngineError> {
     panic!("no end");
 }
 
+/// The samples of a WAV file.
+fn samples(wav: &[u8]) -> Vec<i16> {
+    let pairs = wav[44..].chunks_exact(2);
+    pairs.map(|b| i16::from_le_bytes([b[0], b[1]])).collect()
+}
+
 #[test]
 fn a_picture_is_seen_as_by_the_reference() {
+    see_hear_and_speak(KvType::F32);
+}
+
+/// The bare-metal default.
+#[test]
+fn the_same_with_16_bit_kv() {
+    see_hear_and_speak(KvType::F16);
+}
+
+fn see_hear_and_speak(kv_type: KvType) {
     let (Some(bytes), Some(encoder)) = (
         read("LFM3-Omni-2B-Q4_0.gguf"),
         read("mmproj-LFM3-Omni-2B-Q4_0.gguf"),
@@ -115,7 +133,7 @@ fn a_picture_is_seen_as_by_the_reference() {
         ..Default::default()
     })));
     let options = SessionOptions {
-        kv_type: KvType::F32,
+        kv_type,
         context_len: 2048,
         max_bytes: 512 << 20,
     };
@@ -236,8 +254,11 @@ fn a_picture_is_seen_as_by_the_reference() {
         let chat = engine.chat_tokens().unwrap();
         assert_eq!(chat.generated.iter().filter(|&&t| t == image).count(), rows);
         let has = |part: &&[u32]| chat.generated.windows(part.len()).any(|w| w == *part);
+        // With 16-bit K/V the reply to "What is the capital of France?" is a
+        // sentence instead of the one word: right as well.
+        let sentence = kv_type == KvType::F16 && sound == "france.pcm" && has(&SENTENCE);
         assert!(
-            reply.iter().all(has),
+            sentence || reply.iter().all(has),
             "{sound} {:?}",
             &chat.generated[rows..]
         );
@@ -259,13 +280,13 @@ fn a_picture_is_seen_as_by_the_reference() {
     assert_eq!(engine.start(text, 0), Err(EngineError::Busy));
     engine.step(0);
     engine.cancel();
-    assert!(engine.take_speech().is_none());
+    assert!(engine.spoken().is_none());
     engine
         .speak("**The capital** of `France` is Paris.")
         .unwrap();
     run(&mut engine).unwrap();
     assert_eq!(engine.chat_tokens().unwrap().generated, chat);
-    let said = engine.take_speech().unwrap();
+    let said = samples(engine.spoken().unwrap().wav);
     assert!((36_000..120_000).contains(&said.len()), "{}", said.len());
     // Two of every three samples, each the mean of its place.
     let slower = said
@@ -281,5 +302,7 @@ fn a_picture_is_seen_as_by_the_reference() {
     let heard = engine.chat_tokens().unwrap().generated;
     assert!(heard.windows(want.len()).any(|w| w == want), "{heard:?}");
     assert!(engine.speak("* *").is_err());
-    assert!(engine.speak(&"word ".repeat(500)).is_err());
+    // A long text is said a sentence at a time.
+    engine.speak(&"word ".repeat(500)).unwrap();
+    engine.cancel();
 }

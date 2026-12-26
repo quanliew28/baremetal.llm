@@ -6,8 +6,9 @@
 use compute::f16::{f16_to_f32, f32_to_f16};
 use compute::{
     q3_k_quants, q3_k_scales, read_f32, tq1_0_trits, Activation, Backend, GgmlType, WeightMatrix,
-    Q2_K_BLOCK_BYTES, Q3_K_BLOCK_BYTES, Q4_0_BLOCK_BYTES, Q4_K_BLOCK_BYTES, Q5_K_BLOCK_BYTES,
-    Q6_K_BLOCK_BYTES, Q8_0_BLOCK_BYTES, Q8_K_BLOCK_BYTES, QK, QK_K, TQ1_0_BLOCK_BYTES,
+    Q2_K_BLOCK_BYTES, Q3_K_BLOCK_BYTES, Q4_0_BLOCK_BYTES, Q4_1_BLOCK_BYTES, Q4_K_BLOCK_BYTES,
+    Q5_K_BLOCK_BYTES, Q6_K_BLOCK_BYTES, Q8_0_BLOCK_BYTES, Q8_K_BLOCK_BYTES, QK, QK_K,
+    TQ1_0_BLOCK_BYTES,
 };
 use core::ops::Range;
 
@@ -50,6 +51,26 @@ pub fn dot_block_q4_0(w: &[u8], x: &[u8]) -> f32 {
         s += lo * i32::from(x[2 + j] as i8) + hi * i32::from(x[2 + j + QK / 2] as i8);
     }
     s as f32 * (block_scale(w) * block_scale(x))
+}
+
+/// One Q4_1 weight block with one Q8_0 activation block, as llama.cpp defines
+/// it: the integer dot of the unsigned 4-bit values times both scales, plus
+/// the block's minimum times the sum of the activation.
+#[inline]
+pub fn dot_block_q4_1(w: &[u8], x: &[u8]) -> f32 {
+    let (mut s, mut sum) = (0i32, 0i32);
+    for j in 0..QK / 2 {
+        let q = w[4 + j];
+        let (a, b) = (
+            i32::from(x[2 + j] as i8),
+            i32::from(x[2 + j + QK / 2] as i8),
+        );
+        s += i32::from(q & 0x0F) * a + i32::from(q >> 4) * b;
+        sum += a + b;
+    }
+    let min = f16_to_f32(u16::from_le_bytes([w[2], w[3]]));
+    let dx = block_scale(x);
+    (block_scale(w) * dx) * s as f32 + min * (dx * sum as f32)
 }
 
 /// Exact integer partials of one `Q4_K` x `Q8_K` super-block:
@@ -494,13 +515,13 @@ impl Backend for Scalar {
                     *o = s;
                 }
             }
-            GgmlType::Q8_0 | GgmlType::Q4_0 => {
+            GgmlType::Q8_0 | GgmlType::Q4_0 | GgmlType::Q4_1 => {
                 let xq = x.q8.expect("quantized matvec requires q8 activation");
                 assert_eq!(xq.len(), w.cols() / QK * Q8_0_BLOCK_BYTES);
-                let (bb, f): (usize, BlockDot) = if w.ty() == GgmlType::Q8_0 {
-                    (Q8_0_BLOCK_BYTES, dot_block_q8_0)
-                } else {
-                    (Q4_0_BLOCK_BYTES, dot_block_q4_0)
+                let (bb, f): (usize, BlockDot) = match w.ty() {
+                    GgmlType::Q8_0 => (Q8_0_BLOCK_BYTES, dot_block_q8_0),
+                    GgmlType::Q4_1 => (Q4_1_BLOCK_BYTES, dot_block_q4_1),
+                    _ => (Q4_0_BLOCK_BYTES, dot_block_q4_0),
                 };
                 for (o, r) in out.iter_mut().zip(rows) {
                     let mut s = 0f32;
@@ -861,6 +882,36 @@ mod tests {
     use super::*;
     extern crate std;
     use std::vec;
+
+    /// With scales that are powers of two nothing rounds, so the kernel must
+    /// equal the sum over the dequantized values exactly.
+    #[test]
+    fn q4_1_is_the_dot_of_the_dequantized_values() {
+        let mut seed = 0x9E37_79B9u32;
+        let mut byte = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed >> 24) as u8
+        };
+        for round in 0..200 {
+            let mut w = [0u8; Q4_1_BLOCK_BYTES];
+            let mut x = [0u8; Q8_0_BLOCK_BYTES];
+            w.iter_mut().for_each(|b| *b = byte());
+            x.iter_mut().for_each(|b| *b = byte());
+            // d = 2^-2, min = -2^1 or +2^-1; activation scale 2^-3.
+            let min: u16 = if round % 2 == 0 { 0xC000 } else { 0x3800 };
+            w[..2].copy_from_slice(&0x3400u16.to_le_bytes());
+            w[2..4].copy_from_slice(&min.to_le_bytes());
+            x[..2].copy_from_slice(&0x3000u16.to_le_bytes());
+            let mut wf = [0f32; QK];
+            compute::dequantize_row(GgmlType::Q4_1, &w, &mut wf);
+            let want: f32 = (0..QK)
+                .map(|j| wf[j] * (0.125 * f32::from(x[2 + j] as i8)))
+                .sum();
+            assert_eq!(dot_block_q4_1(&w, &x), want, "round {round}");
+        }
+    }
 
     #[test]
     fn math_helpers() {

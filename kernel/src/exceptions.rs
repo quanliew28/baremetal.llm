@@ -30,6 +30,8 @@ pub extern "C" fn unexpected_exception(frame: *const TrapFrame) -> ! {
     // SAFETY: the assembly vector stub passes a pointer to a TrapFrame it
     // just constructed on the current stack; it is valid for this call.
     let f = unsafe { &*frame };
+    #[cfg(feature = "alioth")]
+    platform_alioth::failsafe::entering_fatal(flight_recorder::Kind::Exception, f.esr as u32);
     println!(
         "BMLLM: EXCEPTION esr=0x{:08x} elr=0x{:016x} far=0x{:016x} spsr=0x{:08x}",
         f.esr, f.elr, f.far, f.spsr
@@ -55,6 +57,12 @@ pub extern "C" fn irq_handler() {
 
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
+    // The line only: a message may hold text of a file or a conversation.
+    #[cfg(feature = "alioth")]
+    platform_alioth::failsafe::entering_fatal(
+        flight_recorder::Kind::Panic,
+        info.location().map_or(0, |l| l.line()),
+    );
     match info.location() {
         Some(loc) => {
             print!(

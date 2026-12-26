@@ -75,6 +75,26 @@ pub trait BlockDevice {
     }
 }
 
+/// A device lent to a filesystem, so that it can be had back if the mount is
+/// refused.
+impl<D: BlockDevice + ?Sized> BlockDevice for &mut D {
+    fn info(&self) -> BlockInfo {
+        (**self).info()
+    }
+
+    fn read_blocks(&mut self, lba: Lba, buf: &mut [u8]) -> Result<(), BlockError> {
+        (**self).read_blocks(lba, buf)
+    }
+
+    fn write_blocks(&mut self, lba: Lba, buf: &[u8]) -> Result<(), BlockError> {
+        (**self).write_blocks(lba, buf)
+    }
+
+    fn flush(&mut self) -> Result<(), BlockError> {
+        (**self).flush()
+    }
+}
+
 /// Validate a request against `info`; returns the block count.
 pub fn check_request(info: &BlockInfo, lba: Lba, len: usize) -> Result<u64, BlockError> {
     let bs = info.block_size as usize;
@@ -196,8 +216,100 @@ impl BlockDevice for MemBlockDevice<'_> {
     }
 }
 
+/// Power lost at a chosen write: that write reaches the device only in part
+/// (`torn` blocks of it), and nothing after it works until the wrapper is
+/// taken apart. Writes before it are taken to be durable; a model of a
+/// volatile write cache needs its own device.
+#[derive(Debug)]
+pub struct PowerCut<D> {
+    inner: D,
+    /// Writes still to succeed.
+    left: u32,
+    torn: u32,
+    off: bool,
+}
+
+impl<D: BlockDevice> PowerCut<D> {
+    /// The write after `writes` good ones is the one cut.
+    pub fn new(inner: D, writes: u32, torn: u32) -> Self {
+        Self {
+            inner,
+            left: writes,
+            torn,
+            off: false,
+        }
+    }
+
+    /// Whether the cut has happened.
+    pub fn cut(&self) -> bool {
+        self.off
+    }
+
+    /// The device as the next boot finds it.
+    pub fn into_inner(self) -> D {
+        self.inner
+    }
+
+    fn powered(&self) -> Result<(), BlockError> {
+        if self.off {
+            Err(BlockError::NotReady)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl<D: BlockDevice> BlockDevice for PowerCut<D> {
+    fn info(&self) -> BlockInfo {
+        self.inner.info()
+    }
+
+    fn read_blocks(&mut self, lba: Lba, buf: &mut [u8]) -> Result<(), BlockError> {
+        self.powered()?;
+        self.inner.read_blocks(lba, buf)
+    }
+
+    fn write_blocks(&mut self, lba: Lba, buf: &[u8]) -> Result<(), BlockError> {
+        check_request(&self.info(), lba, buf.len())?;
+        self.powered()?;
+        if self.left == 0 {
+            self.off = true;
+            let block = self.info().block_size as usize;
+            let part = (self.torn as usize)
+                .saturating_mul(block)
+                .min(buf.len() - block);
+            if part != 0 {
+                self.inner.write_blocks(lba, &buf[..part])?;
+            }
+            return Err(BlockError::Io);
+        }
+        self.left -= 1;
+        self.inner.write_blocks(lba, buf)
+    }
+
+    fn flush(&mut self) -> Result<(), BlockError> {
+        self.powered()?;
+        self.inner.flush()
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn power_cut_tears_one_write_and_stops_the_rest() {
+        let mut mem = [0u8; 512 * 4];
+        let mut d = PowerCut::new(MemBlockDevice::new(&mut mem, 512), 1, 1);
+        assert_eq!(d.write_blocks(0, &[1u8; 512]), Ok(()));
+        assert!(!d.cut());
+        assert_eq!(d.write_blocks(1, &[2u8; 1024]), Err(BlockError::Io));
+        assert_eq!(d.write_blocks(3, &[3u8; 512]), Err(BlockError::NotReady));
+        assert_eq!(d.flush(), Err(BlockError::NotReady));
+        assert!(d.cut());
+        let mem = d.into_inner();
+        assert!(mem.bytes()[..1024].iter().all(|&b| b != 0));
+        assert!(mem.bytes()[1024..].iter().all(|&b| b == 0));
+    }
+
     use super::*;
 
     #[test]

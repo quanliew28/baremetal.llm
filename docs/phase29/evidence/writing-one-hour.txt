@@ -1,0 +1,20 @@
+# POCO F3 without Android, 2026-12-25: one hour of writing, bmllm.mode=soak bmllm.soak=3600, image soak.img, SmolLM2 135M Instruct Q4_0.
+# Recorded from t=2584 s on (the recorder of the first 43 minutes was lost); the summary lines cover the whole run.
+BMLLM: SOAK t=2548.3s iter=4903 decode_tok_s=118.1 mismatches=0 guard_temp=62C temp=62C MHz=614/1056/1190 L3=614 throttle_steps=0
+BMLLM: SOAK t=2680.2s iter=5143 decode_tok_s=118.6 mismatches=0 guard_temp=62C temp=62C MHz=614/1056/1190 L3=614 throttle_steps=0
+BMLLM: SOAK t=2812.0s iter=5383 decode_tok_s=118.6 mismatches=0 guard_temp=62C temp=62C MHz=614/1056/1190 L3=614 throttle_steps=0
+BMLLM: SOAK t=2943.7s iter=5623 decode_tok_s=118.1 mismatches=0 guard_temp=62C temp=61C MHz=614/1056/1190 L3=614 throttle_steps=0
+BMLLM: SOAK t=3075.5s iter=5863 decode_tok_s=118.1 mismatches=0 guard_temp=62C temp=62C MHz=614/1056/1190 L3=614 throttle_steps=0
+BMLLM: SOAK t=3207.3s iter=6103 decode_tok_s=118.2 mismatches=0 guard_temp=62C temp=62C MHz=614/1056/1190 L3=614 throttle_steps=0
+BMLLM: SOAK t=3339.2s iter=6343 decode_tok_s=118.4 mismatches=0 guard_temp=62C temp=62C MHz=614/1056/1190 L3=614 throttle_steps=0
+BMLLM: SOAK t=3471.0s iter=6583 decode_tok_s=118.8 mismatches=0 guard_temp=62C temp=62C MHz=614/1056/1190 L3=614 throttle_steps=0
+BMLLM: THERMAL summary mode=soak last=62000 min=44900 max=63200 samples=3601 invalid=0 throttle_events=0 termination=RunEnded
+BMLLM: THERMAL brakes mode=soak count=1
+BMLLM: SOAK done iters=6818 decode_tok_s best=170.9 worst=84.2 mismatches=0
+BMLLM: SOAK PASS
+BMLLM: cpufreq summary peak=64 C throttle_steps=0 ticks=360010 checks=7201 no_reading=0
+BMLLM: cpufreq end silver cpu0-3: requested idx 3 = 614 MHz, running 614 MHz
+BMLLM: cpufreq end gold cpu4-6: requested idx 3 = 1056 MHz, running 1056 MHz
+BMLLM: cpufreq end prime cpu7: requested idx 3 = 1190 MHz, running 1190 MHz
+BMLLM: cpufreq end L3 cache: requested idx 3 = 614 MHz, running 614 MHz
+BMLLM: cpufreq end hottest CPU sensor 62 C

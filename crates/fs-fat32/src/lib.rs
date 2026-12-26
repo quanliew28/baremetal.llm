@@ -6,7 +6,11 @@ extern crate alloc;
 
 mod dir;
 mod fat;
+mod long;
 
+pub use long::{fold, same_name, valid_name, LongError, WriteHandle, MAX_NAME_UNITS};
+
+use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 use block_device::{BlockDevice, BlockError};
 use dir::{Entries, Entry};
@@ -35,6 +39,9 @@ pub struct Fat32<D> {
     cache_epoch: u64,
     next_free: u32,
     needs_recovery: bool,
+    /// Files being written in pieces; see `long`.
+    writers: Vec<long::Writer>,
+    last_writer: u32,
     read_cursor: Option<ReadCursor>,
     stats: IoStats,
 }
@@ -115,6 +122,8 @@ impl<D: BlockDevice> Fat32<D> {
             cache_epoch: 0,
             next_free: 2,
             needs_recovery: false,
+            writers: Vec::new(),
+            last_writer: 0,
             read_cursor: None,
             stats,
         };
@@ -227,7 +236,53 @@ impl<D: BlockDevice> Fat32<D> {
         }
     }
 
+    /// Every entry of every directory, each directory once.
+    fn all_entries(&mut self) -> Result<Vec<Entry>, Error> {
+        let mut all = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut dirs = alloc::vec![self.layout.root];
+        while let Some(dir) = dirs.pop() {
+            if !seen.insert(dir) {
+                continue;
+            }
+            let mut entries = Entries::new(self, dir)?;
+            while let Some(entry) = entries.next(self, true)? {
+                if entry.is_dir() {
+                    dirs.try_reserve(1).map_err(|_| Error::QuotaExceeded)?;
+                    dirs.push(entry.cluster());
+                }
+                all.try_reserve(1).map_err(|_| Error::QuotaExceeded)?;
+                all.push(entry);
+            }
+        }
+        Ok(all)
+    }
+
+    /// Ends a move that was cut off: where a marked entry and an unmarked one
+    /// have one chain, the unmarked one is the old name and goes. Marks are
+    /// cleared last, so that a cut in here can be taken up again.
+    fn settle_moves(&mut self) -> Result<(), Error> {
+        let all = self.all_entries()?;
+        for new in all.iter().filter(|e| e.moved() && e.cluster() != 0) {
+            for old in &all {
+                if !old.moved()
+                    && old.cluster() == new.cluster()
+                    && old.size() == new.size()
+                    && old.is_dir() == new.is_dir()
+                {
+                    self.retire(old)?;
+                }
+            }
+        }
+        self.flush()?;
+        for new in all.iter().filter(|e| e.moved()) {
+            self.clear_moved(new.slot)?;
+        }
+        Ok(())
+    }
+
     fn recover(&mut self) -> Result<(), Error> {
+        self.settle_moves()?;
         let mut reachable = Vec::new();
         let bytes = (self.layout.last_cluster as usize + 1).div_ceil(8);
         reachable
@@ -236,6 +291,13 @@ impl<D: BlockDevice> Fat32<D> {
         reachable.resize(bytes, 0);
         let mut dirs = alloc::vec![self.layout.root];
         self.mark_chain(self.layout.root, &mut reachable)?;
+        // Chains of files still being written are not lost.
+        for at in 0..self.writers.len() {
+            let first = self.writers[at].first;
+            if first != 0 {
+                self.mark_chain(first, &mut reachable)?;
+            }
+        }
         while let Some(dir) = dirs.pop() {
             let mut entries = Entries::new(self, dir)?;
             while let Some(entry) = entries.next(self, true)? {
@@ -246,6 +308,8 @@ impl<D: BlockDevice> Fat32<D> {
                     self.mark_chain(first, &mut reachable)?
                 };
                 if entry.is_dir() {
+                    // A move that was cut off may have left `..` behind.
+                    self.set_parent(first, dir)?;
                     dirs.try_reserve(1).map_err(|_| Error::QuotaExceeded)?;
                     dirs.push(first);
                 } else if u64::from(count) * (self.layout.cluster_bytes() as u64)

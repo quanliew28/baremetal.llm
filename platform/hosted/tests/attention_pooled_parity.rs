@@ -17,11 +17,16 @@ use std::path::PathBuf;
 const PROMPT_LEN: usize = 700;
 const DECODE_STEPS: usize = 8;
 
-fn run(model: &Model<'_>, pool: &dyn WorkerPool, backend: &Aarch64) -> Vec<Vec<u32>> {
+fn run(
+    model: &Model<'_>,
+    pool: &dyn WorkerPool,
+    backend: &Aarch64,
+    kv_type: inference_core::KvType,
+) -> Vec<Vec<u32>> {
     let mut session = Session::new(
         model,
         SessionOptions {
-            kv_type: inference_core::KvType::F32,
+            kv_type,
             context_len: 1024,
             max_bytes: u64::MAX,
         },
@@ -49,6 +54,20 @@ fn run(model: &Model<'_>, pool: &dyn WorkerPool, backend: &Aarch64) -> Vec<Vec<u
 
 #[test]
 fn pooled_attention_is_bit_identical_to_serial() {
+    pooled_matches_serial(inference_core::KvType::F32);
+}
+
+/// The f16 register kernel (off by default) rounds differently from the
+/// others, but its bits still do not depend on the number of workers. The
+/// switch is global; the f32 test beside this one does not read it.
+#[test]
+fn register_attention_is_bit_identical_across_workers() {
+    backend_aarch64::set_gemm_attention(true);
+    pooled_matches_serial(inference_core::KvType::F16);
+    backend_aarch64::set_gemm_attention(false);
+}
+
+fn pooled_matches_serial(kv_type: inference_core::KvType) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let path = root.join("models/smollm2-135m-q4_0.gguf");
     if !path.exists() {
@@ -73,9 +92,9 @@ fn pooled_attention_is_bit_identical_to_serial() {
     let model = Model::load(&gguf).expect("model");
     let backend = Aarch64::new(detect_cpu_features());
 
-    let serial = run(&model, &ThreadPool::new(1), &backend);
+    let serial = run(&model, &ThreadPool::new(1), &backend, kv_type);
     for workers in [2usize, 3, 4] {
-        let pooled = run(&model, &ThreadPool::new(workers), &backend);
+        let pooled = run(&model, &ThreadPool::new(workers), &backend, kv_type);
         assert_eq!(serial.len(), pooled.len());
         for (step, (a, b)) in serial.iter().zip(&pooled).enumerate() {
             let first = a.iter().zip(b).position(|(x, y)| x != y);

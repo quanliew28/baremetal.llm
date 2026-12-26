@@ -1,0 +1,20 @@
+/dts-v1/;
+/* Synthetic parser fixture only. These are deliberately fictitious ranges. */
+/memreserve/ 0x110000 0x1000;
+/ {
+    model = "Fixture JOYEUSE";
+    compatible = "qcom,atoll-ab-idp", "qcom,atoll-ab";
+    #address-cells = <2>;
+    #size-cells = <2>;
+    memory@100000 {
+        device_type = "memory";
+        reg = <0 0x100000 0 0x200000 1 0 0 0x400000>;
+    };
+    reserved-memory {
+        #address-cells = <2>;
+        #size-cells = <2>;
+        ranges;
+        fixed@180000 { reg = <0 0x180000 0 0x1000>; };
+        pool { size = <0 0x2000>; };
+    };
+};

@@ -688,3 +688,71 @@ fn write_and_remount_invalidate_fat_cache_and_cursor() {
     assert!(fs.read_cursor.is_none());
     assert_eq!(fs.read_all("a.bin").unwrap(), vec![2u8; 3500]);
 }
+
+#[test]
+fn an_open_write_is_read_back() {
+    let mut bytes = image();
+    let mut fs = mount(&mut bytes);
+    let cluster = SPC * BS;
+    let data: vec::Vec<u8> = (0..5 * cluster + 700).map(|i| (i % 251) as u8).collect();
+    let handle = fs.write_begin("part", false).unwrap();
+    // A second writer, so that the first one's chain is not in one piece.
+    let other = fs.write_begin("other", false).unwrap();
+    let mut buf = vec![0; data.len() + 100];
+    assert_eq!(fs.write_read_at(handle, 0, &mut buf), Ok(0));
+    let mut written = 0;
+    // Pieces that end inside a sector, on one and on a cluster.
+    for end in [1, 511, BS, cluster, cluster + 1, 3 * cluster, data.len()] {
+        fs.write_append(handle, &data[written..end]).unwrap();
+        fs.write_append(other, &[0xee; 1500]).unwrap();
+        written = end;
+        for from in [
+            0,
+            1,
+            BS - 1,
+            BS,
+            cluster - 1,
+            cluster,
+            2 * cluster + 3,
+            end - 1,
+        ] {
+            for length in [0, 1, BS, cluster + 1, buf.len()] {
+                let from = from.min(end);
+                let want = length.min(end - from);
+                let got = fs.write_read_at(handle, from as u64, &mut buf[..length]);
+                assert_eq!(got, Ok(want), "{end} {from} {length}");
+                assert_eq!(
+                    buf[..want],
+                    data[from..from + want],
+                    "{end} {from} {length}"
+                );
+            }
+        }
+        for past in [end as u64, end as u64 + 1, u64::MAX] {
+            assert_eq!(fs.write_read_at(handle, past, &mut buf), Ok(0));
+        }
+    }
+    // Reading changed nothing: the file is as it was written.
+    fs.write_finish(handle).unwrap();
+    assert_eq!(fs.long_read_at("part", 0, &mut buf), Ok(data.len()));
+    assert_eq!(buf[..data.len()], data[..]);
+    assert_eq!(
+        fs.write_read_at(handle, 0, &mut buf),
+        Err(LongError::NoWrite)
+    );
+    fs.write_abort(other).unwrap();
+    assert_eq!(
+        fs.write_read_at(other, 0, &mut buf),
+        Err(LongError::NoWrite)
+    );
+    // A new write never answers to an old handle, and starts empty.
+    let next = fs.write_begin("next", false).unwrap();
+    assert!(next != handle && next != other);
+    assert_eq!(
+        fs.write_read_at(other, 0, &mut buf),
+        Err(LongError::NoWrite)
+    );
+    fs.write_append(next, b"new").unwrap();
+    assert_eq!(fs.write_read_at(next, 0, &mut buf), Ok(3));
+    assert_eq!(&buf[..3], b"new");
+}

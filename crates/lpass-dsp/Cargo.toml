@@ -1,0 +1,13 @@
+[package]
+name = "lpass-dsp"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+rust-version = "1.94"
+description = "The audio DSP: its image, its start, its links and the sound commands it takes"
+
+[dependencies]
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"

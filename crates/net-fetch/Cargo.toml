@@ -1,0 +1,26 @@
+[package]
+name = "net-fetch"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Carries a download over the phone's network: names, connections, TLS"
+
+[dependencies]
+file-share = { path = "../file-share" }
+model-store = { path = "../model-store" }
+net-download = { path = "../net-download" }
+net-http = { path = "../net-http" }
+net-tls = { path = "../net-tls" }
+web-chat = { path = "../web-chat" }
+
+[dev-dependencies]
+# For the model files the model-store tests build.
+compute.workspace = true
+model-format.workspace = true
+storage-api = { path = "../storage-api" }
+rcgen = { version = "=0.14.12", default-features = false, features = ["crypto", "ring"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+
+[lints]
+workspace = true

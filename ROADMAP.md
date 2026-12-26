@@ -45,20 +45,13 @@ Exit criteria:
 
 ### M1 — Identify the exact `joyeuse` hardware and boot environment
 
-**Goal:** Build a verified hardware dossier without modifying the phone.
+**Goal:** Consolidate source, firmware and read-only runtime evidence into the M1 inventory. M1 is complete with limitations and officially frozen; no further M1 investigation is in scope.
 
-Tasks:
-- Confirm device identity, product name, board/platform identifiers, SoC, RAM size and Android build fingerprint using read-only ADB properties.
-- Record bootloader state and available fastboot information without unlocking or changing it.
-- Identify the exact `joyeuse` device tree(s), kernel source and vendor boot arrangement for the installed firmware.
-- Determine display panel, touch controller, storage type, USB configuration, regulators, clocks, interrupt controller and thermal sensors from reliable sources.
-- Map source provenance: URL/repository, revision, file path, license and confidence.
-- Separate common SM7125/Qualcomm information from board-specific `joyeuse` information.
+Status: **COMPLETE WITH LIMITATIONS — OFFICIALLY FROZEN**. `docs/M1-DEVICE-INVENTORY.md` is the frozen evidence record. Device observations do not establish custom-payload functionality.
 
-Exit criteria:
-- `docs/M1-DEVICE-INVENTORY.md` contains confirmed source facts, unknowns and provenance, and is reviewed by the owner.
-- No guessed register addresses, memory map, panel configuration or boot arguments are treated as facts.
-- A read-only device inventory can be reproduced.
+Remaining limitations: payload entry mechanism/address, entry exception/security level, initial MMU/cache/processor state, DTB handoff, PSCI and secondary CPU startup, direct `CNTFRQ_EL0`, safe RAM ownership, physical UART access, and safe non-persistent loading/recovery remain `UNKNOWN`.
+
+M1 freeze does not authorize M3 device bring-up, payload execution or further device investigation.
 
 ### M2 — Define the `joyeuse` platform boundary
 
@@ -86,6 +79,8 @@ Exit criteria:
 - Maintainer approval is recorded before invasive boot or driver work.
 
 ### M3 — Entry point, CPU state and memory handling
+
+**Overall status: `PARTIAL / IN PROGRESS — HOST-SIDE WORK SUBSTANTIALLY COMPLETED, RUNTIME EVIDENCE OUTSTANDING`.** Full device-boot completion is not a prerequisite for separately authorized host-side M4 work. This status does not mean unresolved M3 findings are fixed or that a real Joyeuse handoff has been demonstrated. See `docs/M3-PARTIAL-STATUS-AND-M4-BOUNDARY.md` for the status reconciliation and M4 boundary.
 
 **Goal:** Define and host-validate the smallest entry and memory path once a joyeuse boot contract is supported by evidence.
 
@@ -196,10 +191,28 @@ Exit criteria:
 
 Milestones proceed in order, gated by evidence and their exit criteria. Device operations remain separately gated by explicit owner authorization.
 
-- [ ] M0 — Upstream baseline
-- [~] M1 — `joyeuse` hardware and boot investigation (`PARTIAL / NOT APPROVED`; exact firmware-matched sources and any authorized read-only device inventory pending)
+- [x] M0 — Upstream baseline (`PASS WITH LIMITATIONS`; local ancestry verified, canonical upstream remote not independently verified)
+- [x] M1 — `joyeuse` hardware and boot investigation (`COMPLETE WITH LIMITATIONS — OFFICIALLY FROZEN`; payload entry and memory-safety prerequisites remain `UNKNOWN`; M3 device bring-up blocked)
 - [x] M2 — Platform design and host-only crate skeleton (`docs/M2-DESIGN-JOYEUSE.md`; `HOST-TESTED`)
-- [ ] M3 — Entry point, CPU state and memory handling
+- [x] M3-A — Host-only entry-state and memory contract (`COMPLETE — APPROVED — FROZEN`; see `docs/M3A-FREEZE.md`)
+- [~] M3-B — Device boot contract and bring-up (IN PROGRESS — DEVICE BRING-UP NOT AUTHORIZED; gated on documented hardware/boot blockers)
+- [~] M3-B.1 — Firmware boot-contract investigation (`PARTIAL — INVESTIGATION COMPLETED WITH LIMITATIONS`; static and host-side evidence only)
+  - [~] M3-B.1.1 — Firmware artifact recovery and hash verification (`PARTIAL`; seven firmware artifact SHA-256 values verified)
+  - [~] M3-B.1.2 — Boot image and initial AVB analysis (`PARTIAL`)
+  - [~] M3-B.1.3 — DTB bundle layout and AVB investigation (`PARTIAL`; 13 concatenated FDTs structurally validated)
+  - [~] M3-B.1.4 — DTB/DTBO correlation and ABL/XBL static analysis (`PARTIAL`; 30 DTBO entries analyzed, including two Joyeuse variants)
+  - [~] M3-B.1.5 — AVB descriptor and signature investigation (`PARTIAL`)
+  - [x] M3-B.1.6 — Independent AVB parser and signature validation (`COMPLETE`; descriptors independently parsed and validated, RSA-2048/SHA-256 signature mathematically verified with OpenSSL `Verified OK`, 12 host tests passed)
+  - Limitations: AVB trust anchor, device image acceptance, bootloader-selected FDT, runtime DTBO application, payload entry contract, EL/security state/MMU/cache/DAIF/handoff registers, safe RAM ownership, RAM-only fastboot, and experimental recovery path remain UNKNOWN or unverified. These static/host findings are not DEVICE-OBSERVED evidence.
+  - Objective: define ARM64 payload entry contract; required/optional information and explicit UNKNOWN handling; DTB and board-identity checks; memory ownership requirements; CPU/EL/MMU/cache/DAIF/stack/interrupt preconditions; fail-closed rejection conditions; and a host-testable specification.
+- [x] M3-B.2 — Boot contract design (`COMPLETE — specification only`; see `docs/M3B2-BOOT-CONTRACT.md`; no device bring-up or payload execution authorized)
+- [~] M3-B.3 — Host-side boot contract validation/remediation (`PARTIAL — remediation work recorded; independent review remains NOT APPROVED; M3-A ownership evidence unavailable; no real handoff demonstrated`; see `docs/M3B3-REMEDIATION-REPORT.md`, `docs/M3B3-INDEPENDENT-REVIEW.md`, and `docs/M3A-OWNERSHIP-EVIDENCE-DECISION.md`)
+- [ ] M3-B.4 — Boot-path feasibility and recovery assessment (planned; not started)
+- [ ] M3-B.5 — Bring-up readiness review (GO/NO-GO gate; planned, not started; device bring-up not authorized)
+- [~] M3-B.6 — Validator remediation and independent review (`APPROVED WITH LIMITATIONS — HOST-SIDE API ONLY`; no real handoff approved; report remains in its isolated review worktree)
+- [~] M3-B.7 — M3-B.6 host-side validation closure (`PARTIAL — original validation incomplete`; do not rewrite the original B7 report as passed)
+- [~] M3-B.8 — Validation recovery (`HOST VALIDATION RECOVERY RECORDED`; host checks reported passed after controlled recovery, but this does not retroactively change the original B7 result or establish device/runtime behavior)
+- M3 runtime completion remains blocked on a trusted exact-boot-path source for complete memory inventory and payload ownership, valid entry-state evidence, and an authorized safe/recoverable device path. These are not established by host tests.
 - [ ] M4 — GIC/timer/UART
 - [ ] M5 — Display/input
 - [ ] M6 — Read-only storage and model loading

@@ -1,4 +1,5 @@
-//! Read-only exFAT `FileStore` over logical blocks (Phase 18 B).
+//! exFAT `FileStore` over logical blocks: read-only [`ExFat`] (Phase 18 B)
+//! and, only where the mount asks for it, [`ExFatRw`] (Phase 31).
 //!
 //! FROZEN CONTRACT (orchestrator, Phase 18): the public items below are the
 //! interface other workstreams build against. Implementation is Agent 1's;
@@ -21,6 +22,9 @@ mod dir;
 mod fat;
 mod layout;
 mod upcase;
+mod write;
+
+pub use write::{valid_write_name, CheckReport, ExFatRw, MAX_WRITE_NAME_UNITS};
 
 use alloc::vec::Vec;
 use bitmap::AllocationBitmap;

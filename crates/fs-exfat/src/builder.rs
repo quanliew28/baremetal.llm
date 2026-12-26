@@ -340,8 +340,11 @@ fn push_u64(target: &mut [u8], at: usize, value: u64) {
 }
 
 fn upcase_checksum_bytes(table: &[u16]) -> (Vec<u8>, u32) {
-    let mut bytes = Vec::with_capacity(table.len() * 2);
-    for &unit in table {
+    // The table must reach all 65536 units (macOS calls a shorter one too
+    // small): `FFFF n` says that the next `n` map to themselves.
+    let rest = [0xffff, (0x1_0000 - table.len()) as u16];
+    let mut bytes = Vec::with_capacity((table.len() + rest.len()) * 2);
+    for unit in table.iter().chain(&rest) {
         bytes.extend_from_slice(&unit.to_le_bytes());
     }
     let checksum = table_checksum(&bytes);
@@ -633,12 +636,13 @@ where
     }
     root.first_cluster = root_first;
     let bitmap_clusters = (bitmap_length.div_ceil(cluster_bytes)) as u32;
+    // Neither of these two entries can say "contiguous": they need a chain.
     let bitmap_first = allocator
-        .alloc_contiguous(bitmap_clusters)
+        .alloc_fat_chain(bitmap_clusters)
         .map_err(BuildError::Invalid)?;
     let upcase_clusters = upcase_length.div_ceil(cluster_bytes) as u32;
     let upcase_first = allocator
-        .alloc_contiguous(upcase_clusters)
+        .alloc_fat_chain(upcase_clusters)
         .map_err(BuildError::Invalid)?;
     allocate_tree(&mut root, &mut allocator, cluster_bytes).map_err(BuildError::Invalid)?;
 

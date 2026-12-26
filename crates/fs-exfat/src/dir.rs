@@ -229,6 +229,11 @@ impl EntryIter {
             }
             if kind & 0x40 != 0 {
                 if !self.pending.active {
+                    // A cut while a set was being removed leaves its tail;
+                    // the volume then says it is dirty.
+                    if fs.layout.volume_flags & 0x0002 != 0 {
+                        continue;
+                    }
                     return Err(Error::Corrupt("exFAT secondary without primary"));
                 }
                 if self.pending.seen >= self.pending.expected {
@@ -268,7 +273,7 @@ pub(crate) fn set_checksum(entries: &[[u8; ENTRY_BYTES]]) -> u16 {
     sum
 }
 
-fn finalize_set<D: BlockDevice>(
+pub(crate) fn finalize_set<D: BlockDevice>(
     fs: &mut ExFat<D>,
     entries: &[[u8; ENTRY_BYTES]],
 ) -> Result<FileEntry, Error> {
@@ -458,14 +463,7 @@ pub(crate) fn load_upcase<D: BlockDevice>(
     if table_checksum(&bytes) != expected_checksum {
         return Err(Error::Corrupt("exFAT upcase table checksum mismatch"));
     }
-    let mut table = Vec::new();
-    table
-        .try_reserve_exact(length / 2)
-        .map_err(|_| Error::QuotaExceeded)?;
-    for chunk in bytes.chunks_exact(2) {
-        table.push(u16::from_le_bytes([chunk[0], chunk[1]]));
-    }
-    Ok(UpCase::from_table(table))
+    UpCase::from_compressed(&bytes)
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@
 //! `A`..`Z` and every other code unit maps to itself.
 
 use alloc::vec::Vec;
+use storage_api::StorageError as Error;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct UpCase {
@@ -16,8 +17,56 @@ impl UpCase {
         Self { table: None }
     }
 
+    #[cfg(any(test, feature = "image-builder"))]
     pub fn from_table(table: Vec<u16>) -> Self {
         Self { table: Some(table) }
+    }
+
+    /// The on-disk table: `FFFF n` stands for `n` units that map to
+    /// themselves. A final `FFFF` alone is the mapping of U+FFFF.
+    pub fn from_compressed(bytes: &[u8]) -> Result<Self, Error> {
+        let mut table = Vec::new();
+        table
+            .try_reserve_exact(1 << 16)
+            .map_err(|_| Error::QuotaExceeded)?;
+        let mut units = bytes
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .peekable();
+        while let Some(unit) = units.next() {
+            let run = match (unit, units.peek()) {
+                (0xFFFF, Some(_)) => units.next().map_or(0, usize::from),
+                _ => {
+                    table.push(unit);
+                    0
+                }
+            };
+            if table.len() + run > 1 << 16 {
+                return Err(Error::Corrupt("exFAT upcase table too long"));
+            }
+            let start = table.len();
+            table.extend((start..start + run).map(|c| c as u16));
+        }
+        Ok(Self { table: Some(table) })
+    }
+
+    pub fn is_loaded(&self) -> bool {
+        self.table.is_some()
+    }
+
+    /// A copy that can be held while the volume is borrowed.
+    pub fn clone_table(&self) -> Result<Self, Error> {
+        let table = match &self.table {
+            Some(table) => {
+                let mut copy = Vec::new();
+                copy.try_reserve_exact(table.len())
+                    .map_err(|_| Error::QuotaExceeded)?;
+                copy.extend_from_slice(table);
+                Some(copy)
+            }
+            None => None,
+        };
+        Ok(Self { table })
     }
 
     /// Map a UTF-16 code unit through the loaded table (or the ASCII default).

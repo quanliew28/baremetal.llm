@@ -16,8 +16,8 @@ const LAST_LONG: u8 = 0x40;
 const LONG_MAX: usize = 20;
 const UNITS: [usize; 13] = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
 
-type Raw = [u8; ENTRY_BYTES];
-type Alias = [u8; 11];
+pub(crate) type Raw = [u8; ENTRY_BYTES];
+pub(crate) type Alias = [u8; 11];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Slot {
@@ -49,6 +49,50 @@ impl Entry {
     pub fn read_only(&self) -> bool {
         self.raw[11] & ATTR_READ_ONLY != 0
     }
+
+    /// Written by a move whose old entry may still be there.
+    pub fn moved(&self) -> bool {
+        self.raw[12] & MOVED != 0
+    }
+
+    /// The 8.3 name.
+    pub fn short(&self) -> String {
+        short_name(&self.raw)
+    }
+
+    /// This entry under another short name.
+    pub fn renamed(&self, alias: Alias) -> Raw {
+        let mut raw = self.raw;
+        raw[..11].copy_from_slice(&alias);
+        raw[12] = 0; // no lower-case flags
+        raw
+    }
+
+    /// This entry's name with `source`'s file.
+    pub fn with_contents_of(&self, source: &Entry) -> Raw {
+        let mut raw = self.raw;
+        set_contents(&mut raw, source.cluster(), source.size());
+        raw
+    }
+}
+
+/// A bit of a byte FAT reserves (the lower-case flags are 0x08 and 0x10).
+pub(crate) const MOVED: u8 = 0x01;
+
+/// The 8.3 form of `name`, if it is one.
+pub(crate) fn short_alias_of(name: &str) -> Option<Alias> {
+    let (base, extension) = name.split_once('.').unwrap_or((name, ""));
+    if base.is_empty() || base.len() > 8 || extension.len() > 3 || !name.is_ascii() {
+        return None;
+    }
+    let mut alias = [b' '; 11];
+    for (to, from) in alias[..8].iter_mut().zip(base.bytes()) {
+        *to = from.to_ascii_uppercase();
+    }
+    for (to, from) in alias[8..].iter_mut().zip(extension.bytes()) {
+        *to = from.to_ascii_uppercase();
+    }
+    Some(alias)
 }
 
 /// A physical slot iterator. Its chain is validated before scanning, and its
@@ -266,7 +310,7 @@ fn checksum(alias: &Alias) -> u8 {
         .fold(0u8, |sum, byte| sum.rotate_right(1).wrapping_add(*byte))
 }
 
-fn long_entry(name: &str, number: usize, count: usize, checksum: u8) -> Raw {
+fn long_entry(name: &[u16], number: usize, count: usize, checksum: u8) -> Raw {
     let mut raw = [0; ENTRY_BYTES];
     raw[0] = number as u8;
     if number == count {
@@ -274,12 +318,13 @@ fn long_entry(name: &str, number: usize, count: usize, checksum: u8) -> Raw {
     }
     raw[11] = ATTR_LONG;
     raw[13] = checksum;
-    let mut bytes = name
-        .bytes()
+    let mut units = name
+        .iter()
+        .copied()
         .skip((number - 1) * UNITS.len())
         .chain(core::iter::once(0));
     for offset in UNITS {
-        set_u16(&mut raw, offset, bytes.next().map_or(u16::MAX, u16::from));
+        set_u16(&mut raw, offset, units.next().unwrap_or(u16::MAX));
     }
     raw
 }
@@ -310,12 +355,62 @@ impl<D: BlockDevice> Fat32<D> {
         self.write_sector(slot.lba, &sector)
     }
 
-    fn write_slot(&mut self, slot: Slot, raw: &Raw) -> Result<(), Error> {
+    pub(crate) fn write_slot(&mut self, slot: Slot, raw: &Raw) -> Result<(), Error> {
         self.edit_slot(slot, |dest| dest.copy_from_slice(raw))
     }
 
-    fn delete_slot(&mut self, slot: Slot) -> Result<(), Error> {
+    pub(crate) fn delete_slot(&mut self, slot: Slot) -> Result<(), Error> {
         self.edit_slot(slot, |raw| raw[0] = DELETED)
+    }
+
+    /// Deletes the entry at `old` and writes `raw` at `new`, in one write of
+    /// their common sector.
+    pub(crate) fn replace_in_sector(
+        &mut self,
+        old: Slot,
+        new: Slot,
+        raw: &Raw,
+    ) -> Result<(), Error> {
+        let mut sector = [0; MAX_SECTOR];
+        self.sector(old.lba, &mut sector)?;
+        sector[old.offset] = DELETED;
+        sector[new.offset..new.offset + ENTRY_BYTES].copy_from_slice(raw);
+        self.write_sector(old.lba, &sector)
+    }
+
+    pub(crate) fn drop_long_entries(&mut self, entry: &Entry) -> Result<(), Error> {
+        for &slot in &entry.long_slots[..entry.long_count] {
+            self.delete_slot(slot)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn clear_moved(&mut self, slot: Slot) -> Result<(), Error> {
+        self.edit_slot(slot, |raw| raw[12] &= !MOVED)
+    }
+
+    /// Points a directory's `..` at `parent`, if it does not already.
+    pub(crate) fn set_parent(&mut self, directory: u32, parent: u32) -> Result<(), Error> {
+        let slot = Slot {
+            lba: self.layout.cluster_lba(directory)?,
+            offset: ENTRY_BYTES,
+        };
+        let mut sector = [0; MAX_SECTOR];
+        self.sector(slot.lba, &mut sector)?;
+        let mut raw = [0; ENTRY_BYTES];
+        raw.copy_from_slice(&sector[slot.offset..slot.offset + ENTRY_BYTES]);
+        if &raw[..11] != b"..         " || raw[11] & ATTR_DIR == 0 {
+            return Ok(());
+        }
+        let now = u32::from(u16_at(&raw, 20)) << 16 | u32::from(u16_at(&raw, 26));
+        // The root is written 0; some formatters give its cluster.
+        let root = parent == self.layout.root;
+        let want = if root { 0 } else { parent };
+        if now == want || (root && now == parent) {
+            return Ok(());
+        }
+        set_contents(&mut raw, want, 0);
+        self.write_slot(slot, &raw)
     }
 
     pub(crate) fn lookup(&mut self, directory: u32, name: &str) -> Result<Option<Entry>, Error> {
@@ -375,6 +470,14 @@ impl<D: BlockDevice> Fat32<D> {
 
     fn choose_alias(&mut self, dir: u32, name: &str) -> Result<Alias, Error> {
         let mut used = Vec::new();
+        // A long name of the form of an alias must not be taken for one.
+        let mut names = Entries::new(self, dir)?;
+        while let Some(entry) = names.next(self, false)? {
+            if let Some(shaped) = crate::long::alias_shaped(&entry.name) {
+                used.try_reserve(1).map_err(|_| Error::QuotaExceeded)?;
+                used.push(shaped);
+            }
+        }
         let mut slots = Slots::new(self, dir)?;
         while let Some((_, raw)) = slots.next(self)? {
             if raw[0] == 0 {
@@ -407,6 +510,30 @@ impl<D: BlockDevice> Fat32<D> {
         Err(Error::QuotaExceeded)
     }
 
+    /// Writes the long name of a new entry, which counts only once its short
+    /// entry is at the returned place.
+    pub(crate) fn stage(&mut self, dir: u32, name: &str) -> Result<(Slot, Alias), Error> {
+        let alias = self.choose_alias(dir, name)?;
+        let mut units = Vec::new();
+        units
+            .try_reserve_exact(name.len())
+            .map_err(|_| Error::QuotaExceeded)?;
+        units.extend(name.encode_utf16());
+        let long_count = units.len().div_ceil(UNITS.len());
+        if long_count > LONG_MAX {
+            return Err(Error::BadPath);
+        }
+        let slots = self.reserve(dir, long_count + 1)?;
+        // Write backwards so the former end marker hides subsequent slots
+        // until their contents and the new end marker are in place.
+        for index in (0..long_count).rev() {
+            let raw = long_entry(&units, long_count - index, long_count, checksum(&alias));
+            self.write_slot(slots[index], &raw)?;
+        }
+        self.flush()?;
+        Ok((slots[long_count], alias))
+    }
+
     pub(crate) fn publish_new(
         &mut self,
         dir: u32,
@@ -415,18 +542,9 @@ impl<D: BlockDevice> Fat32<D> {
         size: u32,
         is_dir: bool,
     ) -> Result<(), Error> {
-        let alias = self.choose_alias(dir, name)?;
-        let long_count = name.len().div_ceil(UNITS.len());
-        let slots = self.reserve(dir, long_count + 1)?;
-        // Write backwards so the former end marker hides subsequent slots
-        // until their contents and the new end marker are in place.
-        for index in (0..long_count).rev() {
-            let raw = long_entry(name, long_count - index, long_count, checksum(&alias));
-            self.write_slot(slots[index], &raw)?;
-        }
-        self.flush()?;
+        let (slot, alias) = self.stage(dir, name)?;
         let attr = if is_dir { ATTR_DIR } else { ATTR_ARCHIVE };
-        self.write_slot(slots[long_count], &short_entry(&alias, attr, cluster, size))?;
+        self.write_slot(slot, &short_entry(&alias, attr, cluster, size))?;
         self.flush()
     }
 

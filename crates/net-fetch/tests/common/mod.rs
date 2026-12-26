@@ -41,6 +41,8 @@ impl Random for System {
 pub struct Std {
     streams: Vec<Option<TcpStream>>,
     pub names: HashMap<String, Vec<Ipv4Addr>>,
+    pub refuse: Option<Ipv4Addr>,
+    pub refusals: usize,
     pub opened: usize,
     pub verified: usize,
     /// The most bytes one call may move, to make every split happen.
@@ -73,6 +75,10 @@ impl Wire for Std {
     }
     fn cancel_resolve(&mut self, _: &str) {}
     fn connect(&mut self, ip: Ipv4Addr, port: u16) -> Result<usize, Error> {
+        if self.refuse == Some(ip) {
+            self.refusals += 1;
+            return Err(Error::Refused);
+        }
         let stream = TcpStream::connect((ip, port)).map_err(|_| Error::Refused)?;
         stream.set_nonblocking(true).unwrap();
         self.streams.push(Some(stream));

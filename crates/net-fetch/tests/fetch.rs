@@ -211,12 +211,15 @@ fn an_address_that_refuses_gives_way_to_the_next() {
     let bytes = file(1000);
     let server = server(bytes.clone(), NAME, (2020, 2090));
     let mut run = Run::new();
-    // 127.0.0.2 is not set up on a Mac; on Linux the port refuses there.
-    run.wire.names.insert(
-        NAME.into(),
-        vec![Ipv4Addr::new(0, 0, 0, 1), Ipv4Addr::new(127, 0, 0, 1)],
-    );
+    // Inject the refusal. A real connect to an unrouted address can
+    // block longer than the entire test on Linux.
+    let first = Ipv4Addr::new(127, 0, 0, 2);
+    run.wire.refuse = Some(first);
+    run.wire
+        .names
+        .insert(NAME.into(), vec![first, Ipv4Addr::LOCALHOST]);
     assert_eq!(get(&mut run, &server, "/file", None), State::Done);
+    assert!(run.wire.refusals > 0);
     let mut run = Run::new();
     run.start("https://nobody.test/file".into(), None);
     let state = run.finish(&mut Trust {

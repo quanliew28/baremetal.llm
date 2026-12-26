@@ -1872,9 +1872,9 @@ e6065cf504d0b405013174d6522757fc424b4c30cbdd0acd3e71635b483d9696  100644  crates
 611f36fe24dbccc50e29b452ccabe83acf46eb01df58bf920e64fc7287ea3ef5  100644  crates/net-fetch/src/lib.rs
 1c7496a25429b59eedfa282b8003f8cf8cdf885adc24aa422ad5f5d165b124cf  100644  crates/net-fetch/src/manager.rs
 3989ff39ce7bb6c74862059f5f2453bb10205d16780eb6e244ab13fad84d2b42  100644  crates/net-fetch/src/wire.rs
-a65da192c7a3a398ec8fdd99e699685ae487b9a2e56a720f601ebf7a99595ba3  100644  crates/net-fetch/tests/common/mod.rs
+1c54498b63bc67d7b3b64cccbc25a59501bf6b0bd27ac6bb7a0d8c49d118abc5  100644  crates/net-fetch/tests/common/mod.rs
 e2e958cd61be2920502a4ef84af0ed93f9536b9bdac516401b51e0f2b2d24fcb  100644  crates/net-fetch/tests/early.rs
-0a1560b4543821a7898aee51aec3a0128ab91e9b5bbfb324a666d7ca9990a85f  100644  crates/net-fetch/tests/fetch.rs
+9b36fe93d0414460db1aaf9b12a445b9d66bf468c2eea912acb7df7e945a3fed  100644  crates/net-fetch/tests/fetch.rs
 0aef887faee3094a3b29eabf5b43769d16866a5d01159398e3433b39b5cc197c  100644  crates/net-http/Cargo.toml
 1503023bbc7d4323dbe2d315f80f30730e060aa0c05af81bd7d0567ef74cfd68  100644  crates/net-http/src/chunked.rs
 f01b87789ff5eb821989dee09915e1af1efe33e26f7f7979765e5a62243351f0  100644  crates/net-http/src/error.rs

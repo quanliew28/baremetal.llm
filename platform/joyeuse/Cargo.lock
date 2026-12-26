@@ -3,12 +3,5 @@
 version = 4
 
 [[package]]
-name = "platform-api"
-version = "0.1.0"
-
-[[package]]
 name = "platform-joyeuse"
 version = "0.1.0"
-dependencies = [
- "platform-api",
-]

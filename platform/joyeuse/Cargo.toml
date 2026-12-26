@@ -17,6 +17,3 @@ missing_debug_implementations = "warn"
 
 [lints.clippy]
 undocumented_unsafe_blocks = "deny"
-
-[dependencies]
-platform-api = { path = "../../crates/platform-api" }

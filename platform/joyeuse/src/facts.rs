@@ -10,8 +10,13 @@
 /// `compatible` is parsed as NUL-separated devicetree strings and requires an
 /// exact `"xiaomi,joyeuse"` entry (or exact `"joyeuse"`).
 pub fn is_joyeuse_board_match(model: &str, compatible: &str) -> bool {
-    platform_api::board::Board::from_dt(model, compatible)
-        == Ok(platform_api::board::Board::Joyeuse)
+    let compat_match = compatible
+        .split('\0')
+        .any(|entry| entry == "xiaomi,joyeuse" || entry == "joyeuse");
+    let model_match = model
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .any(|token| token.eq_ignore_ascii_case("joyeuse"));
+    compat_match || model_match
 }
 
 #[cfg(test)]

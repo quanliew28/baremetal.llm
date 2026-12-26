@@ -519,7 +519,7 @@ impl<T: Transport, M: DspMemory> Session<T, M> {
             (Some(0), Some(size)) if size <= limit && size % 2 == 0 => {
                 let mut bytes = alloc::vec![0; size as usize];
                 self.memory.read(AREA + index * STRIDE, &mut bytes);
-                for pair in bytes.chunks_exact(2) {
+                for pair in bytes.as_chunks::<2>().0 {
                     if self.recorded.len() >= CAPTURE_SAMPLES {
                         self.recorded.pop_front();
                         self.event(Event::Overrun);

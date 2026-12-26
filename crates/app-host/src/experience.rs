@@ -264,7 +264,7 @@ impl Experience {
                 found.push((score, e));
             }
         }
-        found.sort_by(|a, b| (b.0, b.1.count, b.1.stamp).cmp(&(a.0, a.1.count, a.1.stamp)));
+        found.sort_by_key(|a| core::cmp::Reverse((a.0, a.1.count, a.1.stamp)));
         found
             .into_iter()
             .take(most)

@@ -1,0 +1,65 @@
+app "Todo"
+uses storage
+
+state entry = ""
+state tasks = []
+state done = []
+
+fn open():
+    count = 0
+    for flag in done:
+        if flag:
+            continue
+        count += 1
+    return count
+
+fn find(name):
+    i = 0
+    while i < len(tasks):
+        if tasks[i] == name:
+            return i
+        i += 1
+    return -1
+
+view:
+    text(str(open()) + " to do", size="large")
+    input(entry, hint="new task")
+    button("Add", add)
+    for i in range(len(tasks)):
+        row:
+            button(tasks[i], flip)
+            if done[i]:
+                text("done", color="good")
+    button("Clear done", clean)
+
+on add():
+    if entry != "" and not has(tasks, entry):
+        tasks = append(tasks, entry)
+        done = append(done, false)
+    entry = ""
+
+on flip(name):
+    i = find(name)
+    if i >= 0:
+        done[i] = not done[i]
+
+on clean():
+    kept = []
+    for i in range(len(tasks)):
+        if not done[i]:
+            kept = append(kept, tasks[i])
+    tasks = kept
+    done = []
+    for t in tasks:
+        done = append(done, false)
+
+test "adds and finishes":
+    enter(entry, "a")
+    tap("Add")
+    enter(entry, "b")
+    tap("Add")
+    expect(open() == 2)
+    tap("a")
+    expect(open() == 1)
+    tap("Clear done")
+    expect(tasks == ["b"])

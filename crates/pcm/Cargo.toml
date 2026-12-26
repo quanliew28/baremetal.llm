@@ -1,0 +1,12 @@
+[package]
+name = "pcm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Sound on its way: buffers, sample rates, speech detection, the voice conversation"
+
+[dependencies]
+
+[lints]
+workspace = true

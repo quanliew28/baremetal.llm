@@ -1,0 +1,4 @@
+# expect: 4 wrong-arguments has no `colour=`
+app "A"
+view:
+    text("x", colour="good")

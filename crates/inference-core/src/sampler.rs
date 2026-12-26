@@ -16,6 +16,17 @@ use alloc::vec::Vec;
 /// and tiny positive values that would otherwise overflow `v / T`).
 pub const MIN_SAMPLING_TEMPERATURE: f32 = 1e-5;
 
+/// The most candidates [`Sampler::sample_constrained`] asks about for one
+/// token. After these it chooses among those it found allowed, if any.
+pub const MAX_CONSTRAINED_TESTS: usize = 65_536;
+/// How many allowed tokens are drawn from without a `top_k`, and the most
+/// with one.
+const CONSTRAINED_CHOICES: usize = 64;
+const MAX_CONSTRAINED_CHOICES: usize = 256;
+/// Allowed tokens this much less likely than the best allowed one are not
+/// looked for.
+const CONSTRAINED_MIN_WEIGHT: f32 = 1e-4;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SamplerConfig {
     /// Sampling temperature. Values `< 1e-5` (including `0.0`, negative and
@@ -47,6 +58,8 @@ pub struct Sampler {
     state: u64,
     /// Preallocated candidate buffer (`vocab_size`).
     scratch: Vec<(f32, u32)>,
+    /// Allowed candidates of a constrained draw.
+    choices: Vec<(f32, u32)>,
 }
 
 impl Sampler {
@@ -66,6 +79,7 @@ impl Sampler {
             config,
             state,
             scratch: Vec::new(),
+            choices: Vec::new(),
         }
     }
 
@@ -206,6 +220,118 @@ impl Sampler {
             }
         }
         self.scratch[cutoff - 1].1
+    }
+
+    /// Like [`Self::sample`], among the tokens `allows` accepts. `allows` is
+    /// asked from the likeliest token down, only as far as needed, and about
+    /// [`MAX_CONSTRAINED_TESTS`] tokens at most.
+    ///
+    /// Greedy takes the first allowed token. Otherwise `top_k` (64 if
+    /// disabled, 256 at most), temperature and `top_p` apply to the allowed
+    /// tokens, and ones less than 1/10000 as likely as the best of them are
+    /// left out. NaN logits are never chosen. The PRNG advances only when
+    /// there is more than one choice.
+    ///
+    /// `None` if no token asked about is allowed, or without memory.
+    pub fn sample_constrained(
+        &mut self,
+        logits: &[f32],
+        allows: &mut dyn FnMut(u32) -> bool,
+    ) -> Option<u32> {
+        let temp = self.config.temperature;
+        let greedy = temp.is_nan() || temp < MIN_SAMPLING_TEMPERATURE;
+        let wanted = if greedy {
+            1
+        } else if self.config.top_k > 0 {
+            self.config.top_k.min(MAX_CONSTRAINED_CHOICES)
+        } else {
+            CONSTRAINED_CHOICES
+        };
+        self.scratch.clear();
+        self.choices.clear();
+        self.scratch.try_reserve(logits.len()).ok()?;
+        self.choices.try_reserve(wanted).ok()?;
+        for (i, &v) in logits.iter().enumerate() {
+            if !v.is_nan() {
+                // Adding zero makes -0.0 tie with 0.0.
+                self.scratch.push((v + 0.0, i as u32));
+            }
+        }
+        let order =
+            |a: &(f32, u32), b: &(f32, u32)| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1));
+        let weight = |v: f32, max: f32| {
+            if max == f32::INFINITY {
+                f32::from(u8::from(v == f32::INFINITY))
+            } else if v == f32::NEG_INFINITY {
+                0.0
+            } else {
+                compute::math::expf((v - max) / temp)
+            }
+        };
+        let count = self.scratch.len();
+        let end = count.min(MAX_CONSTRAINED_TESTS);
+        let (mut low, mut batch) = (0usize, 16usize);
+        'search: while low < end {
+            let high = end.min(low.saturating_add(batch));
+            if high < count {
+                self.scratch[low..].select_nth_unstable_by(high - low - 1, order);
+            }
+            self.scratch[low..high].sort_unstable_by(order);
+            for &(v, id) in &self.scratch[low..high] {
+                if let Some(&(max, _)) = self.choices.first() {
+                    if weight(v, max) < CONSTRAINED_MIN_WEIGHT {
+                        break 'search;
+                    }
+                }
+                if allows(id) {
+                    self.choices.push((v, id));
+                    if self.choices.len() >= wanted {
+                        break 'search;
+                    }
+                }
+            }
+            low = high;
+            batch = batch.saturating_mul(4);
+        }
+        let &(max, best) = self.choices.first()?;
+        if self.choices.len() == 1 {
+            return Some(best);
+        }
+        let mut total = 0f64;
+        for slot in &mut self.choices {
+            slot.0 = weight(slot.0, max);
+            total += f64::from(slot.0);
+        }
+        let top_p = self.config.top_p;
+        let mut cutoff = self.choices.len();
+        if top_p.is_finite() && top_p < 1.0 {
+            let mut sum = 0f64;
+            for (i, slot) in self.choices.iter().enumerate() {
+                sum += f64::from(slot.0);
+                if top_p <= 0.0 || sum / total >= f64::from(top_p) {
+                    cutoff = i + 1;
+                    break;
+                }
+            }
+        }
+        let kept: f64 = self
+            .choices
+            .iter()
+            .take(cutoff)
+            .map(|s| f64::from(s.0))
+            .sum();
+        if cutoff <= 1 || kept.is_nan() || kept <= 0.0 {
+            return Some(best);
+        }
+        let target = self.next_unit_f64() * kept;
+        let mut sum = 0f64;
+        for slot in self.choices.iter().take(cutoff) {
+            sum += f64::from(slot.0);
+            if target < sum {
+                return Some(slot.1);
+            }
+        }
+        self.choices.get(cutoff - 1).map(|s| s.1)
     }
 }
 

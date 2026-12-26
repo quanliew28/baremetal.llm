@@ -1,0 +1,8 @@
+# expect: 7 unknown-name read before it is set
+app "A"
+view:
+    button("x", go)
+
+on go():
+    b = total
+    total = 1

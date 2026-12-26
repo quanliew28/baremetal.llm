@@ -296,7 +296,8 @@ fn a_refused_save_leaves_conversations_and_settings_intact() {
         ..Quotas::default()
     };
     let mut bigger = chat.clone();
-    bigger.title.push('!');
+    // A title is fixed at the first save; a model name is not.
+    bigger.model_id.push('!');
     for (quotas, record) in [
         (count_limit, conversation(2, "next")),
         (file_limit, bigger.clone()),

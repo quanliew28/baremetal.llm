@@ -123,8 +123,8 @@ No Phase 0 item is `emulator-verified`; QEMU evidence never completes a physical
 | Haptics | Awinic AW8697 on i2c-2 `0x5a` (`aw8697_haptic`), IRQ GPIO 129; mainline no driver. | device-verified / unsupported |
 | WiFi/BT | QCA6390 PCIe `17cb:1101` + BT UART, needs unsigned ath11k/qca firmware; Android works, mainline steamos/HakiOS work with firmware. | source-verified + external-device-verified |
 | NFC | NXP NQ-NCI on i2c-0 `0x28`; HakiOS has NFC reader. | device-verified + source-verified |
-| Audio | WCD9380 + 2x CS35L41 (i2c-1 0x40/41) + PM8150 codec; amplifier protection firmware non-redistributable; not needed for inference. | device-verified + source-verified |
-| Camera | IMX582, IMX355, S5K5E9, S5K3T2 via CAMSS/CCI; firmware CAMERA_ICP; out of scope. | device-verified / out of scope |
+| Audio | WCD9380 + 2x CS35L41 (i2c-1 0x40/41) + PM8150 codec; amplifier protection firmware non-redistributable; not needed for inference. Our own microphone, DSP and amplifier code runs without Android (`docs/phase37/HARDWARE-VALIDATION.md`). | device-verified + source-verified |
+| Camera | IMX582, IMX355, S5K5E9, S5K3T2 via CAMSS/CCI; firmware CAMERA_ICP, which our own path does not need: the front and main cameras give pictures without Android (`docs/phase37/INTERNAL-CAMERA.md`). | device-verified |
 | UART | No exposed debug UART; test pad on PCB (TX under sub-board connector, 1.8 V, 115200 baud) requires soldering; RX under shield. | source-verified (`PMOS` README, wiki) |
 
 ## 12. Highest-risk unknowns for Phase 1

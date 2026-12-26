@@ -250,7 +250,7 @@ pub(crate) fn converse(
         .and_then(|v| v.parse::<f32>().ok())
         .unwrap_or(0.2);
     let session_opts = SessionOptions {
-        kv_type: inference_core::KvType::F32,
+        kv_type: crate::kv_type(config.head_dim),
         context_len,
         max_bytes: 512 * 1024 * 1024,
     };
@@ -259,8 +259,12 @@ pub(crate) fn converse(
     // largest free extent before Session::new allocates any state.
     let heap = crate::board::heap::stats();
     let planned = if accelerated {
-        // An accelerator takes the default chunk of 16.
-        Session::plan(model, &session_opts).map(|plan| (16, plan))
+        // The GPU takes the chunk its arena was planned for (16 by default).
+        #[cfg(feature = "alioth-gpu-infer")]
+        let planned = crate::gpu_mode::session_plan(model, &session_opts);
+        #[cfg(not(feature = "alioth-gpu-infer"))]
+        let planned = Session::plan(model, &session_opts).map(|plan| (16, plan));
+        planned
     } else {
         crate::session_plan(
             model,
@@ -386,7 +390,11 @@ pub(crate) fn converse(
                 conv.set_thinking_history(policy(template_history));
                 println!(
                     "BMLLM: CHAT history={}",
-                    if template_history { "template" } else { "generated" }
+                    if template_history {
+                        "template"
+                    } else {
+                        "generated"
+                    }
                 );
             } else {
                 println!("BMLLM: CHAT history: not supported by this model");
@@ -605,6 +613,10 @@ pub(crate) fn converse(
         }
         let ended_by = guard.stop_reason();
         crate::thermal::finish(&mut guard, "chat");
+        #[cfg(feature = "alioth-gpu-infer")]
+        if accelerated {
+            crate::gpu_mode::print_trace();
+        }
         match (stop, ended_by) {
             ("limit", _) => println!("(reply limit reached)"),
             ("context", _) => println!(

@@ -985,6 +985,7 @@ fn worker_lines(app: &App) -> Vec<String> {
 fn thermal_lines(app: &App) -> Vec<String> {
     let mut lines = Vec::new();
     lines.push(String::from("THERMAL"));
+    lines.push(format!("state: {}", app.heat.name()));
     let sensor = if app.cfg.thermal.is_some() {
         "present"
     } else {
@@ -1179,6 +1180,8 @@ pub(crate) fn shown_text(app: &App, layout: &Layout) -> Option<String> {
             app.history
         )),
         SystemView::Diagnostics => Some(format!("{:?}{body:?}", diagnostics_lines(app))),
+        // The page redraws itself when the files change.
+        SystemView::Files => Some(String::new()),
         _ => None,
     }
 }
@@ -1576,7 +1579,15 @@ pub fn render(app: &mut App, canvas: &mut Canvas, layout: &Layout) {
         ("Diagnostics", SystemView::Diagnostics),
         ("Models", SystemView::Models),
         ("Storage", SystemView::Storage),
+        ("Files", SystemView::Files),
+        ("Wi-Fi", SystemView::Wifi),
     ];
+    let mut tabs = tabs.to_vec();
+    tabs.retain(|&(_, view)| match view {
+        SystemView::Files => app.has_files(),
+        SystemView::Wifi => app.wifi.offered,
+        _ => true,
+    });
     let btn_w = (content
         .w
         .saturating_sub(pad.saturating_mul(2))
@@ -1627,8 +1638,22 @@ pub fn render(app: &mut App, canvas: &mut Canvas, layout: &Layout) {
         SystemView::Storage => {
             super::storage::render(app, canvas, layout, body);
         }
+        SystemView::Files => {
+            super::files::render(app, canvas, layout, body);
+        }
+        SystemView::Wifi => {
+            let mut body = body;
+            if layout.plan.keyboard_shown() {
+                body.h = body.h.min(layout.plan.keyboard.y.saturating_sub(body.y));
+            }
+            super::wifi::render(app, canvas, layout, body);
+        }
     }
     canvas.set_clip(old);
+    if app.wifi_typing() && layout.plan.keyboard_shown() {
+        canvas.fill_rect(layout.plan.keyboard, theme.surface);
+        super::keyboard::render_keycaps(app.keycaps(), canvas, layout);
+    }
 }
 
 #[cfg(test)]

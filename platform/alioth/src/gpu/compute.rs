@@ -19,7 +19,8 @@ const PAGE: usize = 4096;
 /// A submission that takes longer has hung.
 const TIMEOUT_US: u64 = 1_000_000;
 
-/// Submissions between two looks at the temperature.
+/// Submissions between two looks at the temperature, a submission of a longer
+/// prompt chunk counting for as many as the chunks of 16 it stands for.
 const LOOK_EVERY: u32 = 256;
 /// From here the GPU runs slower, well before `gpu_runner` turns it off (65 C),
 /// until it is this cool again.
@@ -49,6 +50,30 @@ fn pace(now: u32, top: u32, mc: Option<i32>, steps: bool) -> u32 {
         // Between the two it stays; from rest it starts fast.
         _ if now == slow || now == mid => now,
         _ => top,
+    }
+}
+
+/// When the next look at the temperature is due.
+#[derive(Debug, Default)]
+struct Looks {
+    since: u32,
+}
+
+impl Looks {
+    /// Count a submission of `weight`. True: look before submitting it. What
+    /// is over [`LOOK_EVERY`] counts towards the look after.
+    fn submit(&mut self, weight: u32) -> bool {
+        let due = self.since >= LOOK_EVERY;
+        if due {
+            self.since -= LOOK_EVERY;
+        }
+        self.since = self.since.saturating_add(weight);
+        due
+    }
+
+    /// Look before the next submission.
+    fn now(&mut self) {
+        self.since = LOOK_EVERY;
     }
 }
 
@@ -153,14 +178,22 @@ unsafe fn copy_uncached(mut from: *const u32, mut to: *mut u32, mut words: usize
     unsafe { core::ptr::copy_nonoverlapping(from.cast::<u8>(), to.cast::<u8>(), 4 * words) };
 }
 
-/// Whole pages of the arena, first fit.
+/// A span: its place, and the number it was made with.
+type Span = (u32, usize, usize);
+
+/// Whole pages of the arena, first fit. A buffer's handle holds its slot and
+/// the number it was made with, which no other buffer of this boot gets, so a
+/// handle kept past [`Spans::clear`] or `free` is caught.
 #[derive(Default)]
-struct Spans(Vec<Option<(usize, usize)>>);
+struct Spans {
+    slots: Vec<Option<Span>>,
+    made: u32,
+}
 
 impl Spans {
     fn take(&mut self, bytes: usize, room: usize) -> Option<usize> {
         let len = bytes.max(1).checked_next_multiple_of(PAGE)?;
-        let mut used: Vec<_> = self.0.iter().flatten().copied().collect();
+        let mut used: Vec<_> = self.slots.iter().flatten().map(|s| (s.1, s.2)).collect();
         used.sort_unstable();
         let mut at = 0;
         for (start, size) in used {
@@ -172,11 +205,33 @@ impl Spans {
         if at.checked_add(len)? > room {
             return None;
         }
-        self.0.push(Some((at, len)));
-        Some(self.0.len() - 1)
+        // Numbers run out after 4 thousand million buffers: then none is made.
+        self.made = self.made.checked_add(1)?;
+        self.slots.push(Some((self.made, at, len)));
+        Some((self.made as usize) << 32 | (self.slots.len() - 1))
     }
-    fn get(&self, i: usize) -> (usize, usize) {
-        self.0.get(i).copied().flatten().unwrap_or((0, 0))
+    /// The start and length of `buf`; panics on a stale handle.
+    fn get(&self, buf: usize) -> (usize, usize) {
+        let span = self.slots.get(buf & 0xffff_ffff).copied().flatten();
+        match span {
+            Some((n, start, len)) if n as usize == buf >> 32 => (start, len),
+            _ => panic!("stale GPU buffer"),
+        }
+    }
+    fn free(&mut self, buf: usize) -> bool {
+        match self.slots.get_mut(buf & 0xffff_ffff) {
+            Some(slot) if slot.is_some_and(|s| s.0 as usize == buf >> 32) => {
+                *slot = None;
+                true
+            }
+            _ => false,
+        }
+    }
+    fn clear(&mut self) {
+        self.slots.clear();
+    }
+    fn used(&self) -> usize {
+        self.slots.iter().flatten().map(|s| s.2).sum()
     }
 }
 
@@ -197,7 +252,9 @@ pub struct Device<'d, 'c, B: Bus> {
     /// last look at the temperature.
     top: u32,
     level: u32,
-    since_look: u32,
+    looks: Looks,
+    /// [`gpu::Device::pace_weight`] of the next submission.
+    weight: u32,
     levels: Levels,
     sensor: fn() -> Option<i32>,
 }
@@ -227,7 +284,8 @@ impl<'d, 'c, B: Bus> Device<'d, 'c, B> {
             lost: false,
             top: level,
             level,
-            since_look: 0,
+            looks: Looks::default(),
+            weight: 1,
             levels: Levels::default(),
             sensor: super::temperature,
         }
@@ -273,11 +331,18 @@ impl<'d, 'c, B: Bus> Device<'d, 'c, B> {
         if self.running.is_some() || self.lost {
             return Ok(());
         }
-        self.since_look = LOOK_EVERY;
+        self.looks.now();
         self.set_level(1)
     }
 
     /// CPU address of `len` words of `buf`; panics outside it.
+    ///
+    /// **The barrier rule.** The arena is non-cacheable on both sides, so no
+    /// cache is maintained, but order is. CPU writes reach the GPU because
+    /// `kick` issues a barrier before the write pointer moves: a write has
+    /// none of its own, and nothing may start the GPU another way. GPU writes
+    /// reach the CPU because its caches are flushed before the fence and `end`
+    /// issues a barrier after the fence is seen: nothing is read before that.
     fn at(&self, buf: usize, at: usize, len: usize) -> usize {
         assert!(self.running.is_none() && !self.lost, "the GPU may be busy");
         let (start, size) = self.spans.get(buf);
@@ -292,6 +357,9 @@ impl<B: Bus> gpu::Device for Device<'_, '_, B> {
     fn chip_id(&self) -> u32 {
         A650_CHIP_ID
     }
+    fn free_bytes(&self) -> Option<u64> {
+        Some((self.room - self.spans.used()) as u64)
+    }
     fn alloc(&mut self, words: usize) -> Result<usize, String> {
         words
             .checked_mul(4)
@@ -302,10 +370,7 @@ impl<B: Bus> gpu::Device for Device<'_, '_, B> {
         if self.running.is_some() || self.lost {
             return false;
         }
-        self.spans
-            .0
-            .get_mut(buf)
-            .is_some_and(|s| s.take().is_some())
+        self.spans.free(buf)
     }
     fn hung(&self) -> bool {
         self.lost
@@ -314,7 +379,7 @@ impl<B: Bus> gpu::Device for Device<'_, '_, B> {
         if self.running.is_some() || self.lost {
             return false;
         }
-        self.spans.0.clear();
+        self.spans.clear();
         true
     }
     fn addr(&self, buf: usize) -> DeviceAddr {
@@ -346,12 +411,10 @@ impl<B: Bus> gpu::Device for Device<'_, '_, B> {
         if self.running.is_some() || self.lost {
             return Err("an earlier submission has not completed".into());
         }
-        if self.since_look >= LOOK_EVERY {
-            self.since_look = 0;
+        if self.looks.submit(core::mem::replace(&mut self.weight, 1)) {
             let mc = self.look();
             self.set_level(pace(self.level, self.top, mc, self.levels.steps))?;
         }
-        self.since_look += 1;
         let addr = self.addr(ib);
         // Set until the GPU has taken it: a failure leaves the outcome open.
         self.lost = true;
@@ -380,6 +443,9 @@ impl<B: Bus> gpu::Device for Device<'_, '_, B> {
         self.bus.barrier();
         self.lost = false;
         Ok(Duration::from_micros(took))
+    }
+    fn pace_weight(&mut self, weight: u32) {
+        self.weight = weight.max(1);
     }
     fn ran(&mut self, busy: Duration) {
         if let Some(sum) = self.levels.busy.get_mut(self.level as usize) {
@@ -451,6 +517,49 @@ mod tests {
         assert!(i64::from(HALF_AT_MC) < RUN_LIMIT_MC);
     }
 
+    /// The same warming read with chunks of 16, 32 and 64: a submission of a
+    /// longer chunk takes as much longer, and counts as much more, so the look
+    /// that slows the GPU comes within the same time.
+    #[test]
+    fn a_longer_chunk_is_looked_at_as_often_in_time() {
+        // Microseconds of a submission at 16 tokens; hot from `HOT`.
+        const ONE: u64 = 4_000;
+        const HOT: u64 = 10_000_000;
+        let slowed = |chunk: u32| {
+            let (mut looks, mut at, mut level) = (Looks::default(), 0, 7);
+            loop {
+                if looks.submit(chunk / 16) {
+                    let mc = if at >= HOT { 62_000 } else { 50_000 };
+                    level = pace(level, 7, Some(mc), false);
+                    if level < 7 {
+                        return at;
+                    }
+                }
+                at += ONE * u64::from(chunk / 16);
+            }
+        };
+        let interval = u64::from(LOOK_EVERY) * ONE;
+        let sixteen = slowed(16);
+        assert!(sixteen >= HOT && sixteen <= HOT + interval);
+        for chunk in [32, 64] {
+            // The same submission boundary, or the one the longer one ends at.
+            let late = slowed(chunk).abs_diff(sixteen);
+            assert!(late <= ONE * u64::from(chunk / 16), "{chunk}: {late}");
+        }
+    }
+
+    /// At weight 1 the looks come where counting submissions put them: before
+    /// the 257th and every 256th after, and before the first after a rest.
+    #[test]
+    fn a_chunk_of_16_is_looked_at_as_before() {
+        let mut looks = Looks::default();
+        let at: alloc::vec::Vec<usize> = (0..800).filter(|_| looks.submit(1)).collect();
+        assert_eq!(at, [256, 512, 768]);
+        looks.now();
+        assert!(looks.submit(1));
+        assert!(!looks.submit(1));
+    }
+
     #[test]
     fn a_submission_has_one_second() {
         let mut at = 500;
@@ -516,9 +625,23 @@ mod tests {
         let b = s.take(2 * PAGE, 4 * PAGE).unwrap();
         assert_eq!((s.get(a), s.get(b)), ((0, PAGE), (PAGE, 2 * PAGE)));
         assert_eq!(s.take(2 * PAGE, 4 * PAGE), None);
-        s.0[a] = None;
+        assert!(s.free(a));
+        assert!(!s.free(a), "freed once");
         let c = s.take(PAGE, 4 * PAGE).unwrap();
         assert_eq!(s.get(c), (0, PAGE));
-        assert_eq!(s.get(a), (0, 0));
+        assert_ne!(a, c);
+        assert_eq!(s.used(), 3 * PAGE);
+    }
+
+    #[test]
+    #[should_panic(expected = "stale GPU buffer")]
+    fn a_handle_from_before_the_arena_was_emptied_is_caught() {
+        let mut s = Spans::default();
+        let old = s.take(PAGE, 4 * PAGE).unwrap();
+        s.clear();
+        // The same slot and place, a new buffer.
+        let new = s.take(PAGE, 4 * PAGE).unwrap();
+        assert_eq!(s.get(new), (0, PAGE));
+        s.get(old);
     }
 }

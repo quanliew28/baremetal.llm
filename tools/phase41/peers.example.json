@@ -1,0 +1,4 @@
+[
+  {"name": "left", "url": "http://127.0.0.1:8077", "key_env": "BML_LEFT_KEY", "usb_forward": true},
+  {"name": "right", "url": "http://127.0.0.1:8078", "key_env": "BML_RIGHT_KEY", "usb_forward": true}
+]

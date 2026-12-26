@@ -176,34 +176,46 @@
       "counts": {
         "asm": 1,
         "unsafe_block": 2,
-        "unsafe_fn": 1,
-        "volatile": 1
+        "unsafe_fn": 1
       },
       "missing_safety": {}
     },
     "drivers/sm8250/src/gcc.rs": {
       "counts": {
         "unsafe_block": 2,
-        "unsafe_fn": 2,
-        "volatile": 3
+        "unsafe_fn": 2
       },
       "missing_safety": {}
     },
     "drivers/sm8250/src/geni_spi.rs": {
       "counts": {
         "unsafe_block": 21,
-        "unsafe_fn": 4,
-        "volatile": 3
+        "unsafe_fn": 4
       },
       "missing_safety": {
         "unsafe_fn": 2
       }
     },
+    "drivers/sm8250/src/mmio.rs": {
+      "counts": {
+        "asm": 2,
+        "unsafe_block": 4,
+        "unsafe_fn": 2,
+        "volatile": 2
+      },
+      "missing_safety": {}
+    },
+    "drivers/sm8250/src/rng.rs": {
+      "counts": {
+        "unsafe_block": 3,
+        "unsafe_fn": 1
+      },
+      "missing_safety": {}
+    },
     "drivers/sm8250/src/tlmm.rs": {
       "counts": {
         "unsafe_block": 29,
-        "unsafe_fn": 22,
-        "volatile": 3
+        "unsafe_fn": 22
       },
       "missing_safety": {
         "unsafe_fn": 2
@@ -212,8 +224,7 @@
     "drivers/sm8250/src/tsens.rs": {
       "counts": {
         "unsafe_block": 5,
-        "unsafe_fn": 5,
-        "volatile": 2
+        "unsafe_fn": 5
       },
       "missing_safety": {}
     },
@@ -230,6 +241,12 @@
         "unsafe_block": 1,
         "unsafe_fn": 1,
         "volatile": 1
+      },
+      "missing_safety": {}
+    },
+    "integrations/browser-kernel/src/variant_bin.rs": {
+      "counts": {
+        "ffi": 2
       },
       "missing_safety": {}
     },
@@ -275,6 +292,12 @@
         "unsafe_block": 3,
         "unsafe_fn": 1,
         "unsafe_impl": 1
+      },
+      "missing_safety": {}
+    },
+    "kernel/src/guest.rs": {
+      "counts": {
+        "unsafe_block": 1
       },
       "missing_safety": {}
     },
@@ -332,6 +355,23 @@
         "unsafe_block": 1
       }
     },
+    "platform/alioth/src/adsp.rs": {
+      "counts": {
+        "asm": 3,
+        "raw_ptr": 6,
+        "unsafe_block": 17,
+        "unsafe_impl": 1,
+        "volatile": 6
+      },
+      "missing_safety": {}
+    },
+    "platform/alioth/src/audio.rs": {
+      "counts": {
+        "unsafe_block": 3,
+        "volatile": 1
+      },
+      "missing_safety": {}
+    },
     "platform/alioth/src/board.rs": {
       "counts": {
         "unsafe_block": 5,
@@ -349,11 +389,19 @@
         "static_mut": 1
       }
     },
+    "platform/alioth/src/camera.rs": {
+      "counts": {
+        "asm": 1,
+        "raw_ptr": 3,
+        "unsafe_block": 14,
+        "volatile": 3
+      },
+      "missing_safety": {}
+    },
     "platform/alioth/src/cpufreq.rs": {
       "counts": {
         "static_mut": 3,
-        "unsafe_block": 7,
-        "volatile": 2
+        "unsafe_block": 7
       },
       "missing_safety": {
         "static_mut": 2
@@ -369,10 +417,9 @@
     },
     "platform/alioth/src/failsafe.rs": {
       "counts": {
-        "asm": 1,
-        "static_mut": 1,
-        "unsafe_block": 4,
-        "volatile": 1
+        "asm": 2,
+        "static_mut": 2,
+        "unsafe_block": 7
       },
       "missing_safety": {
         "static_mut": 1
@@ -411,16 +458,16 @@
     "platform/alioth/src/memclk.rs": {
       "counts": {
         "unsafe_block": 4,
-        "volatile": 4
+        "volatile": 1
       },
       "missing_safety": {}
     },
     "platform/alioth/src/mmu.rs": {
       "counts": {
-        "asm": 18,
+        "asm": 20,
         "raw_ptr": 4,
         "static_mut": 4,
-        "unsafe_block": 14
+        "unsafe_block": 16
       },
       "missing_safety": {
         "static_mut": 4
@@ -428,19 +475,24 @@
     },
     "platform/alioth/src/platform.rs": {
       "counts": {
-        "asm": 3,
+        "asm": 5,
         "raw_ptr": 1,
-        "unsafe_block": 5,
-        "volatile": 1
+        "unsafe_block": 5
       },
       "missing_safety": {}
     },
     "platform/alioth/src/ramoops.rs": {
       "counts": {
         "asm": 3,
-        "unsafe_block": 3,
+        "unsafe_block": 4,
         "unsafe_fn": 2,
-        "volatile": 2
+        "volatile": 3
+      },
+      "missing_safety": {}
+    },
+    "platform/alioth/src/random.rs": {
+      "counts": {
+        "unsafe_block": 1
       },
       "missing_safety": {}
     },
@@ -455,6 +507,12 @@
         "static_mut": 1
       }
     },
+    "platform/alioth/src/spmi.rs": {
+      "counts": {
+        "unsafe_block": 2
+      },
+      "missing_safety": {}
+    },
     "platform/alioth/src/stage1.rs": {
       "counts": {
         "asm": 3,
@@ -467,7 +525,7 @@
       "counts": {
         "static_mut": 3,
         "unsafe_block": 20,
-        "volatile": 4
+        "volatile": 1
       },
       "missing_safety": {
         "static_mut": 3
@@ -504,8 +562,7 @@
       "counts": {
         "asm": 3,
         "static_mut": 2,
-        "unsafe_block": 7,
-        "volatile": 2
+        "unsafe_block": 7
       },
       "missing_safety": {
         "static_mut": 2
@@ -513,15 +570,16 @@
     },
     "platform/alioth/src/ufs_state.rs": {
       "counts": {
-        "unsafe_block": 1,
-        "volatile": 1
+        "unsafe_block": 1
       },
       "missing_safety": {}
     },
     "platform/alioth/src/usb/dwc3.rs": {
       "counts": {
-        "unsafe_block": 8,
-        "volatile": 8
+        "raw_ptr": 1,
+        "unsafe_block": 12,
+        "unsafe_fn": 1,
+        "volatile": 6
       },
       "missing_safety": {}
     },
@@ -529,18 +587,34 @@
       "counts": {
         "asm": 1,
         "static_mut": 4,
-        "unsafe_block": 8,
-        "volatile": 2
+        "unsafe_block": 8
       },
       "missing_safety": {
         "static_mut": 1
       }
     },
+    "platform/alioth/src/usb/sim.rs": {
+      "counts": {
+        "raw_ptr": 4,
+        "unsafe_block": 6,
+        "volatile": 1
+      },
+      "missing_safety": {}
+    },
     "platform/alioth/src/watchdog.rs": {
       "counts": {
         "unsafe_block": 2,
-        "unsafe_fn": 3,
-        "volatile": 2
+        "unsafe_fn": 3
+      },
+      "missing_safety": {}
+    },
+    "platform/alioth/src/wifi.rs": {
+      "counts": {
+        "asm": 1,
+        "raw_ptr": 3,
+        "static_mut": 1,
+        "unsafe_block": 19,
+        "volatile": 5
       },
       "missing_safety": {}
     },
@@ -609,8 +683,8 @@
     },
     "platform/qemu-virt/src/gic.rs": {
       "counts": {
-        "asm": 14,
-        "unsafe_block": 12,
+        "asm": 16,
+        "unsafe_block": 14,
         "volatile": 4
       },
       "missing_safety": {}

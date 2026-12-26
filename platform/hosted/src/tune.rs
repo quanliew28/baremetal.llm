@@ -5,6 +5,7 @@ use backend_aarch64::Aarch64;
 use backend_scalar::Scalar;
 use compute::Backend;
 use exec_planner::{Candidates, Identity, Manual, Measure, Plan};
+use inference_core::mtp::greedy_argmax;
 use inference_core::{Model, NoHook, Session, SessionOptions};
 use model_format::{Gguf, Limits};
 use platform_api::{Clock, ModelStore};
@@ -325,6 +326,31 @@ pub fn run(args: &[String]) -> Result<(), String> {
     workers.sort_unstable();
     workers.dedup();
     let start = start_plan(fast);
+    // The reply under a plan: its prompt read and written as `run` would.
+    let tokens = |plan: Plan| -> Option<Vec<u32>> {
+        backend_aarch64::set_fast_kquant(plan.fast_kquant);
+        bind(
+            &topology,
+            plan.prefill_workers.max(plan.decode_workers).into(),
+        );
+        let read = ThreadPool::new(plan.prefill_workers.into());
+        let write = ThreadPool::new(plan.decode_workers.into());
+        let options = SessionOptions {
+            kv_type: inference_core::KvType::F32,
+            context_len,
+            max_bytes: u64::MAX,
+        };
+        let mut session =
+            Session::new_with_prefill_batch(&model, options, plan.batch.into()).ok()?;
+        session.prefill(prompt, backend, &read, &mut NoHook).ok()?;
+        let mut reply = Vec::with_capacity(DECODE_TOKENS);
+        for _ in 0..DECODE_TOKENS {
+            let next = greedy_argmax(session.logits());
+            reply.push(next);
+            session.decode(next, backend, &write, &mut NoHook).ok()?;
+        }
+        Some(reply)
+    };
     let clock = HostClock::new();
     let now_ms = || clock.now_ns() / 1_000_000;
     let mut speed = |plan: Plan, what: Measure| -> Option<u64> {
@@ -388,9 +414,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if tuned.measured == 0 {
         return Err("nothing was measured".into());
     }
+    let mut plan = tuned.plan;
+    if plan != start && tokens(start).is_none_or(|want| tokens(plan) != Some(want)) {
+        eprintln!("tune: the measured plan does not give the same tokens: keeping the defaults");
+        plan = start;
+    }
     let facts = Facts::gather(&model_path, &quantization, backend.name())?;
     let mut text = [0u8; exec_planner::MAX_PROFILE_BYTES];
-    let n = exec_planner::encode(&facts.identity(), tuned.plan, &mut text)
+    let n = exec_planner::encode(&facts.identity(), plan, &mut text)
         .ok_or("the profile cannot be written down")?;
     // Whole or not at all.
     let part = out.with_extension("bmtune.part");
@@ -399,10 +430,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .map_err(|e| format!("cannot write {}: {e}", out.display()))?;
     println!(
         "tune: prefill_workers={} decode_workers={} batch={} fast_kquant={} ({} measurements{}) -> {}",
-        tuned.plan.prefill_workers,
-        tuned.plan.decode_workers,
-        tuned.plan.batch,
-        tuned.plan.fast_kquant,
+        plan.prefill_workers,
+        plan.decode_workers,
+        plan.batch,
+        plan.fast_kquant,
         tuned.measured,
         if tuned.complete {
             ""

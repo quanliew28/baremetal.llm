@@ -1,0 +1,8 @@
+# expect: 7 syntax write `elif`
+app "A"
+view:
+    if true:
+        gap()
+
+    else if false:
+        gap()

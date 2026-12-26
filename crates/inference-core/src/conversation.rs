@@ -14,7 +14,11 @@
 //! Context exhaustion always returns [`InferenceError::ContextExhausted`]
 //! after rolling the session back to the last committed turn boundary, so
 //! the previous history stays intact and usable.
+//!
+//! A turn can be held to a form with [`Conversation::set_constraint`]; its
+//! tokens are then decoded with [`Conversation::decode_step_with_text`].
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use backend_api::CpuExecutor;
 use compute::Backend;
@@ -23,9 +27,11 @@ use platform_api::WorkerPool;
 
 use crate::chat::{end_of_turn_token, ChatTemplate, ThinkingHistory};
 use crate::checkpoint::{self, CheckpointAdmission, RecurrentCheckpoint, SpeculativeSnapshot};
+use crate::constraint::ByteConstraint;
 use crate::mtp::{MtpPlan, MtpState, MtpWeights, MTP_MAX_BATCH};
+use crate::parked::ParkedState;
 use crate::{InferenceError, NoHook, Sampler, SamplerConfig, Session, StepHook};
-use tokenizer::Tokenizer;
+use tokenizer::{TokenKind, Tokenizer};
 
 /// Maximum speculative draft length: the verification batch is `k + 1`
 /// tokens and must fit the trunk's batch (`PREFILL_BATCH = 16`).
@@ -180,6 +186,44 @@ fn sampler_is_greedy(sampler: &Sampler) -> bool {
 
 fn invalid_config(what: &'static str) -> InferenceError {
     InferenceError::Model(GgufError::InvalidConfig(what))
+}
+
+/// A constrained turn ended because no token its constraint allows was found.
+/// The error is `InferenceError::Model(GgufError::InvalidConfig(..))` with
+/// this text, and the turn is rolled back.
+pub const NO_ALLOWED_TOKEN: &str = "nothing the reply may go on with";
+/// A constrained turn ended because it repeated itself; reported like
+/// [`NO_ALLOWED_TOKEN`].
+pub const REPEATING_REPLY: &str = "the reply repeats itself";
+
+/// A reply repeats itself when its last `REPEAT_WINDOW` bytes are one cycle of
+/// at most `REPEAT_PERIOD` bytes. Long enough for honest lists and rules.
+const REPEAT_WINDOW: usize = 1024;
+const REPEAT_PERIOD: usize = 32;
+
+/// What a constrained turn has to know of a token.
+pub trait TokenText {
+    /// Appends the bytes the token adds to a reply; nothing for a control
+    /// token.
+    fn token_bytes(&self, id: u32, out: &mut Vec<u8>);
+    /// Whether the token ends a reply, besides the template's end of turn.
+    fn ends_reply(&self, id: u32) -> bool;
+}
+
+impl TokenText for Tokenizer {
+    fn token_bytes(&self, id: u32, out: &mut Vec<u8>) {
+        self.piece_bytes(id, out);
+    }
+
+    fn ends_reply(&self, id: u32) -> bool {
+        self.eos == Some(id)
+            || (self.kind(id) == TokenKind::Control && self.token_id("<|endoftext|>") == Some(id))
+    }
+}
+
+fn repeats(bytes: &[u8]) -> bool {
+    bytes.len() >= REPEAT_WINDOW
+        && (1..=REPEAT_PERIOD).any(|p| bytes.iter().zip(bytes.iter().skip(p)).all(|(a, b)| a == b))
 }
 
 /// Errors after which an uncommitted decode turn must return to its committed
@@ -491,6 +535,12 @@ pub struct Conversation<'m, 'a, 'b, 'p> {
     recovery: Option<Recovery>,
     /// Opt-in greedy MTP speculative decoding state (default off).
     mtp: Option<MtpRuntime>,
+    /// The form the current turn's reply is held to.
+    constraint: Option<Box<dyn ByteConstraint>>,
+    /// The last bytes of a constrained reply.
+    recent: Vec<u8>,
+    /// Scratch for one token's bytes.
+    piece: Vec<u8>,
 }
 
 impl<'m, 'a, 'b, 'p> Conversation<'m, 'a, 'b, 'p> {
@@ -529,6 +579,9 @@ impl<'m, 'a, 'b, 'p> Conversation<'m, 'a, 'b, 'p> {
             replay_in_progress: false,
             recovery: None,
             mtp: None,
+            constraint: None,
+            recent: Vec::new(),
+            piece: Vec::new(),
         };
         // Phase 20 D2 contract 9: turn-boundary checkpoint recovery is enabled
         // by default for Qwen3.5. Allocation is fallible; on refusal or
@@ -1260,7 +1313,29 @@ impl<'m, 'a, 'b, 'p> Conversation<'m, 'a, 'b, 'p> {
         !self.queued.is_empty()
     }
 
+    /// Holds the reply of the queued turn to `constraint`, until the turn is
+    /// committed, rolled back or reset. `false`, and nothing held, without a
+    /// turn.
+    ///
+    /// The turn's tokens come from [`Self::decode_step_with_text`]; the other
+    /// decode steps refuse it. Speculative decoding is off for it.
+    pub fn set_constraint(&mut self, constraint: Option<Box<dyn ByteConstraint>>) -> bool {
+        self.recent.clear();
+        if constraint.is_some() && !self.in_turn() {
+            self.constraint = None;
+            return false;
+        }
+        self.constraint = constraint;
+        true
+    }
+
+    /// Whether the current turn is held to a form.
+    pub fn is_constrained(&self) -> bool {
+        self.constraint.is_some()
+    }
+
     fn clear_after_rollback(&mut self) {
+        self.constraint = None;
         self.queued.clear();
         self.queued_pos = 0;
         self.last_sampled = None;
@@ -1369,6 +1444,7 @@ impl<'m, 'a, 'b, 'p> Conversation<'m, 'a, 'b, 'p> {
         if self.in_turn() || self.last_sampled.is_some() {
             self.rollback();
         }
+        self.constraint = None;
         self.turn_close.clear();
         self.queued.clear();
         self.replay_remaining = 0;
@@ -1558,7 +1634,7 @@ impl<'m, 'a, 'b, 'p> Conversation<'m, 'a, 'b, 'p> {
         &mut self,
         hook: &mut dyn StepHook,
     ) -> Result<u32, InferenceError> {
-        self.decode_step_inner(self.backend, self.pool, hook)
+        self.decode_step_inner(self.backend, self.pool, hook, None)
     }
 
     /// [`Self::decode_step_with`] with a cancellable layer hook.
@@ -1568,7 +1644,23 @@ impl<'m, 'a, 'b, 'p> Conversation<'m, 'a, 'b, 'p> {
         pool: &dyn WorkerPool,
         hook: &mut dyn StepHook,
     ) -> Result<u32, InferenceError> {
-        self.decode_step_inner(backend, pool, hook)
+        self.decode_step_inner(backend, pool, hook, None)
+    }
+
+    /// [`Self::decode_step_with_pool_hook`] for a turn that may be held to a
+    /// form ([`Self::set_constraint`]); without one it does the same.
+    ///
+    /// With one the token is one whose bytes it allows, or an end token where
+    /// it may end. A turn with no such token, or that repeats itself, is
+    /// rolled back with [`NO_ALLOWED_TOKEN`] or [`REPEATING_REPLY`].
+    pub fn decode_step_with_text(
+        &mut self,
+        backend: &dyn Backend,
+        pool: &dyn WorkerPool,
+        hook: &mut dyn StepHook,
+        text: &dyn TokenText,
+    ) -> Result<u32, InferenceError> {
+        self.decode_step_inner(backend, pool, hook, Some(text))
     }
 
     /// Like [`Self::decode_step`], but uses the supplied backend/pool.
@@ -1579,7 +1671,7 @@ impl<'m, 'a, 'b, 'p> Conversation<'m, 'a, 'b, 'p> {
         backend: &dyn Backend,
         pool: &dyn WorkerPool,
     ) -> Result<u32, InferenceError> {
-        self.decode_step_inner(backend, pool, &mut NoHook)
+        self.decode_step_inner(backend, pool, &mut NoHook, None)
     }
 
     fn decode_step_inner(
@@ -1587,9 +1679,13 @@ impl<'m, 'a, 'b, 'p> Conversation<'m, 'a, 'b, 'p> {
         backend: &dyn Backend,
         pool: &dyn WorkerPool,
         hook: &mut dyn StepHook,
+        text: Option<&dyn TokenText>,
     ) -> Result<u32, InferenceError> {
         if self.queued.is_empty() || self.has_pending_prefill() {
             return Err(InferenceError::EmptyInput);
+        }
+        if self.constraint.is_some() && text.is_none() {
+            return Err(invalid_config("a constrained turn needs the tokens' text"));
         }
         if self.mtp_pending_len() > 0 {
             if let Some(tok) = self.mtp_pop_pending() {
@@ -1601,7 +1697,11 @@ impl<'m, 'a, 'b, 'p> Conversation<'m, 'a, 'b, 'p> {
         if !self.logits_valid && self.last_sampled.is_none() {
             return Err(InferenceError::EmptyInput);
         }
-        if self.mtp.is_some() && self.last_sampled.is_some() && sampler_is_greedy(&self.sampler) {
+        if self.mtp.is_some()
+            && self.constraint.is_none()
+            && self.last_sampled.is_some()
+            && sampler_is_greedy(&self.sampler)
+        {
             match self.mtp_speculate_round(backend, pool, hook) {
                 Ok(Some(tok)) => return Ok(tok),
                 Ok(None) => {}
@@ -1620,9 +1720,61 @@ impl<'m, 'a, 'b, 'p> Conversation<'m, 'a, 'b, 'p> {
             }
             self.logits_valid = true;
         }
-        let next = self.sampler.sample(self.session.logits());
+        let next = match text {
+            Some(text) if self.constraint.is_some() => self.sample_held(text)?,
+            _ => self.sampler.sample(self.session.logits()),
+        };
         self.last_sampled = Some(next);
         self.assistant_sampled += 1;
+        Ok(next)
+    }
+
+    /// The next token of a constrained turn.
+    fn sample_held(&mut self, text: &dyn TokenText) -> Result<u32, InferenceError> {
+        let Some(constraint) = self.constraint.as_mut() else {
+            return Ok(self.sampler.sample(self.session.logits()));
+        };
+        let logits = self.session.logits();
+        let end_turn = self.end_turn;
+        let is_end = |id: u32| end_turn == Some(id) || text.ends_reply(id);
+        let piece = &mut self.piece;
+        // The likelier end token, without a search.
+        let end_token = || {
+            let ends = (0..logits.len() as u32).filter(|&id| is_end(id));
+            ends.max_by(|&a, &b| logits[a as usize].total_cmp(&logits[b as usize]))
+        };
+        let next = if constraint.must_end() {
+            end_token().filter(|_| constraint.may_end())
+        } else {
+            let may_end = constraint.may_end();
+            self.sampler
+                .sample_constrained(logits, &mut |id| {
+                    if is_end(id) {
+                        return may_end;
+                    }
+                    piece.clear();
+                    text.token_bytes(id, piece);
+                    !piece.is_empty() && constraint.allows(piece)
+                })
+                .or_else(|| end_token().filter(|_| may_end))
+        };
+        let Some(next) = next else {
+            self.rollback();
+            return Err(invalid_config(NO_ALLOWED_TOKEN));
+        };
+        if !is_end(next) {
+            piece.clear();
+            text.token_bytes(next, piece);
+            constraint.accept(piece);
+            let tail = &piece[piece.len().saturating_sub(REPEAT_WINDOW)..];
+            let excess = (self.recent.len() + tail.len()).saturating_sub(REPEAT_WINDOW);
+            self.recent.drain(..excess);
+            self.recent.extend_from_slice(tail);
+            if repeats(&self.recent) {
+                self.rollback();
+                return Err(invalid_config(REPEATING_REPLY));
+            }
+        }
         Ok(next)
     }
 
@@ -1677,6 +1829,7 @@ impl<'m, 'a, 'b, 'p> Conversation<'m, 'a, 'b, 'p> {
             }
         }
         self.last_sampled = None;
+        self.constraint = None;
         self.boundary = self.session.position();
         self.queued.clear();
         self.queued_pos = 0;
@@ -1730,6 +1883,7 @@ impl<'m, 'a, 'b, 'p> Conversation<'m, 'a, 'b, 'p> {
             }
         }
         self.last_sampled = None;
+        self.constraint = None;
         self.boundary = self.session.position();
         self.queued.clear();
         self.queued_pos = 0;
@@ -1763,6 +1917,7 @@ impl<'m, 'a, 'b, 'p> Conversation<'m, 'a, 'b, 'p> {
             return None;
         }
         self.last_sampled = None;
+        self.constraint = None;
         self.boundary = self.session.position();
         self.queued.clear();
         self.queued_pos = 0;
@@ -1774,6 +1929,33 @@ impl<'m, 'a, 'b, 'p> Conversation<'m, 'a, 'b, 'p> {
         self.refresh_checkpoint(false);
         self.recovery = Some(Recovery::Recovered);
         Some(tail)
+    }
+
+    /// A copy of the conversation's state between turns; `None` during one, or
+    /// if there is no memory for it.
+    pub fn park(&self) -> Option<ParkedState> {
+        let between = !self.in_turn() && self.last_sampled.is_none() && self.mtp.is_none();
+        if !between || self.boundary != self.session.position() {
+            return None;
+        }
+        self.session.park().ok()
+    }
+
+    /// Puts a copy of this model's state in place of the empty conversation,
+    /// as its committed turns. `false` leaves the model state empty.
+    pub fn unpark(&mut self, parked: &ParkedState) -> bool {
+        if self.in_turn() || self.mtp.is_some() || self.session.position() != 0 {
+            return false;
+        }
+        let done = self.session.unpark(parked);
+        self.boundary = self.session.position();
+        self.turn_base = self.boundary;
+        self.logits_valid = false;
+        self.kv_is_template = false;
+        if done {
+            self.refresh_checkpoint(false);
+        }
+        done
     }
 
     /// Explicitly discards the current uncommitted turn (rollback), used by
@@ -1793,6 +1975,7 @@ impl<'m, 'a, 'b, 'p> Conversation<'m, 'a, 'b, 'p> {
         self.last_replay_tokens = 0;
         self.session.reset();
         self.mtp_reset_state();
+        self.constraint = None;
         self.queued.clear();
         self.queued_pos = 0;
         self.boundary = 0;

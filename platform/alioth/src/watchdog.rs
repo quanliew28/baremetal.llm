@@ -48,7 +48,7 @@ fn read32(addr: usize) -> u32 {
     // SAFETY: `addr` is within the documented APSS WDT MMIO block (identity
     // mapped Device-nGnRE by the alioth board MMU); volatile 32-bit read is
     // required for MMIO and has no side effects on these status registers.
-    unsafe { (addr as *const u32).read_volatile() }
+    unsafe { crate::mmio::read32(addr) }
 }
 
 #[cfg(feature = "wdt-pet")]
@@ -56,7 +56,7 @@ fn write32(addr: usize, value: u32) {
     // SAFETY: only called from `pet()` when the explicit `wdt-pet` build flag
     // is enabled; `addr` is the documented APSS WDT RST register. Callers of
     // board init accept the hardware risk of writing this register.
-    unsafe { (addr as *mut u32).write_volatile(value) };
+    unsafe { crate::mmio::write32(addr, value) };
 }
 
 impl ApassWatchdog {

@@ -4,11 +4,13 @@
 pub mod benchmark;
 pub mod chat;
 pub mod config;
+pub mod files;
 pub mod history;
 pub mod keyboard;
 pub mod models;
 pub mod storage;
 pub mod system;
+pub mod wifi;
 
 use crate::app::{App, FontChoice, HitAction, Screen};
 use crate::input::min_touch_target_px;
@@ -490,6 +492,7 @@ fn render_status(app: &App, canvas: &mut Canvas, layout: &Layout) {
     } else {
         0
     };
+    let marker_cells = marker_cells.saturating_add(radio_mark_width(app, layout));
     let cols = (rect.w.saturating_sub(marker_cells) / layout.font_w.max(1)) as usize;
     let notice = app.thermal_notice();
     let mut fields = Vec::new();
@@ -680,6 +683,7 @@ pub fn render(app: &mut App, canvas: &mut Canvas, layout: &Layout) {
         render_status(app, canvas, layout);
     }
     render_nav(app, canvas, layout);
+    render_radio_mark(app, canvas, layout);
     if app.cfg.synthetic_fixture {
         let marker = "SYNTHETIC FIXTURE";
         let w = ((marker.chars().count() as u32).saturating_mul(layout.font_w))
@@ -703,6 +707,48 @@ pub fn render(app: &mut App, canvas: &mut Canvas, layout: &Layout) {
             layout.theme.surface,
         );
     }
+}
+
+const RADIO_MARK: &str = "WIFI";
+
+/// Room the mark takes at the right of the top line: none while the radio is off.
+pub(crate) fn radio_mark_width(app: &App, layout: &Layout) -> u32 {
+    match app.wifi.on() {
+        true => (RADIO_MARK.len() as u32 + 1).saturating_mul(layout.font_w),
+        false => 0,
+    }
+}
+
+/// Shown on every screen while the radio is on.
+fn render_radio_mark(app: &App, canvas: &mut Canvas, layout: &Layout) {
+    let w = radio_mark_width(app, layout).min(layout.info.width);
+    if w == 0 {
+        return;
+    }
+    let theme = &layout.theme;
+    // Left of the test picture's own marker.
+    let taken = match app.cfg.synthetic_fixture {
+        true => 18 * layout.font_w,
+        false => 0,
+    };
+    let rect = Rect {
+        x: layout.info.width.saturating_sub(w.saturating_add(taken)),
+        y: layout.plan.status.y,
+        w,
+        h: layout.font_h.min(layout.info.height),
+    };
+    canvas.fill_rect(rect, theme.accent);
+    let at = (rect.x.saturating_add(layout.font_w / 2), rect.y);
+    let cols = RADIO_MARK.len() as u32;
+    draw_text(
+        canvas,
+        layout,
+        at,
+        cols,
+        RADIO_MARK,
+        theme.background,
+        theme.accent,
+    );
 }
 
 /// Checks whether a point is inside a rectangle.

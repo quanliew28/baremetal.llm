@@ -197,7 +197,7 @@ fn inspect_qwen35_valid_and_malformed_headers() {
     let info = inspect_bytes(&bad, &InspectLimits::default()).unwrap();
     assert_eq!(info.arch.as_deref(), Some("qwen35"));
     assert!(!info.supported);
-    assert_eq!(info.unsupported_reason, Some("invalid qwen35 config"));
+    assert_eq!(info.unsupported_reason, Some("missing tensor"));
 }
 
 #[test]

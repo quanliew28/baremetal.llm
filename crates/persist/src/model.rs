@@ -136,6 +136,8 @@ pub struct UiPrefs {
     pub measured_runs: u32,
     pub prompt_tokens: u32,
     pub output_tokens: u32,
+    /// Minutes without input before the picture dims; 0 never. Since v2.
+    pub screen_minutes: u32,
 }
 
 impl Default for UiPrefs {
@@ -153,12 +155,13 @@ impl Default for UiPrefs {
             measured_runs: 3,
             prompt_tokens: 32,
             output_tokens: 64,
+            screen_minutes: 0,
         }
     }
 }
 
 impl UiPrefs {
-    pub const CURRENT_VERSION: u16 = 1;
+    pub const CURRENT_VERSION: u16 = 2;
 
     pub fn encode(&self) -> Result<Vec<u8>, PersistError> {
         let mut w = Writer::default();
@@ -174,14 +177,18 @@ impl UiPrefs {
         w.u32(self.measured_runs);
         w.u32(self.prompt_tokens);
         w.u32(self.output_tokens);
+        w.u32(self.screen_minutes);
         frame(Kind::Prefs, Self::CURRENT_VERSION, &w.buf)
     }
 
     pub fn decode(buf: &[u8]) -> Result<Self, PersistError> {
         let (version, payload) = parse_exact(buf, Kind::Prefs)?;
-        check_version(Kind::Prefs, version, Self::CURRENT_VERSION)?;
+        // A record of version 1 has no screen time.
+        if version != 1 {
+            check_version(Kind::Prefs, version, Self::CURRENT_VERSION)?;
+        }
         let mut r = Reader::new(payload);
-        let v = Self {
+        let mut v = Self {
             theme: r.u8()?,
             font: r.u8()?,
             telemetry_refresh_ms: r.u32()?,
@@ -194,7 +201,11 @@ impl UiPrefs {
             measured_runs: r.u32()?,
             prompt_tokens: r.u32()?,
             output_tokens: r.u32()?,
+            screen_minutes: 0,
         };
+        if version != 1 {
+            v.screen_minutes = r.u32()?;
+        }
         r.finish()?;
         Ok(v)
     }
@@ -566,4 +577,25 @@ pub struct SegmentDecode {
     /// Bytes of `buf` that decoded cleanly (a prefix).
     pub valid_len: usize,
     pub error: Option<PersistError>,
+}
+
+#[cfg(test)]
+mod prefs_tests {
+    use super::*;
+
+    #[test]
+    fn a_record_without_a_screen_time_still_reads() {
+        let prefs = UiPrefs {
+            theme: 2,
+            screen_minutes: 5,
+            ..UiPrefs::default()
+        };
+        let new = prefs.encode().unwrap();
+        assert_eq!(UiPrefs::decode(&new).unwrap(), prefs);
+        // Version 1: the same fields without the last one.
+        let (_, payload) = parse_exact(&new, Kind::Prefs).unwrap();
+        let old = frame(Kind::Prefs, 1, &payload[..payload.len() - 4]).unwrap();
+        let read = UiPrefs::decode(&old).unwrap();
+        assert_eq!((read.theme, read.screen_minutes), (2, 0));
+    }
 }

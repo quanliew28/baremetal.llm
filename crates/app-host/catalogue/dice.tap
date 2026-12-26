@@ -1,0 +1,41 @@
+app "Dice"
+uses time
+
+state rolls = []
+state count = 0
+state seed = 1
+state sides = 6
+
+fn roll():
+    seed = (seed * 1103 + floor(now() * 1000) + 12345) % 100000
+    return seed % sides + 1
+
+view:
+    text(count, size="huge")
+    row:
+        button("-", less)
+        button("+", more)
+    button("Roll", throw, size="large")
+    text(join(sort(rolls), " "))
+    column:
+        list(rolls)
+
+on less():
+    count -= 1
+
+on more():
+    count += 1
+
+on throw():
+    rolls = append(rolls, roll())
+    if len(rolls) > 10:
+        rolls = slice(rolls, 1, 11)
+
+test "counts":
+    tap("+")
+    tap("+")
+    tap("-")
+    expect(count == 1)
+    tap("Roll")
+    expect(len(rolls) == 1)
+    expect(rolls[0] >= 1 and rolls[0] <= sides)

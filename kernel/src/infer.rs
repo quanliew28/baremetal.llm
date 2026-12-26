@@ -363,8 +363,9 @@ const PROMPT: &str = "Once upon a time";
 /// `bmllm.prompt=fox`: the prompt of the SmolLM2 llama.cpp reference vectors
 /// (`tests/vectors/smollm2-135m-*.json`).
 const PROMPT_FOX: &str = "The quick brown fox jumps over the lazy dog.";
-/// `bmllm.prompt=long`: about 250 tokens, to time the reading of a prompt.
-const PROMPT_LONG: &str = "The city library opens at nine in the morning and closes at \
+macro_rules! long_text {
+    () => {
+        "The city library opens at nine in the morning and closes at \
 eight in the evening. Students often come after school to read, to borrow books and to \
 work on projects together at the long tables near the windows. On weekends there are \
 talks about history, science and music, and anyone can attend without paying. Last month \
@@ -378,9 +379,31 @@ is open as well. It has two apple trees, a pond with a few fish and wooden bench
 shade. The head of the library hopes to add a workshop next year, with tools that members \
 can borrow for repairs at home. To pay for it, she has written to the town council and to \
 several local companies. Two of them have already answered and promised to help. In short, \
-the most important changes at the library this year were";
+the most important changes at the library this year were"
+    };
+}
+/// `bmllm.prompt=long`: about 250 tokens, to time the reading of a prompt.
+const PROMPT_LONG: &str = long_text!();
+/// `bmllm.prompt=longer`: the same text seven times, about 1,750 tokens, in a
+/// context of 2,048.
+const PROMPT_LONGER: &str = concat!(
+    long_text!(),
+    " ",
+    long_text!(),
+    " ",
+    long_text!(),
+    " ",
+    long_text!(),
+    " ",
+    long_text!(),
+    " ",
+    long_text!(),
+    " ",
+    long_text!()
+);
 
-/// Prompt selected by `bmllm.prompt=<preset>` (`story` default, `fox`, `long`).
+/// Prompt selected by `bmllm.prompt=<preset>` (`story` default, `fox`, `long`,
+/// `longer`).
 pub(crate) fn prompt_text(platform: &KernelPlatform) -> &'static str {
     match platform.bootargs().and_then(|a| {
         a.split_whitespace()
@@ -388,10 +411,22 @@ pub(crate) fn prompt_text(platform: &KernelPlatform) -> &'static str {
     }) {
         Some("fox") => PROMPT_FOX,
         Some("long") => PROMPT_LONG,
+        Some("longer") => PROMPT_LONGER,
         _ => PROMPT,
     }
 }
 const MAX_TOKENS: usize = 64;
+
+/// The context of the fixed workload: 512, or 2,048 for the prompt that needs
+/// it, at most the model's.
+fn infer_context(platform: &KernelPlatform, max_seq_len: usize) -> usize {
+    let most = if prompt_text(platform).len() > PROMPT_LONG.len() {
+        2048
+    } else {
+        512
+    };
+    max_seq_len.clamp(32, most)
+}
 
 /// `bmllm.tokens=<n>` caps generated tokens in `bmllm.mode=infer` to
 /// `1..=MAX_TOKENS` (default `MAX_TOKENS`). The 30 s no-sensor guest budget
@@ -526,9 +561,9 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
         model_bytes.len() as u64,
         clock.now_ns().saturating_sub(load_t.t0),
     );
-    let context_len = config.max_seq_len.clamp(32, 512);
+    let context_len = infer_context(platform, config.max_seq_len);
     let session_opts = SessionOptions {
-        kv_type: inference_core::KvType::F32,
+        kv_type: crate::kv_type(config.head_dim),
         context_len,
         max_bytes: 512 * 1024 * 1024,
     };
@@ -1096,9 +1131,9 @@ pub fn soak(platform: &mut KernelPlatform, seconds: u64) -> bool {
     }
     let config = model.config;
     drop(loading);
-    let context_len = config.max_seq_len.clamp(32, 512);
+    let context_len = infer_context(platform, config.max_seq_len);
     let session_opts = SessionOptions {
-        kv_type: inference_core::KvType::F32,
+        kv_type: crate::kv_type(config.head_dim),
         context_len,
         max_bytes: 512 * 1024 * 1024,
     };

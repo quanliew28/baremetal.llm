@@ -1,0 +1,22 @@
+source 74ee71ea dirty=0
+07:45:27 start 1 page=200 after 38 s panics= android=1 gaps_ms  temp_max ?
+07:46:42 start 2 page=200 after 39 s panics=0 android=1 gaps_ms usb=10 tick=10 wdt=10 main=26 display=22 thermal=1000 temp_max 41500
+07:47:56 start 3 page=200 after 39 s panics=0 android=1 gaps_ms usb=10 tick=10 wdt=10 main=26 display=22 thermal=1000 temp_max 42600
+07:49:11 start 4 page=200 after 39 s panics=0 android=1 gaps_ms usb=10 tick=10 wdt=10 main=26 display=22 thermal=1000 temp_max 41800
+07:50:25 start 5 page=200 after 39 s panics=0 android=1 gaps_ms usb=10 tick=10 wdt=10 main=26 display=22 thermal=1000 temp_max 43000
+07:51:40 start 6 page=200 after 39 s panics=0 android=1 gaps_ms usb=10 tick=10 wdt=10 main=26 display=22 thermal=1000 temp_max 43800
+07:52:54 start 7 page=200 after 39 s panics=0 android=1 gaps_ms usb=10 tick=10 wdt=10 main=26 display=22 thermal=1000 temp_max 43800
+07:54:09 start 8 page=200 after 39 s panics=0 android=1 gaps_ms usb=10 tick=10 wdt=10 main=26 display=22 thermal=1000 temp_max 43800
+07:55:23 start 9 page=200 after 39 s panics=0 android=1 gaps_ms usb=10 tick=10 wdt=10 main=26 display=22 thermal=1000 temp_max 43800
+07:56:38 start 10 page=200 after 39 s panics=0 android=1 gaps_ms usb=10 tick=10 wdt=10 main=26 display=22 thermal=1000 temp_max 44200
+07:57:52 start 11 page=200 after 39 s panics=0 android=1 gaps_ms usb=10 tick=10 wdt=10 main=26 display=22 thermal=1000 temp_max 44200
+07:59:07 start 12 page=200 after 39 s panics=0 android=1 gaps_ms usb=10 tick=10 wdt=10 main=26 display=22 thermal=1000 temp_max 44600
+08:00:21 start 13 page=200 after 38 s panics=0 android=1 gaps_ms usb=10 tick=10 wdt=10 main=26 display=22 thermal=1000 temp_max 44600
+08:01:36 start 14 page=200 after 39 s panics=0 android=1 gaps_ms usb=10 tick=10 wdt=10 main=26 display=22 thermal=1000 temp_max 44600
+08:02:50 start 15 page=200 after 38 s panics=0 android=1 gaps_ms usb=10 tick=10 wdt=10 main=26 display=22 thermal=1000 temp_max 44900
+08:04:05 start 16 page=200 after 39 s panics=0 android=1 gaps_ms usb=10 tick=10 wdt=10 main=26 display=22 thermal=1000 temp_max 44900
+08:05:17 start 17 page=200 after 39 s panics=0 android=1 gaps_ms usb=10 tick=10 wdt=10 main=26 display=22 thermal=1000 temp_max 44200
+08:06:32 start 18 page=200 after 39 s panics=0 android=1 gaps_ms usb=10 tick=10 wdt=10 main=26 display=22 thermal=1000 temp_max 44900
+08:07:46 start 19 page=200 after 39 s panics=0 android=1 gaps_ms usb=10 tick=10 wdt=10 main=26 display=22 thermal=1000 temp_max 44600
+08:09:01 start 20 page=200 after 39 s panics=0 android=1 gaps_ms usb=10 tick=10 wdt=10 main=26 display=22 thermal=1000 temp_max 44200
+GOOD 19

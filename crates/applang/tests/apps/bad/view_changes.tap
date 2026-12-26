@@ -1,0 +1,6 @@
+# expect: 6 not-allowed cannot change the state
+app "A"
+state a = 0
+view:
+    text(a)
+    a = 1

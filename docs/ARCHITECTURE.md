@@ -163,9 +163,14 @@ These are all members listed in the root [`Cargo.toml`](../Cargo.toml):
 | `crates/model-store` | Bounded header inspection, streaming SHA-256 verification and model source. |
 | `crates/paged-weights` | Out-of-core weights with LRU/MRU eviction and prefetch (hosted). |
 | `crates/fs-fat32` | Read-only FAT32 file system. |
-| `crates/fs-exfat` | Read-only exFAT file system. |
+| `crates/fs-exfat` | exFAT file system: reads everywhere; writes under QEMU and on the host only ([EXFAT.md](phase31/EXFAT.md)). |
 | `crates/fs-mount` | Mount/aggregate view over the in-tree file systems. |
 | `crates/persist` | Versioned crash-safe persistence records over a file store. |
+| `crates/net-http`, `crates/net-tls`, `crates/net-download`, `crates/net-fetch` | HTTP client, TLS with certificate checks, resumable checked downloads, and the manager that joins them. |
+| `crates/openai-api` | Requests and answers in the form of OpenAI's API. |
+| `crates/pcm`, `crates/image-prep` | Sound (rings, resampling, voice detection) and picture preparation. |
+| `crates/lpass-dsp` | Starts the phone's audio DSP from its own signed firmware and talks to its services. |
+| `drivers/audio`, `drivers/camera` | Microphone, loudspeaker, spoken turn; cameras, exposure, raw development. Host-tested against models of the hardware. |
 | `tests/reliability` | Reliability and fault-injection tests. |
 | `crates/qcom-ipc` | Qualcomm IPC transport, DMA and service traits; no device adapter yet. A separate research workspace (not a root workspace member) held back from the public source snapshot pending licensing review. |
 
@@ -357,7 +362,7 @@ write path exists).
 
 Phase 18 is developed on `phase18` from workstream branches `p18/a`..`p18/f`. Current additions:
 
-* **Read-only exFAT (`crates/fs-exfat`, `tools/mkdisk --fs exfat`)**:
+* **exFAT reader (`crates/fs-exfat`, `tools/mkdisk --fs exfat`)**; the writer came in phase 31:
   `no_std + alloc`, no `unsafe`, frozen public API `probe(sector0)`,
   `ExFat::mount`, `ExFat::into_device` and `impl FileStore` with every write
   returning `ReadOnly`; `image-builder` feature shared with `tools/mkdisk`.
@@ -472,3 +477,10 @@ OpenUnifiedNPU, pinned to one revision, and nothing there depends on us.
   reported separately, so CPU work is never labelled GPU or NPU.
 * **Release gate**: `tools/release-gate.sh` adds the integrations to
   `tools/verify.sh --strict`; default builds still resolve no OpenUnifiedNPU.
+
+## 12. Phases 36 and 37 additions
+
+* **Network**: [`phase36/NETWORK-ARCHITECTURE.md`](phase36/NETWORK-ARCHITECTURE.md) and
+  [`phase36/NETWORK-SECURITY.md`](phase36/NETWORK-SECURITY.md). No outgoing connection without a press.
+* **Sound and pictures**: [`phase37/MULTIMEDIA-ARCHITECTURE.md`](phase37/MULTIMEDIA-ARCHITECTURE.md). New device code is behind
+  register traits; only `platform/alioth` and `kernel` touch the hardware.

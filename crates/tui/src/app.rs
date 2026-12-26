@@ -6,21 +6,32 @@ use crate::engine::{
     BenchRequest, BenchRunner, BenchStatus, CancelOutcome, Engine, EngineConfig, EngineError,
     EngineStats, EngineStep, EngineStep::*, ReconfigError, ReconfigOutcome, StepSignal,
 };
+use crate::files_host::{DiskWish, FilesHost};
 use crate::input::{
     ConfirmGesture, ConfirmOutcome, Gesture, KeyCap, PhysicalKeyboardState, UiAction,
     VirtualKeyboard, CONFIRM_TIMEOUT_NS,
 };
 pub use crate::model_host::ModelState;
 use crate::model_host::{
-    IntegrityState, ModelDetails, ModelErrorKind, ModelHost, ModelHostError, ModelListing,
-    ModelSlot, SelectConfig, SelectedModel,
+    IntegrityState, LoadStep, ModelDetails, ModelErrorKind, ModelHost, ModelHostError,
+    ModelListing, ModelSlot, SelectConfig, SelectedModel, VerifyStep,
 };
+use crate::power::{self, Heat, Profile, ScreenIdle, ScreenLevel};
 use crate::render::{intersect, Canvas, TextGrid, Theme, ThemeId};
 use crate::screens::{self, Layout, LayoutOptions};
 use crate::storage::{self, StorageSnapshot, StoreHost};
+mod api;
+mod camera;
+mod files;
+mod guest;
 mod history;
+pub mod job;
+#[cfg(feature = "tune")]
+pub mod tune;
 mod web;
+pub(crate) mod wifi;
 
+pub use api::{ApiHead, ApiPart, JobId};
 pub(crate) use history::Resume;
 
 use alloc::boxed::Box;
@@ -33,7 +44,7 @@ use inference_core::chat::ChatTemplate;
 use inference_core::sampler::SamplerConfig;
 use platform_api::{
     Clock, CpuFrequency, CpuTopology, Framebuffer, FramebufferInfo, PlatformInfo, Rect, ResultSink,
-    ThermalSensor, WorkerPool,
+    ThermalSensor, TouchPhase, WorkerPool,
 };
 use telemetry::{
     CoreView, History, InferenceMetrics, MemoryBreakdown, MemorySource, PlatformSources,
@@ -87,6 +98,10 @@ pub enum SystemView {
     Diagnostics,
     Models,
     Storage,
+    /// Only when the platform shares files.
+    Files,
+    /// Only when the boot asked for Wi-Fi.
+    Wifi,
 }
 
 impl SystemView {
@@ -96,6 +111,8 @@ impl SystemView {
             Self::Diagnostics => "diagnostics",
             Self::Models => "models",
             Self::Storage => "storage",
+            Self::Files => "files",
+            Self::Wifi => "wifi",
         }
     }
 }
@@ -157,6 +174,10 @@ pub(crate) enum Setting {
     /// Qwen3.5 history policy (Phase 20 D3): keep generated turns, or
     /// replay a template-rendered history; session-only like `Thinking`.
     ThinkingHistory,
+    /// A [`Profile`]: sets workers, screen blank and telemetry refresh.
+    PowerProfile,
+    /// Minutes without input before the picture dims; twice that, black.
+    ScreenBlank,
 }
 
 /// User-adjustable settings. Engine fields are desired/pending values; the
@@ -175,6 +196,8 @@ pub struct Settings {
     pub theme: ThemeId,
     pub telemetry_refresh_ms: u32,
     pub pacing_interval_s: u32,
+    /// 0: the picture is never dimmed or blanked.
+    pub screen_minutes: u32,
     pub keyboard_large_targets: bool,
     pub split_pane: bool,
     pub bench_model: usize,
@@ -205,6 +228,7 @@ impl Settings {
             theme: ThemeId::PhosphorGreen,
             telemetry_refresh_ms: 500,
             pacing_interval_s: 60,
+            screen_minutes: 0,
             keyboard_large_targets: false,
             split_pane: true,
             bench_model: 0,
@@ -254,6 +278,7 @@ impl Settings {
             font,
             telemetry_refresh_ms: self.telemetry_refresh_ms,
             pacing_interval_s: self.pacing_interval_s,
+            screen_minutes: self.screen_minutes,
             keyboard_large_targets: self.keyboard_large_targets,
             split_pane: self.split_pane,
             bench_model: u32::try_from(self.bench_model).unwrap_or(u32::MAX),
@@ -280,6 +305,7 @@ impl Settings {
         };
         self.telemetry_refresh_ms = p.telemetry_refresh_ms;
         self.pacing_interval_s = p.pacing_interval_s;
+        self.screen_minutes = p.screen_minutes;
         self.keyboard_large_targets = p.keyboard_large_targets;
         self.split_pane = p.split_pane;
         self.bench_model = p.bench_model as usize;
@@ -331,6 +357,8 @@ pub struct AppConfig {
     pub model_host: Option<Box<dyn ModelHost>>,
     /// Mount-on-demand persistent storage service.
     pub store_host: Option<Box<dyn StoreHost>>,
+    /// The shared files and the USB disk; without it there is no Files page.
+    pub files_host: Option<Box<dyn FilesHost>>,
     pub memory_map: Vec<String>,
     pub initial_log: Vec<String>,
     /// Explicit model lifecycle state (Ready holds the engine/bench/owner
@@ -354,6 +382,8 @@ pub struct AppConfig {
     pub synthetic_fixture: bool,
     /// The platform can fulfill a confirmed reboot request.
     pub allow_reboot: bool,
+    /// Show the power-off control (PSCI SYSTEM_OFF, never tried on alioth).
+    pub allow_poweroff: bool,
 }
 
 impl AppConfig {
@@ -372,6 +402,7 @@ impl AppConfig {
             models: Vec::new(),
             model_host: None,
             store_host: None,
+            files_host: None,
             memory_map: Vec::new(),
             initial_log: Vec::new(),
             state: ModelState::Ready(ModelSlot::unowned(engine, Some(bench))),
@@ -385,6 +416,7 @@ impl AppConfig {
             dpi: None,
             synthetic_fixture: false,
             allow_reboot: false,
+            allow_poweroff: false,
         }
     }
 }
@@ -451,6 +483,21 @@ impl fmt::Debug for AppConfig {
     }
 }
 
+/// A model on its way in, a piece a turn.
+#[derive(Clone, Debug)]
+pub(crate) struct LoadJob {
+    /// The one asked for, and its name.
+    asked: usize,
+    pub(crate) name: String,
+    /// The one being loaded: the model before, after a failure.
+    loading: usize,
+    previous: Option<(usize, String)>,
+    /// Why the one asked for is not being loaded, and which is instead.
+    failed: Option<(ModelHostError, String)>,
+    /// Percent shown; `u64::MAX` before the first.
+    pub(crate) shown: u64,
+}
+
 /// Result of the last engine reconfiguration attempt (shown on Config).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReconfigStatus {
@@ -511,13 +558,24 @@ pub(crate) enum HitAction {
     ChatToggleTelemetry,
     ChatMenu,
     ChatLatest,
+    CameraOpen,
+    CameraTake,
+    CameraClose,
+    CameraDrop,
     HistoryOpen(u32),
     HistoryDelete(u32),
     ConfigSelect(usize),
-    ConfigAdjust { index: usize, delta: i32 },
+    ConfigAdjust {
+        index: usize,
+        delta: i32,
+    },
     Reboot,
+    PowerOff,
     BenchSelect(usize),
-    BenchAdjust { index: usize, delta: i32 },
+    BenchAdjust {
+        index: usize,
+        delta: i32,
+    },
     BenchRun,
     BenchCancel,
     BenchView,
@@ -533,6 +591,24 @@ pub(crate) enum HitAction {
     StorageRefresh,
     StorageClearHistory,
     StorageClearLogs,
+    /// A row of the open folder, by its place on the page.
+    FilesRow(usize),
+    FilesUp,
+    FilesPrev,
+    FilesNext,
+    FilesLoad,
+    FilesDelete,
+    FilesCancel(u32),
+    FilesDisk(DiskWish),
+    WifiPower,
+    WifiScan,
+    WifiLeave,
+    /// A network of the list, by its place in it.
+    WifiRow(usize),
+    WifiShow,
+    WifiSubmit,
+    WifiClose,
+    WifiKeyboard,
 }
 
 impl HitAction {
@@ -546,12 +622,17 @@ impl HitAction {
             Self::ChatFocusPrompt => String::from("chat_prompt"),
             Self::ChatToggleTelemetry => String::from("chat_telem"),
             Self::ChatMenu => String::from("chat_menu"),
+            Self::CameraOpen => String::from("camera_open"),
+            Self::CameraTake => String::from("camera_take"),
+            Self::CameraClose => String::from("camera_close"),
+            Self::CameraDrop => String::from("camera_drop"),
             Self::ChatLatest => String::from("chat_latest"),
             Self::HistoryOpen(id) => format!("history_open_{id}"),
             Self::HistoryDelete(id) => format!("history_delete_{id}"),
             Self::ConfigSelect(i) => format!("config_select_{i}"),
             Self::ConfigAdjust { index, delta } => format!("config_adjust_{index}_{delta}"),
             Self::Reboot => String::from("reboot"),
+            Self::PowerOff => String::from("power_off"),
             Self::BenchSelect(i) => format!("bench_select_{i}"),
             Self::BenchAdjust { index, delta } => format!("bench_adjust_{index}_{delta}"),
             Self::BenchRun => String::from("bench_run"),
@@ -569,6 +650,22 @@ impl HitAction {
             Self::StorageRefresh => String::from("storage_refresh"),
             Self::StorageClearHistory => String::from("storage_clear_history"),
             Self::StorageClearLogs => String::from("storage_clear_logs"),
+            Self::FilesRow(i) => format!("files_row_{i}"),
+            Self::FilesUp => String::from("files_up"),
+            Self::FilesPrev => String::from("files_prev"),
+            Self::FilesNext => String::from("files_next"),
+            Self::FilesLoad => String::from("files_load"),
+            Self::FilesDelete => String::from("files_delete"),
+            Self::FilesCancel(id) => format!("files_cancel_{id}"),
+            Self::FilesDisk(wish) => format!("files_disk_{}", wish.as_str()),
+            Self::WifiPower => String::from("wifi_power"),
+            Self::WifiScan => String::from("wifi_scan"),
+            Self::WifiLeave => String::from("wifi_leave"),
+            Self::WifiRow(i) => format!("wifi_row_{i}"),
+            Self::WifiShow => String::from("wifi_show"),
+            Self::WifiSubmit => String::from("wifi_submit"),
+            Self::WifiClose => String::from("wifi_close"),
+            Self::WifiKeyboard => String::from("wifi_keyboard"),
         }
     }
 }
@@ -612,9 +709,14 @@ fn is_destructive(action: HitAction) -> bool {
         HitAction::ChatClear
             | HitAction::HistoryDelete(_)
             | HitAction::Reboot
+            | HitAction::PowerOff
             | HitAction::ModelSelect
             | HitAction::StorageClearHistory
             | HitAction::StorageClearLogs
+            | HitAction::FilesLoad
+            | HitAction::FilesDelete
+            | HitAction::FilesCancel(_)
+            | HitAction::FilesDisk(DiskWish::Take | DiskWish::Force | DiskWish::Reformat)
     )
 }
 
@@ -624,6 +726,10 @@ pub struct App {
     pub(crate) system_view: SystemView,
     pub(crate) settings: Settings,
     pub(crate) config_selected: usize,
+    /// First settings row shown, and whether the selected row must be brought
+    /// into view: a key does that, a finger moves the list alone.
+    pub(crate) config_top: usize,
+    pub(crate) config_follow: bool,
     pub(crate) bench_selected: usize,
     pub(crate) chat: ChatState,
     pub(crate) now_ns: u64,
@@ -664,8 +770,12 @@ pub struct App {
     touched_ns: Option<u64>,
     /// The web page's address and code, for the System page.
     pub(crate) web_line: Option<String>,
+    /// What the voice conversation says above the composer.
+    pub(crate) voice_line: Option<&'static str>,
     /// Goes with the next message.
     media: Option<crate::engine::Media>,
+    camera: camera::CameraState,
+    pub(crate) wifi: wifi::WifiView,
     /// The steps are those of a speech, not of a reply.
     speaking: bool,
     /// The last speech as a WAV file, and how many there were.
@@ -676,6 +786,10 @@ pub struct App {
     pub(crate) history_scroll: usize,
     /// Set while the model does not hold the open chat.
     resume: Option<Resume>,
+    /// The API's jobs.
+    api: api::Api,
+    /// A guest's job for the model.
+    job: Option<job::Lent>,
     last_stamp: u64,
     /// The prompt progress a frame has been left for.
     announced: Option<(usize, usize)>,
@@ -698,8 +812,23 @@ pub struct App {
     last_clock_sec: u64,
     thermal_cooldown_until_ns: Option<u64>,
     thermal_prompt_queued: bool,
+    /// Speech was asked for while the phone cools: it begins after that, with
+    /// the reply that waits, or says the last one.
+    speech_wanted: bool,
+    /// The composer, its cursor and the picture that a question from outside
+    /// took the place of, until it is sent or dropped.
+    set_aside: Option<(Vec<char>, usize, Option<crate::engine::Media>)>,
     thermal_warning: Option<String>,
+    pub(crate) heat: Heat,
+    screen_idle: ScreenIdle,
+    /// The level the framebuffer holds now.
+    screen_shown: ScreenLevel,
+    /// A warning or error line that no input has followed yet.
+    attention: bool,
+    /// A restart is on its way: nothing new is started.
+    ending: bool,
     system_request: Option<crate::input::SystemRequest>,
+    guest: guest::GuestCommand,
     pub(crate) last_info: Option<FramebufferInfo>,
     last_present_count: usize,
     pub(crate) models_listing: Option<ModelListing>,
@@ -707,12 +836,17 @@ pub struct App {
     pub(crate) model_detail: Option<ModelDetails>,
     pub(crate) model_error: Option<String>,
     pub(crate) model_notice: Option<String>,
+    /// The model being verified a piece at a time: its id, name and the last
+    /// percentage shown.
+    pub(crate) verifying: Option<(usize, String, u64)>,
+    pub(crate) load_job: Option<LoadJob>,
     pub(crate) selected_model_id: String,
     model_epoch: u64,
     model_status: String,
     /// Latest profiler metrics merged from the model host, engine metrics and
     /// platform memory sources (shown on System -> Diagnostics).
     pub(crate) profile: ProfileSnapshot,
+    pub(crate) files: files::FilesView,
     pub(crate) storage_snapshot: Option<StorageSnapshot>,
     pub(crate) storage_error: Option<String>,
     pub(crate) storage_notice: Option<String>,
@@ -850,6 +984,8 @@ impl App {
             system_view: SystemView::Overview,
             settings,
             config_selected: 0,
+            config_top: 0,
+            config_follow: false,
             bench_selected: 0,
             chat: ChatState {
                 grid: TextGrid::new(80, 24, HISTORY_ROWS, theme.text, theme.background),
@@ -890,7 +1026,10 @@ impl App {
             sent_ns: 0,
             touched_ns: None,
             web_line: None,
+            voice_line: None,
             media: None,
+            camera: Default::default(),
+            wifi: Default::default(),
             speaking: false,
             said: None,
             said_count: 0,
@@ -898,6 +1037,8 @@ impl App {
             history_notice: None,
             history_scroll: 0,
             resume: None,
+            api: api::Api::default(),
+            job: None,
             last_stamp: 0,
             announced: None,
             glide: None,
@@ -919,6 +1060,8 @@ impl App {
             last_clock_sec: 0,
             thermal_cooldown_until_ns: None,
             thermal_prompt_queued: false,
+            speech_wanted: false,
+            set_aside: None,
             last_info: None,
             last_present_count: 0,
             models_listing: None,
@@ -926,10 +1069,13 @@ impl App {
             model_detail: None,
             model_error: None,
             model_notice: None,
+            verifying: None,
+            load_job: None,
             selected_model_id: initial_model_id,
             model_epoch: 0,
             model_status: initial_model_status,
             profile: ProfileSnapshot::default(),
+            files: files::FilesView::default(),
             storage_snapshot: None,
             storage_error: None,
             storage_notice: None,
@@ -942,7 +1088,13 @@ impl App {
             persist_error: None,
             model_switches_this_boot: 0,
             thermal_warning: None,
+            heat: Heat::SensorLost,
+            screen_idle: ScreenIdle::default(),
+            screen_shown: ScreenLevel::Normal,
+            attention: false,
+            ending: false,
             system_request: None,
+            guest: guest::GuestCommand::default(),
         };
         app.restore_persisted();
         app
@@ -971,6 +1123,13 @@ impl App {
     /// Number of dirty rectangles presented by the most recent `render` call.
     pub fn last_present_count(&self) -> usize {
         self.last_present_count
+    }
+
+    /// A warning from outside the app, as a line of the conversation: for
+    /// what the host finds out before the app exists.
+    pub fn warn(&mut self, text: &str) {
+        self.append_line(ChatRole::Warning, text);
+        self.dirty_full = true;
     }
 
     /// The text of the conversation's lines, for tests.
@@ -1144,12 +1303,14 @@ impl App {
             self.system_view = view;
             self.system_scroll = 0;
             self.confirm.cancel();
+            self.wifi_left();
             self.dirty_full = true;
         }
         match view {
             SystemView::Models => self.refresh_models(),
             SystemView::Storage => self.refresh_storage(),
-            SystemView::Overview | SystemView::Diagnostics => {}
+            SystemView::Files => self.files_entered(),
+            SystemView::Overview | SystemView::Diagnostics | SystemView::Wifi => {}
         }
     }
 
@@ -1180,6 +1341,11 @@ impl App {
     }
 
     fn refresh_models(&mut self) {
+        // A list made during a load would move the ids under it.
+        if self.is_loading() {
+            return;
+        }
+        self.cancel_verify();
         let result = match self.cfg.model_host.as_mut() {
             Some(host) => host.list(),
             None => Err(ModelHostError::new(
@@ -1189,13 +1355,17 @@ impl App {
         };
         match result {
             Ok(listing) => {
-                let old_id = self
+                // By name: ids move when files come and go.
+                let old = self
                     .models_listing
                     .as_ref()
-                    .and_then(|old| old.entries.get(self.model_selected))
-                    .map(|e| e.id);
-                let mut selected =
-                    old_id.and_then(|id| listing.entries.iter().position(|e| e.id == id));
+                    .and_then(|old| old.entries.get(self.model_selected));
+                let mut selected = old.and_then(|old| {
+                    listing
+                        .entries
+                        .iter()
+                        .position(|e| e.model_id == old.model_id)
+                });
                 if selected.is_none() {
                     selected = listing
                         .entries
@@ -1233,6 +1403,7 @@ impl App {
     }
 
     fn inspect_selected_model(&mut self) {
+        self.cancel_verify();
         let target = match self.selected_model_target() {
             Ok(target) => target,
             Err(error) => {
@@ -1271,7 +1442,15 @@ impl App {
         }
     }
 
+    /// The Verify button, which is Cancel while a model is being verified.
     fn verify_selected_model(&mut self) {
+        // Nothing else reads files while a model is coming in.
+        if self.is_loading() {
+            return;
+        }
+        if self.cancel_verify() {
+            return;
+        }
         let target = match self.selected_model_target() {
             Ok(target) => target,
             Err(error) => {
@@ -1280,13 +1459,53 @@ impl App {
             }
         };
         let (id, name, _) = target;
-        let result = match self.cfg.model_host.as_mut() {
-            Some(host) => host.verify(id),
+        self.verifying = Some((id, name, u64::MAX));
+        self.advance_verify();
+    }
+
+    /// Give up a verification under way. False: there was none.
+    fn cancel_verify(&mut self) -> bool {
+        let Some((id, name, _)) = self.verifying.take() else {
+            return false;
+        };
+        if let Some(host) = self.cfg.model_host.as_mut() {
+            host.verify_cancel();
+        }
+        self.model_error = None;
+        self.model_notice = Some(format!("{name} not verified: cancelled"));
+        self.set_model_event(format!("verify id={id} name={name} cancelled"));
+        self.dirty_full = true;
+        true
+    }
+
+    /// One piece of the verification under way, if there is one.
+    fn advance_verify(&mut self) {
+        let Some((id, name, shown)) = self.verifying.clone() else {
+            return;
+        };
+        let step = match self.cfg.model_host.as_mut() {
+            Some(host) => host.verify_step(id),
             None => Err(ModelHostError::new(
                 ModelErrorKind::NoDisk,
                 "no model catalogue attached",
             )),
         };
+        let result = match step {
+            Ok(VerifyStep::Working { done, total }) => {
+                let percent = done.saturating_mul(100) / total.max(1);
+                // Not every piece is worth a new screen.
+                if shown == u64::MAX || percent >= shown + 5 {
+                    self.verifying = Some((id, name.clone(), percent));
+                    self.model_error = None;
+                    self.model_notice = Some(format!("verifying {name} {percent}%"));
+                    self.dirty_full = true;
+                }
+                return;
+            }
+            Ok(VerifyStep::Done(state)) => Ok(state),
+            Err(error) => Err(error),
+        };
+        self.verifying = None;
         match result {
             Ok(state) => {
                 if let Some(listing) = self.models_listing.as_mut() {
@@ -1348,6 +1567,11 @@ impl App {
     }
 
     fn confirm_model_select(&mut self) {
+        self.api_yield();
+        if self.ending {
+            return;
+        }
+        self.cancel_verify();
         if self.engine_active || matches!(self.bench_status, BenchStatus::Running { .. }) {
             let error = ModelHostError::new(
                 ModelErrorKind::Other,
@@ -1364,7 +1588,26 @@ impl App {
             }
         };
         let (id, name, _) = target;
-        let config = self.select_config();
+        // Another choice while one is on its way takes its place.
+        let replaced = self.load_job.take().and_then(|job| {
+            if let Some(host) = self.cfg.model_host.as_mut() {
+                host.load_cancel();
+            }
+            job.previous
+        });
+        // The model to go back to if this one cannot be loaded.
+        let previous = self
+            .is_model_ready()
+            .then(|| {
+                let listing = self.models_listing.as_ref()?;
+                listing
+                    .entries
+                    .iter()
+                    .find(|e| e.model_id == self.selected_model_id && e.id != id)
+                    .map(|e| (e.id, e.name.clone()))
+            })
+            .flatten()
+            .or(replaced.filter(|(old, _)| *old != id));
         // Lifecycle: Ready(old) -> Unloading (drop old engine/bench/owner as a
         // unit) -> Loading -> Ready(new) | Failed. The previous model is
         // released before the next load so two large models never coexist.
@@ -1373,26 +1616,128 @@ impl App {
         self.chat.streaming = false;
         self.chat.grid.set_cursor_visible(false);
         self.thermal_prompt_queued = false;
+        self.speech_wanted = false;
         self.active_config = None;
         self.stats = EngineStats::default();
+        self.camera_close();
+        self.camera_drop();
         self.cfg.state = ModelState::Loading;
         self.set_model_event(String::from("state=loading"));
         self.dirty_full = true;
+        self.load_job = Some(LoadJob {
+            asked: id,
+            name,
+            loading: id,
+            previous,
+            failed: None,
+            shown: u64::MAX,
+        });
+        self.advance_load();
+    }
+
+    /// Whether a model is on its way in.
+    pub fn is_loading(&self) -> bool {
+        self.load_job.is_some()
+    }
+
+    /// One piece of the load under way, if there is one.
+    fn advance_load(&mut self) {
+        let Some(mut job) = self.load_job.take() else {
+            return;
+        };
+        let config = self.select_config();
         let result = match self.cfg.model_host.as_mut() {
-            Some(host) => host.select(id, &config),
+            Some(host) => match host.load_step(job.loading, &config) {
+                Ok(LoadStep::Working { done, total }) => {
+                    let percent = done.saturating_mul(100) / total.max(1);
+                    if job.shown == u64::MAX || percent >= job.shown + 5 {
+                        job.shown = percent;
+                        let name = match &job.failed {
+                            Some((_, old)) => old,
+                            None => &job.name,
+                        };
+                        self.model_error = None;
+                        self.model_notice = Some(format!("loading {name} {percent}%"));
+                        self.dirty_full = true;
+                    }
+                    self.load_job = Some(job);
+                    return;
+                }
+                Ok(LoadStep::Ready) => host.select(job.loading, &config),
+                Err(error) => Err(error),
+            },
             None => Err(ModelHostError::new(
                 ModelErrorKind::NoDisk,
                 "no model catalogue attached",
             )),
         };
-        let selected: SelectedModel = match result {
-            Ok(selected) => selected,
-            Err(error) => {
+        match result {
+            Ok(selected) => self.install_model(selected, job),
+            Err(mut error) => {
+                let back = self
+                    .cfg
+                    .model_host
+                    .as_ref()
+                    .is_some_and(|host| host.restores_previous());
+                match (&job.failed, &job.previous) {
+                    (None, Some((old, old_name))) if back => {
+                        job.loading = *old;
+                        job.failed = Some((error, old_name.clone()));
+                        job.shown = u64::MAX;
+                        self.load_job = Some(job);
+                        self.advance_load();
+                        return;
+                    }
+                    (Some((first, old)), _) => {
+                        let mut first = first.clone();
+                        first.message = format!(
+                            "{}; {old} could not be loaded again: {}",
+                            first.message, error.message
+                        );
+                        error = first;
+                    }
+                    _ => {}
+                }
                 self.cfg.fail_model_load(error.ui_message());
                 self.model_fail("select", &error);
-                return;
             }
+        }
+    }
+
+    /// Give up the load under way and go back to the model before, if there
+    /// was one. False: nothing was on its way.
+    fn cancel_load(&mut self) -> bool {
+        let Some(mut job) = self.load_job.take() else {
+            return false;
         };
+        if let Some(host) = self.cfg.model_host.as_mut() {
+            host.load_cancel();
+        }
+        let why = ModelHostError::new(ModelErrorKind::Other, "loading was cancelled");
+        match (&job.failed, job.previous.clone()) {
+            (None, Some((old, old_name))) if !self.ending => {
+                job.loading = old;
+                job.failed = Some((why, old_name));
+                job.shown = u64::MAX;
+                self.load_job = Some(job);
+                self.advance_load();
+            }
+            _ => {
+                self.cfg.fail_model_load(why.ui_message());
+                self.model_fail("select", &why);
+            }
+        }
+        true
+    }
+
+    /// The new model is in: a fresh chat with it.
+    fn install_model(&mut self, selected: SelectedModel, job: LoadJob) {
+        let LoadJob {
+            asked: id,
+            name,
+            failed,
+            ..
+        } = job;
         let SelectedModel {
             model_id,
             name: selected_name,
@@ -1400,6 +1745,7 @@ impl App {
             sha256,
             source,
             integrity,
+            note,
             slot,
         } = selected;
         self.cfg.install_slot(slot);
@@ -1415,6 +1761,7 @@ impl App {
         self.chat.cursor = 0;
         self.set_current_chat(None);
         self.thermal_prompt_queued = false;
+        self.speech_wanted = false;
         self.command_clear_until = None;
         self.confirm.cancel();
         self.active_config = self.cfg.engine().and_then(|engine| engine.config());
@@ -1426,16 +1773,20 @@ impl App {
         self.sampler.reset();
         self.model_detail = None;
         self.model_error = None;
-        self.model_notice = Some(format!(
-            "selected {} ({} source)",
-            selected_name,
-            source.as_str()
-        ));
+        let mut notice = format!("selected {} ({} source)", selected_name, source.as_str());
+        if let Some(note) = note {
+            notice.push_str(": ");
+            notice.push_str(&note);
+        }
+        self.model_notice = Some(notice);
         if let Some(listing) = self.models_listing.as_mut() {
+            // The loaded one, which after a switch back is not the one asked for.
+            let loaded = |e: &crate::model_host::ModelEntry| e.model_id == self.selected_model_id;
             if let Some(index) = listing
                 .entries
                 .iter()
-                .position(|e| e.id == id || e.model_id == self.selected_model_id)
+                .position(loaded)
+                .or_else(|| listing.entries.iter().position(|e| e.id == id))
             {
                 self.model_selected = index;
             }
@@ -1462,12 +1813,24 @@ impl App {
             pending: false,
         });
         self.set_model_event(event);
+        if let Some((error, old)) = failed {
+            // Said after the switch back, which is otherwise a success.
+            self.model_fail("select", &error);
+            let message = format!("{}. {old} is loaded again.", error.ui_message());
+            self.reconfig_status = Some(ReconfigStatus {
+                message: format!("not loaded: {name}; {old} is loaded again"),
+                error: true,
+                pending: false,
+            });
+            self.model_error = Some(message);
+        }
         self.dirty_full = true;
     }
 
     /// Recovery action for a Failed state: select the first embedded
     /// catalogue entry through the normal release-before-load switch.
     fn load_embedded_model(&mut self) {
+        self.cancel_verify();
         if !self.can_load_embedded_model() {
             return;
         }
@@ -1496,7 +1859,9 @@ impl App {
             model_id: String::from(model_id),
             quant: String::from(quant),
             source: match source {
-                crate::model_host::ModelSourceKind::Disk => persist::ModelSource::Filesystem,
+                crate::model_host::ModelSourceKind::Disk
+                | crate::model_host::ModelSourceKind::Memory
+                | crate::model_host::ModelSourceKind::UsbDisk => persist::ModelSource::Filesystem,
                 crate::model_host::ModelSourceKind::Embedded => persist::ModelSource::Embedded,
             },
             sha256_hex: String::from(sha256),
@@ -1703,7 +2068,11 @@ impl App {
         if let Some(selection) = restored.model.clone() {
             self.restored_model_selection = Some(selection.clone());
             if selection.model_id == self.selected_model_id {
-                self.cfg.model_quant = Some(selection.quant.clone());
+                // What the loaded model says is this boot's (its K/V storage
+                // included); the saved label stands in only without one.
+                self.cfg
+                    .model_quant
+                    .get_or_insert_with(|| selection.quant.clone());
                 self.model_notice =
                     Some(format!("restored model selection: {}", selection.model_id));
             } else {
@@ -1918,8 +2287,9 @@ impl App {
     }
 
     /// True while a generation is running (kernel thermal gate uses this).
+    /// Whether the model computes a reply, the user's or an API job's.
     pub fn is_generating(&self) -> bool {
-        self.engine_active
+        self.engine_active || self.api_holds() || self.job_holds()
     }
 
     pub fn keycaps(&self) -> &[KeyCap] {
@@ -2027,10 +2397,87 @@ impl App {
         self.append_line(ChatRole::Warning, line);
     }
 
+    /// Whether something is under way that the loop must not wait in, or that
+    /// the screen must show.
+    pub fn is_working(&self) -> bool {
+        self.is_generating()
+            || matches!(self.bench_status, BenchStatus::Running { .. })
+            || self.verifying.is_some()
+            || self.load_job.is_some()
+            || self.apply_due.is_some()
+    }
+
+    fn screen_must_stay(&self) -> bool {
+        self.is_working()
+            || self.camera_open()
+            || self.ending
+            || self.attention
+            || self.thermal_prompt_queued
+            || self.thermal_warning.is_some()
+            || self.thermal_cooldown_until_ns.is_some()
+            || self.model_error.is_some()
+            || self.persist_error.is_some()
+    }
+
+    /// How the picture is shown now.
+    pub fn screen_level(&self) -> ScreenLevel {
+        self.screen_idle.level()
+    }
+
+    /// A finger on the glass. False: the touch only woke the screen, and must
+    /// reach no control.
+    pub fn touch_passes(&mut self, slot: u8, phase: TouchPhase, now_ns: u64) -> bool {
+        let down = phase == TouchPhase::Down;
+        let passes = self
+            .screen_idle
+            .touch(now_ns, slot, down, phase == TouchPhase::Up);
+        self.attention &= !(down && passes);
+        passes
+    }
+
+    /// Any other input: a key, a command from the computer.
+    pub fn wake_screen(&mut self, now_ns: u64) {
+        self.screen_idle.wake(now_ns);
+        self.attention = false;
+    }
+
+    /// Before a restart or power off: stops what is computed, saves the chat
+    /// and the settings, and starts nothing new. Never waits.
+    pub fn prepare_end(&mut self) {
+        if self.ending {
+            return;
+        }
+        self.ending = true;
+        self.cancel_load();
+        self.on_action(UiAction::Cancel);
+        self.cancel_verify();
+        self.flush_config();
+        self.persist_settings();
+        self.persist_current_conversation();
+        self.wake_screen(self.now_ns);
+        self.append_line(ChatRole::Warning, "restarting: saving and ending");
+        self.dirty_full = true;
+    }
+
+    /// The end was not reached: power off came back.
+    pub fn end_failed(&mut self, why: &str) {
+        self.ending = false;
+        self.append_line(ChatRole::Warning, why);
+        self.dirty_full = true;
+    }
+
     /// Takes the pending platform request (reboot) raised by an on-screen
     /// control; the kernel loop carries it out.
     pub fn take_system_request(&mut self) -> Option<crate::input::SystemRequest> {
         self.system_request.take()
+    }
+
+    /// The thermal state, for the System screen.
+    pub fn set_heat(&mut self, heat: Heat) {
+        if self.heat != heat {
+            self.heat = heat;
+            self.dirty_full |= self.screen == Screen::System;
+        }
     }
 
     pub fn thermal_warning(&self) -> Option<&str> {
@@ -2071,6 +2518,9 @@ impl App {
     /// read. It says
     /// "cooling down" only with a real sensor reading, like the notice.
     fn wait_line_now(&self) -> Option<WaitLine> {
+        if let Some(line) = self.voice_line {
+            return Some((line.into(), None));
+        }
         let remaining = self.thermal_cooldown_remaining_ns(self.now_ns);
         if !self.thermal_prompt_queued || remaining == 0 {
             if let Some((read, total)) = self.prompt_progress() {
@@ -2096,6 +2546,10 @@ impl App {
     }
 
     pub(crate) fn prompt_progress(&self) -> Option<(usize, usize)> {
+        // Not the prompt of a job.
+        if self.api_holds() || self.job_holds() {
+            return None;
+        }
         self.cfg.engine()?.prompt_progress()
     }
 
@@ -2125,6 +2579,7 @@ impl App {
 
     pub fn navigate(&mut self, screen: Screen) {
         if self.screen != screen {
+            self.camera_close();
             self.flush_config();
             let msg = format!("ui: open {}", screen.as_str());
             self.screen = screen;
@@ -2135,6 +2590,7 @@ impl App {
                 kb.press_cancel();
             }
             self.confirm.cancel();
+            self.wifi_left();
             self.dirty_full = true;
             if screen == Screen::System {
                 self.system_scroll = 0;
@@ -2155,6 +2611,13 @@ impl App {
         self.log.push_back(stamped);
         if self.screen == Screen::System && self.system_view == SystemView::Diagnostics {
             self.mark_content_or_full();
+        }
+    }
+
+    fn mark_conversation(&mut self) {
+        match self.last_layout {
+            Some(layout) => self.mark_rect(layout.plan.conversation),
+            None => self.dirty_full = true,
         }
     }
 
@@ -2235,6 +2698,15 @@ impl App {
                 self.dirty_full = true;
             }
         }
+    }
+
+    /// The chat, or a page that asks for something typed.
+    fn keyboard_in_use(&self) -> bool {
+        self.screen == Screen::Chat || self.wifi_typing()
+    }
+
+    pub(crate) fn keyboard_hidden(&self) -> bool {
+        self.keyboard_hidden
     }
 
     fn mark_chat_keyboard_or_full(&mut self) {
@@ -2509,6 +2981,7 @@ impl App {
         if self.chat.lines.len() >= TRANSCRIPT_CAPACITY {
             self.chat.lines.remove(0);
         }
+        self.attention |= role == ChatRole::Warning;
         self.chat.lines.push(ChatLine {
             role,
             text: String::from(text),
@@ -2589,6 +3062,7 @@ impl App {
     }
 
     fn clear_conversation(&mut self) {
+        self.api_yield();
         if self.engine_active {
             self.cancel_generation();
         }
@@ -2597,6 +3071,7 @@ impl App {
         }
         self.refresh_stats();
         self.thermal_prompt_queued = false;
+        self.speech_wanted = false;
         self.chat.lines.clear();
         self.chat.grid.clear();
         self.chat.prompt.clear();
@@ -2613,10 +3088,18 @@ impl App {
     }
 
     fn new_conversation(&mut self) {
+        self.camera_close();
+        self.camera_drop();
+        self.api_yield();
         if self.engine_active {
             self.cancel_generation();
         }
+        // Not one that was just deleted, nor one the model has not read yet.
+        let keep = self.current_conversation.is_some() && self.resume.is_none();
         if let Some(engine) = self.cfg.engine_mut() {
+            if keep {
+                engine.park_chat();
+            }
             engine.reset();
         }
         self.chat.lines.clear();
@@ -2627,6 +3110,7 @@ impl App {
         self.chat.grid.set_cursor_visible(false);
         self.set_current_chat(None);
         self.thermal_prompt_queued = false;
+        self.speech_wanted = false;
         self.command_clear_until = None;
         self.confirm.cancel();
         // A pending engine config that failed with WouldDiscardHistory can now
@@ -2644,6 +3128,10 @@ impl App {
     }
 
     fn submit_prompt(&mut self) {
+        if self.ending {
+            return;
+        }
+        self.camera_close();
         // A prompt never runs with a setting that is shown but not applied.
         self.flush_config();
         if self.chat.prompt.is_empty() {
@@ -2675,9 +3163,11 @@ impl App {
             self.say_read_only(&why);
             return;
         }
+        self.api_yield();
         if self.thermal_cooldown_remaining_ns(self.now_ns) > 0 {
             if !self.thermal_prompt_queued {
                 self.thermal_prompt_queued = true;
+                self.set_aside = None;
                 self.push_log("thermal: prompt queued");
                 self.mark_status();
                 self.mark_chat_metrics();
@@ -2693,6 +3183,8 @@ impl App {
         }
         let theme = self.theme();
         let media = self.media.take();
+        // The camera's button says whether a picture waits.
+        self.dirty_full |= media.is_some();
         let shown = match &media {
             Some(crate::engine::Media::Picture(_)) => "[picture] ",
             Some(crate::engine::Media::Sound(_)) => "[sound] ",
@@ -2967,6 +3459,9 @@ impl App {
     // ------------------------------------------------------------- commands
 
     fn handle_command_line(&mut self, line: &str) {
+        if self.guest_command(line) {
+            return;
+        }
         match commands::parse(line) {
             Ok(cmd) => self.dispatch_command(cmd),
             Err(err) => {
@@ -2984,6 +3479,9 @@ impl App {
         match cmd {
             Command::Help => {
                 self.append_line(ChatRole::Meta, commands::HELP_TEXT);
+                for line in self.guest_help() {
+                    self.append_line(ChatRole::Meta, &line);
+                }
             }
             Command::Stats | Command::Memory => {
                 self.system_view = SystemView::Overview;
@@ -3194,6 +3692,7 @@ impl App {
     }
 
     fn try_reconfigure(&mut self, mut previous: Settings) -> bool {
+        self.api_yield();
         // Settings that were still waiting are applied with these: a rejection
         // goes back to the last values the engine accepted.
         if let Some((before, _)) = self.apply_due.take() {
@@ -3268,6 +3767,8 @@ impl App {
             Err(err) => {
                 let msg = err.message();
                 self.settings = previous;
+                self.sampler
+                    .set_interval_ms(self.settings.telemetry_refresh_ms);
                 if let Some(config) = self.cfg.engine().and_then(|engine| engine.config()) {
                     self.active_config = Some(config);
                 }
@@ -3280,6 +3781,22 @@ impl App {
                 false
             }
         }
+    }
+
+    /// The profile the settings are, if they are one.
+    pub(crate) fn power_profile(&self) -> Option<Profile> {
+        let values = power::ProfileValues {
+            workers: self.settings.workers,
+            screen_minutes: self.settings.screen_minutes,
+            telemetry_ms: self.settings.telemetry_refresh_ms,
+        };
+        Profile::of(values, self.worker_limit())
+    }
+
+    /// The most workers a setting may ask for.
+    fn worker_limit(&self) -> usize {
+        let engine = self.cfg.engine().and_then(|engine| engine.max_workers());
+        engine.unwrap_or(self.cfg.platform.cpu_count).max(1)
     }
 
     /// Changes a setting and applies it at once.
@@ -3354,7 +3871,7 @@ impl App {
                 engine_changed = true;
             }
             Setting::Workers => {
-                let max = self.cfg.platform.cpu_count.max(1) as i32;
+                let max = self.worker_limit() as i32;
                 let cur = self.settings.workers.max(1) as i32;
                 self.settings.workers = (cur + sign).clamp(1, max) as usize;
                 engine_changed = self.settings.workers != previous.workers;
@@ -3396,6 +3913,36 @@ impl App {
                     self.sampler.reset();
                     self.dirty_full = true;
                 }
+            }
+            Setting::ScreenBlank => {
+                let cur = self.settings.screen_minutes as usize;
+                let values = power::SCREEN_MINUTES.map(|m| m as usize);
+                let next = step_list(&values, cur, sign) as u32;
+                if next != self.settings.screen_minutes {
+                    self.settings.screen_minutes = next;
+                    self.dirty_full = true;
+                }
+            }
+            Setting::PowerProfile => {
+                let all = self.worker_limit();
+                let names = Profile::ALL.len() as i32;
+                let next = match self.power_profile() {
+                    Some(p) => {
+                        let at = Profile::ALL.iter().position(|&q| q == p).unwrap_or(0);
+                        (at as i32 + sign).rem_euclid(names)
+                    }
+                    // From settings of the person's own: the first or last.
+                    None if sign > 0 => 0,
+                    None => names - 1,
+                };
+                let values = Profile::ALL[next as usize].values(all);
+                self.settings.workers = values.workers;
+                self.settings.screen_minutes = values.screen_minutes;
+                self.settings.telemetry_refresh_ms = values.telemetry_ms;
+                self.sampler.set_interval_ms(values.telemetry_ms);
+                self.sampler.reset();
+                engine_changed = values.workers != previous.workers;
+                self.dirty_full = true;
             }
             Setting::PacingInterval => {
                 const VALUES: [usize; 7] = [0, 5, 10, 30, 60, 120, 300];
@@ -3452,6 +3999,7 @@ impl App {
             }
             Setting::Thinking => {
                 if self.model_supports_thinking() {
+                    self.api_yield();
                     self.settings.thinking = !self.settings.thinking;
                     if let Some(engine) = self.cfg.engine_mut() {
                         engine.set_thinking(self.settings.thinking);
@@ -3461,6 +4009,7 @@ impl App {
             }
             Setting::ThinkingHistory => {
                 if self.model_supports_thinking() {
+                    self.api_yield();
                     self.settings.template_history = !self.settings.template_history;
                     let policy = self.history_policy();
                     if let Some(engine) = self.cfg.engine_mut() {
@@ -3512,6 +4061,7 @@ impl App {
     // ------------------------------------------------------------ benchmark
 
     fn start_bench(&mut self) {
+        self.api_yield();
         self.flush_config();
         if matches!(self.bench_status, BenchStatus::Running { .. }) || self.engine_active {
             return;
@@ -3655,6 +4205,10 @@ impl App {
     fn handle_hit(&mut self, action: HitAction) {
         match action {
             HitAction::Navigate(screen) => self.navigate(screen),
+            HitAction::CameraOpen => self.camera_press_open(),
+            HitAction::CameraTake => self.camera_press_take(),
+            HitAction::CameraClose => self.camera_close(),
+            HitAction::CameraDrop => self.camera_drop(),
             HitAction::ChatSend => {
                 if self.screen == Screen::Chat {
                     self.submit_prompt();
@@ -3745,6 +4299,26 @@ impl App {
                     }
                 }
             }
+            HitAction::PowerOff => {
+                if self.screen == Screen::Config && self.cfg.allow_poweroff {
+                    if let Some(rect) = self
+                        .hits
+                        .iter()
+                        .find(|h| h.action == HitAction::PowerOff)
+                        .map(|h| h.rect)
+                    {
+                        match self.confirm.on_tap(rect, self.now_ns) {
+                            ConfirmOutcome::Confirmed => {
+                                self.system_request = Some(crate::input::SystemRequest::PowerOff);
+                            }
+                            ConfirmOutcome::Armed | ConfirmOutcome::ExpiredAndArmed => {
+                                self.mark_rect(rect);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
             HitAction::Reboot => {
                 if self.screen == Screen::Config && self.cfg.allow_reboot {
                     if let Some(rect) = self
@@ -3828,7 +4402,11 @@ impl App {
             }
             HitAction::ModelVerify => {
                 if self.screen == Screen::System && self.system_view == SystemView::Models {
-                    self.verify_selected_model();
+                    // The one button gives up whatever is under way.
+                    let loading = self.cancel_load();
+                    if !loading {
+                        self.verify_selected_model();
+                    }
                 }
             }
             HitAction::ModelSelect => {
@@ -3872,6 +4450,22 @@ impl App {
             HitAction::StorageClearHistory | HitAction::StorageClearLogs => {
                 self.handle_storage_clear(action);
             }
+            HitAction::FilesRow(_)
+            | HitAction::FilesUp
+            | HitAction::FilesPrev
+            | HitAction::FilesNext
+            | HitAction::FilesLoad
+            | HitAction::FilesDelete
+            | HitAction::FilesCancel(_)
+            | HitAction::FilesDisk(_) => self.handle_files_hit(action),
+            HitAction::WifiPower
+            | HitAction::WifiScan
+            | HitAction::WifiLeave
+            | HitAction::WifiRow(_)
+            | HitAction::WifiShow
+            | HitAction::WifiSubmit
+            | HitAction::WifiClose
+            | HitAction::WifiKeyboard => self.handle_wifi_hit(action),
         }
     }
 
@@ -3905,7 +4499,7 @@ impl App {
     /// entered on release. A key still held by the other finger is entered
     /// first (rollover).
     pub fn key_touch_down(&mut self, slot: u8, x: u32, y: u32, t_ns: u64) -> bool {
-        let on_keyboard = self.screen == Screen::Chat
+        let on_keyboard = self.keyboard_in_use()
             && !self.keyboard_hidden
             && self
                 .keyboard
@@ -4033,7 +4627,18 @@ impl App {
                 self.history_scroll = old.saturating_add_signed(-rows as isize).min(max);
                 self.dirty_full |= old != self.history_scroll;
             }
-            Screen::Config => {}
+            Screen::Config => {
+                let row_h = layout.row_height().max(1) as i32;
+                self.drag_accum = self.drag_accum.saturating_add(dy);
+                let rows = self.drag_accum / row_h;
+                self.drag_accum -= rows * row_h;
+                if rows != 0 {
+                    // The screen knows how many rows it shows, and ends it there.
+                    self.config_top = self.config_top.saturating_add_signed(-rows as isize);
+                    self.config_follow = false;
+                    self.dirty_full = true;
+                }
+            }
         }
     }
 
@@ -4092,7 +4697,7 @@ impl App {
     pub fn on_gesture(&mut self, gesture: Gesture) {
         match gesture {
             Gesture::Tap { x, y } => {
-                if self.screen == Screen::Chat {
+                if self.keyboard_in_use() {
                     let inside = self
                         .keyboard
                         .as_ref()
@@ -4137,7 +4742,7 @@ impl App {
                 self.drag_accum = 0;
             }
             Gesture::LongPress { x, y } => {
-                if self.screen == Screen::Chat && !self.keyboard_hidden {
+                if self.keyboard_in_use() && !self.keyboard_hidden {
                     let inside = self
                         .last_layout
                         .is_some_and(|l| screens::contains(l.plan.keyboard, x, y));
@@ -4174,20 +4779,34 @@ impl App {
                 self.dirty_full = true;
                 return;
             }
+            UiAction::Back | UiAction::Cancel if self.wifi_typing() => {
+                return self.wifi_type(action);
+            }
             UiAction::Back => {
                 if self.screen != Screen::Chat {
                     self.navigate(Screen::Chat);
                 }
                 return;
             }
+            UiAction::CameraOpen => self.camera_press_open(),
+            UiAction::CameraTake => self.camera_press_take(),
+            UiAction::CameraClose => self.camera_close(),
+            UiAction::Cancel if self.camera_open() => self.camera_close(),
             UiAction::Cancel => {
+                self.api_yield();
+                self.speech_wanted = false;
                 self.cancel_touch_confirmation();
-                if self.engine_active {
+                if self.cancel_load() {
+                } else if self.engine_active {
                     self.cancel_generation();
                 } else if matches!(self.bench_status, BenchStatus::Running { .. }) {
                     self.cancel_bench();
                 } else if self.thermal_prompt_queued {
                     self.thermal_prompt_queued = false;
+                    // Its sound or picture must not go with the next one.
+                    self.media = None;
+                    self.put_back();
+                    self.dirty_full = true;
                     self.mark_status();
                     self.mark_prompt();
                     self.mark_chat_metrics();
@@ -4195,6 +4814,9 @@ impl App {
                 return;
             }
             _ => {}
+        }
+        if self.wifi_typing() {
+            return self.wifi_type(action);
         }
         match self.screen {
             Screen::Chat => match action {
@@ -4328,12 +4950,19 @@ impl App {
                         SystemView::Overview => SystemView::Diagnostics,
                         SystemView::Diagnostics => SystemView::Models,
                         SystemView::Models => SystemView::Storage,
-                        SystemView::Storage => SystemView::Overview,
+                        SystemView::Storage if self.has_files() => SystemView::Files,
+                        SystemView::Storage | SystemView::Files if self.wifi.offered => {
+                            SystemView::Wifi
+                        }
+                        SystemView::Storage | SystemView::Files => SystemView::Overview,
+                        SystemView::Wifi => SystemView::Overview,
                     };
                     if self.system_view == SystemView::Models {
                         self.refresh_models();
                     } else if self.system_view == SystemView::Storage {
                         self.refresh_storage();
+                    } else if self.system_view == SystemView::Files {
+                        self.files_entered();
                     }
                     self.system_scroll = 0;
                     self.dirty_full = true;
@@ -4344,12 +4973,14 @@ impl App {
                 UiAction::ScrollUp => {
                     if self.config_selected > 0 {
                         self.config_selected -= 1;
+                        self.config_follow = true;
                         self.dirty_full = true;
                     }
                 }
                 UiAction::ScrollDown => {
                     if self.config_selected + 1 < screens::config::ROWS.len() {
                         self.config_selected += 1;
+                        self.config_follow = true;
                         self.dirty_full = true;
                     }
                 }
@@ -4367,10 +4998,12 @@ impl App {
                 }
                 UiAction::CursorHome => {
                     self.config_selected = 0;
+                    self.config_follow = true;
                     self.dirty_full = true;
                 }
                 UiAction::CursorEnd => {
                     self.config_selected = screens::config::ROWS.len() - 1;
+                    self.config_follow = true;
                     self.dirty_full = true;
                 }
                 _ => {}
@@ -4438,6 +5071,14 @@ impl App {
         between_layers: &mut dyn FnMut(&mut G, Option<Rect>) -> StepSignal,
     ) {
         self.now_ns = now_ns;
+        self.camera_tick(now_ns);
+        self.poll_files();
+        self.tick_wifi();
+        self.advance_verify();
+        self.advance_load();
+        let keep = self.screen_must_stay();
+        self.screen_idle
+            .update(now_ns, self.settings.screen_minutes, keep);
         let sec = now_ns / 1_000_000_000;
         if sec != self.last_clock_sec {
             self.last_clock_sec = sec;
@@ -4455,6 +5096,16 @@ impl App {
         if self.thermal_prompt_queued && self.thermal_cooldown_remaining_ns(now_ns) == 0 {
             self.thermal_prompt_queued = false;
             self.submit_prompt();
+            self.put_back();
+            self.mark_prompt();
+        }
+        if self.speech_wanted
+            && !self.thermal_prompt_queued
+            && self.thermal_cooldown_remaining_ns(now_ns) == 0
+        {
+            self.speech_wanted = false;
+            // Why not is in the log.
+            let _ = self.web_speak();
         }
         if let Some(armed) = self.confirm.armed() {
             if self.confirm.poll(now_ns) {
@@ -4473,7 +5124,7 @@ impl App {
             }
         }
         // Virtual keyboard Backspace auto-repeat.
-        if self.screen == Screen::Chat && !self.keyboard_hidden && !self.physical_keyboard {
+        if self.keyboard_in_use() && !self.keyboard_hidden && !self.physical_keyboard {
             let repeat = self.keyboard.as_mut().and_then(|kb| kb.tick(now_ns));
             if let Some(action) = repeat {
                 if let Some(kb) = self.keyboard.as_ref() {
@@ -4509,7 +5160,8 @@ impl App {
             self.flush_config();
         }
         let before_stats = self.stats;
-        let was_active = self.engine_active;
+        self.api_poll();
+        let was_active = self.is_generating();
         if was_active {
             before_step(gate, self);
         }
@@ -4539,6 +5191,10 @@ impl App {
             } else {
                 self.engine_active = false;
             }
+        } else if self.job_holds() {
+            self.job_step(now_ns, &mut || between_layers(gate, None));
+        } else if self.api_holds() {
+            self.api_step(now_ns, &mut || between_layers(gate, None));
         } else if matches!(self.bench_status, BenchStatus::Running { .. }) {
             self.step_bench(now_ns, &mut || between_layers(gate, None) != StepSignal::Go);
         }
@@ -4550,7 +5206,7 @@ impl App {
                 self.mark_system_if_changed();
             }
         }
-        let just_finished = was_active && !self.engine_active;
+        let just_finished = was_active && !self.is_generating();
         if just_finished {
             // Record one measured history sample at generation end even when
             // the interval elapsed during a short turn.
@@ -4604,15 +5260,30 @@ impl App {
 
     /// Renders dirty regions into `fb`, presenting each dirty rect separately.
     pub fn render(&mut self, fb: &mut dyn Framebuffer) {
+        // Dimmed or black, the picture is left as it is: nothing on it is
+        // needed, and drawing would light it again.
+        let level = self.screen_idle.level();
+        if level != ScreenLevel::Normal {
+            self.last_present_count = usize::from(level != self.screen_shown);
+            if level != self.screen_shown {
+                power::shade(fb, level);
+                self.screen_shown = level;
+            }
+            return;
+        }
+        if core::mem::take(&mut self.screen_shown) != ScreenLevel::Normal {
+            self.dirty_full = true;
+        }
         self.refresh_stats();
         let info = fb.info();
         let theme = self.theme();
         let is_chat = self.screen == Screen::Chat;
+        let live = self.camera_open();
         let mut opts = LayoutOptions {
             composer_rows: 1,
             telemetry_expanded: is_chat && self.telemetry_expanded,
             split_pane: is_chat && self.settings.split_pane,
-            keyboard_visible: is_chat && !self.keyboard_hidden,
+            keyboard_visible: (is_chat && !live || self.wifi_typing()) && !self.keyboard_hidden,
             physical_keyboard: self.physical_keyboard,
             min_touch_target_px: None,
             dpi: self.cfg.dpi,
@@ -4760,6 +5431,8 @@ mod tests {
         reset: usize,
         cancel: usize,
         set_sampler: usize,
+        park: usize,
+        forget: usize,
     }
 
     #[derive(Default)]
@@ -4802,6 +5475,11 @@ mod tests {
         cancel_outcome: CancelOutcome,
         start_error: Option<EngineError>,
         computing_on: Option<&'static str>,
+        /// Whether it takes pictures, and the sizes it was given.
+        sees: Option<bool>,
+        given: Rc<RefCell<Vec<(usize, usize)>>>,
+        /// Workers it has, if fewer than the device has cores.
+        pool: Option<usize>,
         committed_ctx: usize,
         /// A step of several layer groups that each take this long on this
         /// clock, with the between-layers question after each.
@@ -4846,6 +5524,9 @@ mod tests {
                 reading: Rc::default(),
                 chat: Vec::new(),
                 committed_ctx: 0,
+                sees: None,
+                given: Rc::default(),
+                pool: None,
             }
         }
     }
@@ -4863,6 +5544,34 @@ mod tests {
                 return Err(EngineError::ContextExhausted);
             }
             Ok(())
+        }
+
+        fn max_workers(&self) -> Option<usize> {
+            self.pool
+        }
+
+        fn sees(&self) -> Option<bool> {
+            self.sees
+        }
+
+        fn start_with(
+            &mut self,
+            media: crate::engine::Media,
+            prompt: &str,
+            now_ns: u64,
+        ) -> Result<(), EngineError> {
+            if let crate::engine::Media::Picture(p) = media {
+                self.given.borrow_mut().push((p.width, p.height));
+            }
+            self.start(prompt, now_ns)
+        }
+
+        fn park_chat(&mut self) {
+            self.counts.borrow_mut().park += 1;
+        }
+
+        fn forget_chats(&mut self) {
+            self.counts.borrow_mut().forget += 1;
         }
 
         fn restore_chat(&mut self, tokens: &ChatTokens) -> Result<(), EngineError> {
@@ -4996,6 +5705,9 @@ mod tests {
             }
             if self.force_oom {
                 return Err(ReconfigError::OutOfMemory);
+            }
+            if self.pool.is_some_and(|pool| next.workers > pool) {
+                return Err(ReconfigError::Invalid("workers"));
             }
             if next.context_len < self.history_tokens {
                 return Err(ReconfigError::WouldDiscardHistory);
@@ -6857,6 +7569,57 @@ mod tests {
         (app, fb, at)
     }
 
+    #[test]
+    fn a_finger_reaches_every_setting_and_a_key_brings_its_row_back() {
+        let last = crate::screens::config::ROWS.len() - 1;
+        for (w, h) in [(1024, 768), (1080, 2400), (2400, 1080)] {
+            let mut app = make_app(FakeEngine::new(&["ok"]));
+            let mut fb = MemFb::new(w, h);
+            app.navigate(Screen::Config);
+            app.tick(1_000_000_000);
+            app.render(&mut fb);
+            let shown = |app: &App| -> Vec<usize> {
+                let rows = app.hits.iter().filter_map(|h| match h.action {
+                    HitAction::ConfigSelect(index) => Some(index),
+                    _ => None,
+                });
+                rows.collect()
+            };
+            assert_eq!(shown(&app)[0], 0);
+            let drag = |app: &mut App, fb: &mut MemFb, dy| {
+                let at = (w / 2, h / 2);
+                app.on_gesture(Gesture::Drag {
+                    x: at.0,
+                    y: at.1,
+                    dx: 0,
+                    dy,
+                });
+                app.on_gesture(Gesture::DragEnd);
+                app.render(fb);
+            };
+            // Far past the end: the last row is shown, and the way back is not
+            // longer for it.
+            for _ in 0..20 {
+                drag(&mut app, &mut fb, -(h as i32) / 2);
+            }
+            let end = shown(&app);
+            assert_eq!(end.last(), Some(&last), "{w}x{h}");
+            assert_eq!(app.config_selected, 0, "a drag selects nothing");
+            for _ in 0..last {
+                let row = app.last_layout.unwrap().row_height() as i32;
+                drag(&mut app, &mut fb, row);
+            }
+            assert_eq!(shown(&app)[0], 0, "{w}x{h}");
+            // A key moves the selection, and the list with it.
+            app.on_action(UiAction::CursorEnd);
+            app.render(&mut fb);
+            assert_eq!(shown(&app).last(), Some(&last));
+            app.on_action(UiAction::CursorHome);
+            app.render(&mut fb);
+            assert_eq!(shown(&app)[0], 0);
+        }
+    }
+
     fn tap(app: &mut App, at: (u32, u32)) {
         app.on_gesture(Gesture::Tap { x: at.0, y: at.1 });
     }
@@ -7468,7 +8231,15 @@ mod tests {
         inspect_error: Option<ModelHostError>,
         verify_error: Option<ModelHostError>,
         select_error: Option<ModelHostError>,
+        /// The one id whose select fails, with a host that goes back.
+        refused: Option<usize>,
         verify_mismatch: bool,
+        /// Steps a verification takes before it is done.
+        verify_steps: u64,
+        verify_cancels: usize,
+        /// Steps a load takes before `select` may be called.
+        load_steps: u64,
+        load_cancels: usize,
         disk_available: bool,
         note: Option<String>,
         select_calls: usize,
@@ -7494,7 +8265,12 @@ mod tests {
                 inspect_error: None,
                 verify_error: None,
                 select_error: None,
+                refused: None,
                 verify_mismatch: false,
+                verify_steps: 0,
+                verify_cancels: 0,
+                load_steps: 0,
+                load_cancels: 0,
                 disk_available: true,
                 note: None,
                 select_calls: 0,
@@ -7517,6 +8293,10 @@ mod tests {
     }
 
     impl ModelHost for FakeModelHost {
+        fn restores_previous(&self) -> bool {
+            self.state.borrow().refused.is_some()
+        }
+
         fn list(&mut self) -> Result<ModelListing, ModelHostError> {
             let st = self.state.borrow();
             if let Some(err) = &st.list_error {
@@ -7586,6 +8366,42 @@ mod tests {
             })
         }
 
+        fn load_step(
+            &mut self,
+            _id: usize,
+            _config: &SelectConfig,
+        ) -> Result<LoadStep, ModelHostError> {
+            let mut st = self.state.borrow_mut();
+            if st.load_steps == 0 {
+                return Ok(LoadStep::Ready);
+            }
+            st.load_steps -= 1;
+            Ok(LoadStep::Working {
+                done: 10 - st.load_steps,
+                total: 10,
+            })
+        }
+
+        fn load_cancel(&mut self) {
+            self.state.borrow_mut().load_cancels += 1;
+        }
+
+        fn verify_step(&mut self, id: usize) -> Result<VerifyStep, ModelHostError> {
+            let left = self.state.borrow().verify_steps;
+            if left == 0 {
+                return self.verify(id).map(VerifyStep::Done);
+            }
+            self.state.borrow_mut().verify_steps -= 1;
+            Ok(VerifyStep::Working {
+                done: 10 - left,
+                total: 10,
+            })
+        }
+
+        fn verify_cancel(&mut self) {
+            self.state.borrow_mut().verify_cancels += 1;
+        }
+
         fn verify(&mut self, id: usize) -> Result<IntegrityState, ModelHostError> {
             let mut st = self.state.borrow_mut();
             if let Some(err) = &st.verify_error {
@@ -7621,6 +8437,9 @@ mod tests {
             if let Some(err) = &st.select_error {
                 return Err(err.clone());
             }
+            if st.refused == Some(id) {
+                return Err(ModelHostError::new(ModelErrorKind::OutOfBudget, "too big"));
+            }
             let entry = st
                 .entries
                 .iter()
@@ -7651,6 +8470,132 @@ mod tests {
         fn profile_snapshot(&mut self) -> ProfileSnapshot {
             self.state.borrow().profile.unwrap_or_default()
         }
+    }
+
+    #[test]
+    fn a_model_comes_in_a_step_a_tick_and_can_be_cancelled() {
+        let state = Rc::new(RefCell::new(FakeHostState::default()));
+        let mut app = make_app(FakeEngine::new(&["old"]));
+        app.cfg.model_host = Some(Box::new(FakeModelHost::new(state.clone())));
+        app.refresh_models();
+        let first = app.models_listing().unwrap().entries[0].model_id.clone();
+        let second = app.models_listing().unwrap().entries[1].model_id.clone();
+        app.model_selected = 0;
+        app.confirm_model_select();
+        assert_eq!(app.selected_model_id(), first);
+        let selects = state.borrow().select_calls;
+
+        state.borrow_mut().load_steps = 3;
+        app.model_selected = 1;
+        app.confirm_model_select();
+        assert!(app.is_loading() && app.is_working() && !app.is_model_ready());
+        assert!(app.model_notice.as_deref().unwrap().contains("loading"));
+        // Nothing is sent, verified or listed meanwhile.
+        app.chat.prompt = "hi".chars().collect();
+        app.submit_prompt();
+        assert!(!app.is_generating());
+        app.verify_selected_model();
+        app.refresh_models();
+        app.tick(1);
+        app.tick(2);
+        assert_eq!(state.borrow().select_calls, selects);
+        app.tick(3);
+        assert!(!app.is_loading() && app.is_model_ready());
+        assert_eq!(app.selected_model_id(), second);
+
+        // Cancelled: the model before comes back, itself in steps.
+        state.borrow_mut().load_steps = 3;
+        app.model_selected = 0;
+        app.confirm_model_select();
+        state.borrow_mut().load_steps = 2;
+        app.on_action(UiAction::Cancel);
+        assert_eq!(state.borrow().load_cancels, 1);
+        assert!(app.is_loading());
+        app.tick(4);
+        app.tick(5);
+        assert!(!app.is_loading() && app.is_model_ready());
+        assert_eq!(app.selected_model_id(), second);
+        assert!(app.model_error().unwrap().contains("cancelled"));
+
+        // Cancelled twice, or a restart: nothing is loaded in its place.
+        state.borrow_mut().load_steps = 3;
+        app.model_selected = 0;
+        app.confirm_model_select();
+        app.prepare_end();
+        assert!(!app.is_loading() && !app.is_model_ready());
+    }
+
+    #[test]
+    fn a_long_verification_goes_a_step_a_tick_and_can_be_cancelled() {
+        let state = Rc::new(RefCell::new(FakeHostState::default()));
+        let mut app = make_app(FakeEngine::new(&["old"]));
+        app.cfg.model_host = Some(Box::new(FakeModelHost::new(state.clone())));
+        app.refresh_models();
+        app.model_selected = 0;
+
+        state.borrow_mut().verify_steps = 3;
+        app.verify_selected_model();
+        assert!(app.model_notice.as_deref().unwrap().ends_with("70%"));
+        app.tick(1);
+        assert!(app.model_notice.as_deref().unwrap().ends_with("80%"));
+        app.tick(2);
+        app.tick(3);
+        assert!(app.verifying.is_none());
+        assert!(app.model_debug_status().contains("integrity=verified"));
+
+        // The button a second time: given up, and no further step.
+        state.borrow_mut().verify_steps = 3;
+        app.verify_selected_model();
+        app.verify_selected_model();
+        assert!(app.verifying.is_none());
+        assert_eq!(state.borrow().verify_cancels, 1);
+        app.tick(4);
+        assert_eq!(state.borrow().verify_steps, 2);
+        assert!(app.model_notice.as_deref().unwrap().ends_with("cancelled"));
+
+        // A selection ends one under way too.
+        app.verify_selected_model();
+        app.confirm_model_select();
+        assert!(app.verifying.is_none());
+        assert_eq!(state.borrow().verify_cancels, 2);
+    }
+
+    #[test]
+    fn a_model_that_will_not_load_gives_the_one_before_back() {
+        let state = Rc::new(RefCell::new(FakeHostState::default()));
+        let mut app = make_app(FakeEngine::new(&["old"]));
+        app.cfg.model_host = Some(Box::new(FakeModelHost::new(state.clone())));
+        app.refresh_models();
+        let other = app.models_listing().unwrap().entries[0].model_id.clone();
+        app.model_selected = 0;
+        app.confirm_model_select();
+        assert_eq!(app.selected_model_id(), other);
+
+        state.borrow_mut().refused = Some(1);
+        app.model_selected = 1;
+        app.confirm_model_select();
+        assert!(app.is_model_ready());
+        assert_eq!(app.selected_model_id(), other);
+        let said = app.model_error().unwrap();
+        assert!(said.contains("too big"), "{said}");
+        assert!(said.ends_with("is loaded again."), "{said}");
+        assert_eq!(app.model_selected, 0);
+    }
+
+    #[test]
+    fn the_web_page_may_load_a_model_that_came_after_the_list() {
+        let state = Rc::new(RefCell::new(FakeHostState::default()));
+        let mut app = make_app(FakeEngine::new(&["old"]));
+        app.cfg.model_host = Some(Box::new(FakeModelHost::new(state.clone())));
+        app.refresh_models();
+        let mut late = fake_entries()[0].clone();
+        late.id = 77;
+        late.model_id = String::from("files:late.gguf");
+        state.borrow_mut().entries.push(late);
+        assert_eq!(app.web_may_load("files:late.gguf"), Ok(()));
+        app.web_model("files:late.gguf");
+        assert_eq!(app.selected_model_id(), "files:late.gguf");
+        assert!(app.web_may_load("files:none.gguf").is_err());
     }
 
     #[test]
@@ -8221,6 +9166,21 @@ mod tests {
         assert!(reboot.chat.grid.row_text(2).contains("disk reply"));
         assert_eq!(reboot.persist_error(), None);
 
+        // The same model after a boot with another `bmllm.kv=`: the facts
+        // shown are the loaded model's, not the saved ones. Without loaded
+        // facts the saved ones are shown.
+        for (loaded, shown) in [(Some("Q4_0 KV F16"), "Q4_0 KV F16"), (None, "Q4_0")] {
+            let again_store = store.clone();
+            let mut again = make_app_with(FakeEngine::new(&[]), move |cfg| {
+                cfg.model_name = String::from("smollm2.gguf");
+                cfg.model_id = String::from("models/smollm2.gguf");
+                cfg.model_quant = loaded.map(String::from);
+                cfg.store_host = Some(Box::new(MemHost { store: again_store }));
+            });
+            again.tick(now);
+            assert_eq!(again.model_quant_display(), shown);
+        }
+
         // An explicit boot model (e.g. bmllm.model=) overrides the persisted
         // selection; the persisted record is still reported as not active.
         let override_store = store.clone();
@@ -8505,6 +9465,22 @@ mod tests {
         (app, fb)
     }
 
+    #[test]
+    fn a_warning_from_the_host_is_a_line_of_the_chat() {
+        let (mut app, mut fb) = history_app(&["ok"]);
+        app.warn("model file changed: models/a.gguf");
+        app.render(&mut fb);
+        assert_eq!(
+            app.debug_chat_lines().last(),
+            Some("model file changed: models/a.gguf")
+        );
+        assert!(app
+            .chat
+            .lines
+            .last()
+            .is_some_and(|l| l.role == ChatRole::Warning));
+    }
+
     fn say(app: &mut App, text: &str) {
         type_line(app, text);
         for _ in 0..20 {
@@ -8523,6 +9499,42 @@ mod tests {
         let at = json.find(&format!("\"{name}\":")).expect(name) + name.len() + 3;
         let rest = json[at..].trim_start_matches('"');
         &rest[..rest.find(['"', ',', '}']).unwrap()]
+    }
+
+    #[test]
+    fn a_question_dropped_while_it_waits_leaves_nothing_behind() {
+        use crate::engine::{Media, Picture};
+        let picture = |n: u8| {
+            Media::Picture(Picture {
+                width: 1,
+                height: 1,
+                rgb: vec![n; 3],
+            })
+        };
+        let (mut app, _fb) = history_app(&["a", "b", "c"]);
+        for ch in "typed".chars() {
+            app.on_action(UiAction::Insert(ch));
+        }
+        // A picture taken on the phone waits for the phone's question.
+        app.media = Some(picture(1));
+        app.thermal_cooldown_until_ns = Some(app.now_ns + 60_000_000_000);
+        assert_eq!(app.web_send("from the page", None), Ok(()));
+        assert!(app.thermal_prompt_queued() && app.media.is_none());
+        assert!(app.web_cooling() && !app.web_unsaid());
+        // What came with a question goes when it is dropped.
+        app.media = Some(picture(2));
+        app.on_action(UiAction::Cancel);
+        assert!(!app.thermal_prompt_queued());
+        assert_eq!(app.chat.prompt.iter().collect::<String>(), "typed");
+        assert!(matches!(&app.media, Some(Media::Picture(p)) if p.rgb == [1, 1, 1]));
+        // Sent after the pause: the composer is as it was, the picture too.
+        assert_eq!(app.web_send("once more", None), Ok(()));
+        let later = app.now_ns + 61_000_000_000;
+        app.tick(later);
+        assert!(!app.thermal_prompt_queued());
+        assert_eq!(app.chat.prompt.iter().collect::<String>(), "typed");
+        assert!(app.media.is_some());
+        assert!(app.chat.lines.iter().any(|l| l.text == "> once more"));
     }
 
     #[test]
@@ -8580,6 +9592,25 @@ mod tests {
         assert_eq!(app.web_open(id + 7), Err("That chat could not be read."));
         assert_eq!(app.web_open(id), Ok(()));
         assert!(app.web_chat(4, 0, 0).contains("from the page"));
+        // A name of its own, in the list and in the export.
+        assert_eq!(app.web_rename(id, "  Zoë's 猫 "), Ok(()));
+        assert!(app.web_chats().contains(r#""title":"Zoë's 猫""#));
+        let (title, text) = app.web_export(id).unwrap();
+        assert_eq!(title, "Zoë's 猫");
+        assert!(
+            text.starts_with("Zoë's 猫\n") && text.contains("from the page"),
+            "{text}"
+        );
+        for bad in ["two\nlines", &"x".repeat(121)] {
+            assert_eq!(
+                app.web_rename(id, bad),
+                Err("A name is one line of at most 120 bytes.")
+            );
+        }
+        assert_eq!(app.web_rename(id + 7, "a"), Err("There is no such chat."));
+        assert_eq!(app.web_export(id + 7), Err("There is no such chat."));
+        assert_eq!(app.web_rename(id, ""), Ok(()));
+        assert_eq!(app.web_export(id).unwrap().0, "from the page");
         assert_eq!(
             app.web_send("/clear", None),
             Err("Commands work on the phone only.")
@@ -8620,6 +9651,35 @@ mod tests {
         app.navigate(Screen::History);
         assert_eq!(app.chats()[0].id, 1, "changed last");
         assert_eq!(app.chats()[0].messages, 6);
+    }
+
+    #[test]
+    fn a_chat_is_parked_when_left_but_not_when_cleared_or_deleted() {
+        let (mut app, mut fb) = history_app(&["one"]);
+        let counts = |app: &Harness| {
+            let counts = app.counts.borrow();
+            (counts.park, counts.forget)
+        };
+        app.new_conversation();
+        assert_eq!(counts(&app), (0, 0), "nothing to keep");
+        say(&mut app, "first");
+        app.new_conversation();
+        assert_eq!(counts(&app), (1, 0));
+        // Only looked at: the model has not read it.
+        app.open_chat(1);
+        app.new_conversation();
+        assert_eq!(counts(&app), (1, 0));
+        say(&mut app, "second");
+        app.clear_conversation();
+        assert_eq!(counts(&app), (1, 0));
+        say(&mut app, "third");
+        app.navigate(Screen::History);
+        let id = app.current_conversation_id().unwrap();
+        for _ in 0..2 {
+            app.render(&mut fb);
+            assert!(tap_hit(&mut app, HitAction::HistoryDelete(id)));
+        }
+        assert_eq!(counts(&app), (1, 1));
     }
 
     #[test]
@@ -8919,5 +9979,172 @@ mod tests {
         let rebuilt: Vec<_> = (0..6).map(|r| app.chat.grid.row_text(r)).collect();
         assert_eq!(streamed, rebuilt);
         app.render(&mut fb);
+    }
+
+    mod api;
+    mod camera;
+    mod files;
+    mod wifi;
+
+    // ----- power: screen blank, profiles, the end --------------------------
+
+    const MIN: u64 = 60_000_000_000;
+
+    fn touch(app: &mut App, router: &mut InputRouter, at: (u32, u32), now: u64) {
+        for phase in [TouchPhase::Down, TouchPhase::Up] {
+            let item = InputItem::Event(platform_api::InputEvent::Touch {
+                slot: 0,
+                phase,
+                x: at.0,
+                y: at.1,
+                t_ns: now,
+            });
+            router.dispatch(app, InputOrigin::Touchscreen, item, now);
+        }
+    }
+
+    fn picture_lit(fb: &MemFb) -> bool {
+        fb.buf.chunks_exact(4).any(|p| p[..3] != [0, 0, 0])
+    }
+
+    #[test]
+    fn the_screen_blanks_and_the_waking_touch_presses_no_button() {
+        let (mut app, mut fb, at) = config_context_plus();
+        let mut router = InputRouter::default();
+        app.settings.screen_minutes = 1;
+        let before = app.settings.context_len;
+        app.tick(2 * MIN);
+        app.render(&mut fb);
+        assert_eq!(app.screen_level(), ScreenLevel::Dim);
+        assert!(picture_lit(&fb));
+        app.tick(4 * MIN);
+        app.render(&mut fb);
+        assert_eq!(app.screen_level(), ScreenLevel::Blank);
+        assert!(!picture_lit(&fb));
+        // Left alone: nothing is drawn or presented again.
+        app.tick(5 * MIN);
+        app.render(&mut fb);
+        assert_eq!(app.last_present_count(), 0);
+
+        touch(&mut app, &mut router, at, 5 * MIN);
+        app.render(&mut fb);
+        assert_eq!(app.screen_level(), ScreenLevel::Normal);
+        assert!(picture_lit(&fb));
+        assert_eq!(app.settings.context_len, before);
+        // The next one is an ordinary touch.
+        touch(&mut app, &mut router, at, 5 * MIN + 1_000_000_000);
+        assert!(app.settings.context_len > before);
+    }
+
+    #[test]
+    fn a_warning_keeps_the_screen_lit_until_it_is_touched() {
+        let (mut app, mut fb, _) = config_context_plus();
+        app.settings.screen_minutes = 1;
+        app.note_reply_end("stopped: too warm");
+        app.tick(9 * MIN);
+        assert_eq!(app.screen_level(), ScreenLevel::Normal);
+        app.wake_screen(9 * MIN);
+        app.tick(11 * MIN);
+        app.render(&mut fb);
+        assert_eq!(app.screen_level(), ScreenLevel::Blank);
+        app.set_thermal_warning(Some(String::from("too warm")));
+        app.tick(12 * MIN);
+        app.render(&mut fb);
+        assert_eq!(app.screen_level(), ScreenLevel::Normal);
+        assert!(picture_lit(&fb));
+    }
+
+    #[test]
+    fn a_profile_sets_what_it_says_and_is_named() {
+        let mut app = make_app(FakeEngine::new(&["ok"]));
+        let pacing = app.settings.pacing_interval_s;
+        // The settings of a fresh start are the benchmark ones.
+        assert_eq!(app.power_profile(), Some(Profile::Benchmark));
+        app.adjust_setting(Setting::PowerProfile, 2);
+        assert_eq!(app.power_profile(), Some(Profile::Recovery));
+        app.adjust_setting(Setting::PowerProfile, 1);
+        assert_eq!(app.power_profile(), Some(Profile::BatterySaver));
+        assert_eq!(app.settings.screen_minutes, 1);
+        assert_eq!(app.settings.telemetry_refresh_ms, 2000);
+        assert_eq!(app.settings.pacing_interval_s, pacing);
+        app.adjust_setting(Setting::ScreenBlank, 1);
+        assert_eq!(app.settings.screen_minutes, 5);
+        assert_eq!(app.power_profile(), None);
+    }
+
+    /// The phone has eight cores and a pool of four.
+    #[test]
+    fn every_profile_is_taken_with_fewer_workers_than_cores() {
+        let mut engine = FakeEngine::new(&["ok"]);
+        engine.pool = Some(2);
+        let mut app = make_app(engine);
+        for (profile, workers) in [
+            (Profile::BatterySaver, 1),
+            (Profile::Balanced, 2),
+            (Profile::Performance, 2),
+            (Profile::Benchmark, 2),
+            (Profile::Recovery, 1),
+        ] {
+            while app.power_profile() != Some(profile) {
+                assert!(app.adjust_setting(Setting::PowerProfile, 1));
+            }
+            assert_eq!(app.settings.workers, workers, "{profile:?}");
+            let config = app.cfg.engine().unwrap().config().unwrap();
+            assert_eq!(config.workers, workers, "{profile:?}");
+        }
+        for _ in 0..4 {
+            app.adjust_setting(Setting::Workers, 1);
+        }
+        assert_eq!(app.settings.workers, 2);
+        assert!(!app.reconfig_status.as_ref().is_some_and(|s| s.error));
+    }
+
+    #[test]
+    fn getting_ready_to_restart_stops_the_reply_and_starts_nothing() {
+        let mut app = make_app(FakeEngine::new(&["a", "b", "c", "d"]));
+        app.tick(1_000_000_000);
+        app.chat.prompt = "hello".chars().collect();
+        app.submit_prompt();
+        assert!(app.is_generating());
+        app.prepare_end();
+        assert!(!app.is_generating());
+        app.chat.prompt = "again".chars().collect();
+        app.submit_prompt();
+        assert!(!app.is_generating());
+        // Power off that came back leaves the program usable.
+        app.end_failed("power off returned");
+        app.submit_prompt();
+        assert!(app.is_generating());
+    }
+
+    #[test]
+    fn power_off_is_offered_only_when_asked_for_and_takes_two_taps() {
+        let mut app = make_app(FakeEngine::new(&["ok"]));
+        let mut fb = MemFb::new(1080, 2400);
+        app.cfg.allow_reboot = true;
+        app.navigate(Screen::Config);
+        app.tick(1_000_000_000);
+        app.render(&mut fb);
+        assert!(!app.hits.iter().any(|h| h.action == HitAction::PowerOff));
+        app.cfg.allow_poweroff = true;
+        app.dirty_full = true;
+        app.render(&mut fb);
+        let rect = |app: &App, action| {
+            let hit = app.hits.iter().find(|h| h.action == action).unwrap();
+            hit.rect
+        };
+        let off = rect(&app, HitAction::PowerOff);
+        let reboot = rect(&app, HitAction::Reboot);
+        assert!(off.y != reboot.y);
+        let at = (off.x + off.w / 2, off.y + off.h / 2);
+        tap(&mut app, at);
+        assert_eq!(app.take_system_request(), None);
+        app.tick(2_000_000_000);
+        app.render(&mut fb);
+        tap(&mut app, at);
+        assert_eq!(
+            app.take_system_request(),
+            Some(crate::input::SystemRequest::PowerOff)
+        );
     }
 }

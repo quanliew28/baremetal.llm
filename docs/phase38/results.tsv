@@ -1,0 +1,100 @@
+PASS	new	0	p001		1 replies, 0 refused, 2 tokens, 1.5 s	calculator
+FAIL	new	0	p002	trusted test "p002": step 1: there is no button "4"	1 replies, 0 refused, 1 tokens, 1.5 s	tip
+FAIL	new	0	p003	trusted test "p003": step 1: there is no button "4"	1 replies, 0 refused, 1 tokens, 1.4 s	todo
+PASS	new	0	p004		1 replies, 0 refused, 2 tokens, 1.4 s	calculator
+PASS	new	0	p005		1 replies, 0 refused, 2 tokens, 1.5 s	stopwatch
+PASS	new	0	p006		1 replies, 0 refused, 2 tokens, 1.5 s	stopwatch
+PASS	new	0	p007		1 replies, 0 refused, 2 tokens, 1.5 s	stopwatch
+PASS	new	0	p008		1 replies, 0 refused, 2 tokens, 1.5 s	stopwatch
+PASS	new	0	p009		1 replies, 0 refused, 2 tokens, 1.5 s	countdown
+PASS	new	0	p010		1 replies, 0 refused, 2 tokens, 1.5 s	countdown
+PASS	new	0	p011		2 replies, 0 refused, 3 tokens, 3.2 s	countdown
+PASS	new	0	p012		1 replies, 0 refused, 2 tokens, 1.5 s	countdown
+PASS	new	0	p013		1 replies, 0 refused, 2 tokens, 1.5 s	converter
+PASS	new	0	p014		1 replies, 0 refused, 2 tokens, 2.0 s	converter
+PASS	new	0	p015		1 replies, 0 refused, 2 tokens, 1.7 s	converter
+PASS	new	0	p016		1 replies, 0 refused, 2 tokens, 1.8 s	converter
+PASS	new	0	p017		1 replies, 0 refused, 1 tokens, 1.5 s	notes
+PASS	new	0	p018		1 replies, 0 refused, 1 tokens, 1.6 s	notes
+PASS	new	0	p019		1 replies, 0 refused, 1 tokens, 1.5 s	notes
+FAIL	new	0	p020	trusted test "p020": step 1: there is no state "draft"	1 replies, 0 refused, 2 tokens, 1.1 s	countdown
+PASS	new	0	p021		1 replies, 0 refused, 1 tokens, 1.0 s	todo
+PASS	new	0	p022		1 replies, 0 refused, 1 tokens, 1.1 s	todo
+PASS	new	0	p023		1 replies, 0 refused, 1 tokens, 1.0 s	todo
+PASS	new	0	p024		1 replies, 0 refused, 1 tokens, 1.0 s	todo
+PASS	new	0	p025		1 replies, 0 refused, 1 tokens, 1.1 s	tip
+PASS	new	0	p026		1 replies, 0 refused, 1 tokens, 1.0 s	tip
+PASS	new	0	p027		1 replies, 0 refused, 1 tokens, 1.0 s	tip
+PASS	new	0	p028		1 replies, 0 refused, 1 tokens, 1.0 s	tip
+PASS	new	0	p029		1 replies, 0 refused, 1 tokens, 1.0 s	counter
+PASS	new	0	p030		1 replies, 0 refused, 1 tokens, 1.3 s	counter
+PASS	new	0	p031		1 replies, 0 refused, 1 tokens, 1.3 s	counter
+PASS	new	0	p032		1 replies, 0 refused, 1 tokens, 1.3 s	counter
+PASS	new	0	p033		1 replies, 0 refused, 1 tokens, 1.3 s	dice
+PASS	new	0	p034		1 replies, 0 refused, 1 tokens, 1.3 s	dice
+PASS	new	0	p035		1 replies, 0 refused, 1 tokens, 1.3 s	dice
+PASS	new	0	p036		1 replies, 0 refused, 1 tokens, 1.3 s	dice
+PASS	new	0	p037		1 replies, 0 refused, 1 tokens, 1.3 s	monitor
+PASS	new	0	p038		1 replies, 0 refused, 1 tokens, 1.4 s	monitor
+PASS	new	0	p039		1 replies, 0 refused, 1 tokens, 1.3 s	monitor
+PASS	new	0	p040		1 replies, 0 refused, 1 tokens, 1.2 s	monitor
+PASS	feature	0	p041		1 replies, 0 refused, 1 tokens, 1.7 s	counter +reset
+PASS	feature	0	p042		1 replies, 0 refused, 1 tokens, 1.8 s	counter +reset
+PASS	feature	0	p043		1 replies, 0 refused, 1 tokens, 1.8 s	counter +reset
+MORE	feature	0	p044		3 replies, 0 refused, 6 tokens, 3.2 s	counter +steps | button-size small
+PASS	feature	0	p045		1 replies, 0 refused, 1 tokens, 1.8 s	counter +steps
+MORE	feature	0	p046		3 replies, 0 refused, 6 tokens, 3.4 s	counter +steps | button-size large
+PASS	feature	0	p047		1 replies, 0 refused, 2 tokens, 1.8 s	counter +goal
+FAIL	feature	0	p048	trusted test "p048": step 1: there is no state "goal"	2 replies, 0 refused, 2 tokens, 3.3 s	counter +steps
+MORE	feature	0	p049		5 replies, 1 refused, 63 tokens, 6.0 s	counter +goal | new-button "Goal": count = count + 1
+PASS	feature	0	p050		7 replies, 4 refused, 144 tokens, 13.2 s	calculator +square
+PASS	feature	0	p051		1 replies, 0 refused, 1 tokens, 3.4 s	calculator +square
+PASS	feature	0	p052		1 replies, 0 refused, 1 tokens, 2.8 s	calculator +square
+PASS	feature	0	p053		1 replies, 0 refused, 2 tokens, 2.3 s	calculator +scientific
+PASS	feature	0	p054		1 replies, 0 refused, 2 tokens, 2.4 s	calculator +scientific
+MORE	feature	0	p055		2 replies, 0 refused, 3 tokens, 3.9 s	calculator +scientific +square
+PASS	feature	0	p056		1 replies, 0 refused, 1 tokens, 2.4 s	calculator +history
+PASS	feature	0	p057		1 replies, 0 refused, 1 tokens, 2.9 s	calculator +history
+PASS	feature	0	p058		1 replies, 0 refused, 1 tokens, 7.1 s	calculator +history
+PASS	feature	0	p059		1 replies, 0 refused, 1 tokens, 2.9 s	dice +clear
+PASS	feature	0	p060		1 replies, 0 refused, 1 tokens, 6.1 s	dice +clear
+PASS	feature	0	p061		1 replies, 0 refused, 1 tokens, 5.5 s	dice +clear
+FAIL	feature	0	p062	trusted test "p062": step 1: nothing takes that for "sides"	3 replies, 0 refused, 13 tokens, 10.8 s	dice | new-button "Twelve-sided die": sides = 12
+PASS	feature	0	p063		2 replies, 0 refused, 2 tokens, 8.5 s	dice +sides
+FAIL	feature	0	p064	trusted test "p064": step 1: nothing takes that for "sides"	3 replies, 0 refused, 14 tokens, 5.0 s	dice | new-button "Number of faces": sides = sides + 1
+PASS	feature	0	p065		1 replies, 0 refused, 1 tokens, 2.5 s	todo +progress
+PASS	feature	0	p066		1 replies, 0 refused, 1 tokens, 2.5 s	todo +progress
+PASS	feature	0	p067		1 replies, 0 refused, 1 tokens, 2.5 s	todo +progress
+PASS	feature	0	p068		1 replies, 0 refused, 1 tokens, 3.1 s	countdown +minutes
+MORE	feature	0	p069		3 replies, 0 refused, 6 tokens, 6.2 s	countdown +minutes | button-size small
+PASS	feature	0	p070		1 replies, 0 refused, 1 tokens, 3.2 s	countdown +minutes
+PASS	title	0	p071		0 replies, 0 refused, 0 tokens, 0.0 s	calculator | rename "Sums"
+PASS	title	0	p072		0 replies, 0 refused, 0 tokens, 0.0 s	stopwatch | rename "Track Day"
+PASS	title	0	p073		0 replies, 0 refused, 0 tokens, 0.0 s	countdown | rename "Tea Break"
+PASS	title	0	p074		0 replies, 0 refused, 0 tokens, 0.0 s	converter | rename "Measures"
+PASS	title	0	p075		0 replies, 0 refused, 0 tokens, 0.0 s	notes | rename "Field Notes"
+PASS	title	0	p076		3 replies, 0 refused, 7 tokens, 7.5 s	todo | rename "Weekend"
+MORE	title	0	p077		6 replies, 1 refused, 56 tokens, 17.6 s	tip | rename "Cafe" | new-button "Cafe": bill = bill + 1
+PASS	title	0	p078		0 replies, 0 refused, 0 tokens, 0.0 s	counter | rename "Inventory"
+PASS	title	0	p079		0 replies, 0 refused, 0 tokens, 0.0 s	dice | rename "Tabletop"
+FAIL	title	0	p080	the source has no app "Vital Signs"	2 replies, 0 refused, 8 tokens, 6.1 s	monitor | new-text top "Vital Signs"
+PASS	look	0	p081		0 replies, 0 refused, 0 tokens, 0.0 s	dice | size small | color red
+PASS	look	0	p082		0 replies, 0 refused, 0 tokens, 0.0 s	dice | size huge | color red
+PASS	look	0	p083		0 replies, 0 refused, 0 tokens, 0.0 s	stopwatch | size small | color green
+PASS	look	0	p084		0 replies, 0 refused, 0 tokens, 0.0 s	stopwatch | size huge | color green
+PASS	look	0	p085		0 replies, 0 refused, 0 tokens, 0.0 s	counter | size small | color yellow
+PASS	look	0	p086		0 replies, 0 refused, 0 tokens, 0.0 s	counter | size huge | color yellow
+PASS	look	0	p087		0 replies, 0 refused, 0 tokens, 0.0 s	notes | size small | color grey
+PASS	look	0	p088		0 replies, 0 refused, 0 tokens, 0.0 s	notes | size huge | color grey
+PASS	look	0	p089		0 replies, 0 refused, 0 tokens, 0.0 s	countdown | size small | color bright
+PASS	look	0	p090		0 replies, 0 refused, 0 tokens, 0.0 s	countdown | size huge | color bright
+FAIL	custom	0	p091	trusted test "p091": step 1: "people" is 2, not 4	2 replies, 0 refused, 3 tokens, 5.4 s	tip | text-size large
+PASS	custom	0	p092		2 replies, 0 refused, 7 tokens, 3.6 s	tip | start-value percent = 20
+FAIL	custom	0	p093	trusted test "p093": step 1: "amount" is 1, not 50	2 replies, 0 refused, 3 tokens, 2.9 s	converter | button-size large
+FAIL	custom	0	p094	trusted test "p094": step 1: "seconds" is 3, not 180	3 replies, 0 refused, 8 tokens, 5.8 s	countdown +minutes | start-value seconds = 3
+PASS	custom	0	p095		2 replies, 0 refused, 7 tokens, 3.1 s	counter | start-value count = 9
+FAIL	custom	0	p096	trusted test "p096": step 1: the view does not show "Ideas"	2 replies, 0 refused, 3 tokens, 2.9 s	notes | button-size large
+FAIL	custom	0	p097	the source has no text("Good luck"	4 replies, 1 refused, 61 tokens, 14.8 s	dice | new-button "Good luck": count = count + 1
+FAIL	custom	0	p098	trusted test "p098": step 1: there is no button "Mark"	2 replies, 0 refused, 5 tokens, 3.3 s	stopwatch | rename "Mark"
+FAIL	custom	0	p099	trusted test "p099": step 2: there is no button "Double"	1 replies, 0 refused, 1 tokens, 5.9 s	calculator +square
+PASS	custom	0	p100		4 replies, 1 refused, 61 tokens, 15.2 s	counter | new-button "Dozen": count = count + 12

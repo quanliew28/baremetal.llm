@@ -1,7 +1,12 @@
 //! Header inspection accepts GGUF K-quant tensor type ids 12/13/14 and marks
 //! `has_k_quant` so the estimator can add the conditional Q8_K scratch term.
 
+mod support;
+
+use inference_core::Model;
+use model_format::{Gguf, Limits, MetaValue};
 use model_store::{inspect_bytes, InspectLimits};
+use support::rewrite::rewrite;
 
 fn push_str(out: &mut Vec<u8>, s: &str) {
     out.extend_from_slice(&(s.len() as u64).to_le_bytes());
@@ -58,10 +63,51 @@ fn inspect_accepts_kquant_ids_12_13_14_and_flags_has_k_quant() {
         ("blk.0.c.weight", 14, 1, &q6),
     ]);
     let info = inspect_bytes(&bytes, &InspectLimits::default()).unwrap();
-    assert!(info.supported, "reason={:?}", info.unsupported_reason);
+    // The types are accepted; the file has no llama config, as `Model::load`
+    // would say.
+    assert!(!info.supported);
+    assert_eq!(info.unsupported_reason, Some("llama.embedding_length"));
     assert!(info.has_k_quant);
     assert_eq!(info.tensor_count, 3);
     assert_eq!(info.quant, "Q6_K");
+}
+
+/// The synthetic llama widened to 256 columns, its layer matrices in the
+/// three K-quant types: a whole model, so both `inspect` and the loader take it.
+#[test]
+fn inspect_supports_a_whole_kquant_llama() {
+    let wide = [
+        ("llama.embedding_length", MetaValue::U32(256)),
+        ("llama.feed_forward_length", MetaValue::U32(256)),
+    ];
+    let bytes = rewrite(&support::synthetic_model(), &wide, |tensors| {
+        for (i, t) in tensors.iter_mut().enumerate() {
+            for d in &mut t.dims {
+                *d = match *d {
+                    4 => 128,
+                    8 if t.name != "token_embd.weight" => 256,
+                    16 => 256,
+                    other => other,
+                };
+            }
+            if t.name == "token_embd.weight" {
+                t.dims[0] = 256;
+            }
+            let elems: u64 = t.dims.iter().product();
+            if t.dims.len() == 2 && t.name != "token_embd.weight" {
+                let (ty, block) = [(12, 144), (13, 176), (14, 210)][i % 3];
+                t.ty = ty;
+                t.data = vec![0; (elems / 256) as usize * block];
+            } else {
+                t.data = vec![0; elems as usize * 4];
+            }
+        }
+    });
+    let info = inspect_bytes(&bytes, &InspectLimits::default()).unwrap();
+    assert!(info.supported, "reason={:?}", info.unsupported_reason);
+    assert!(info.has_k_quant);
+    let gguf = Gguf::parse(&bytes, &Limits::default()).unwrap();
+    Model::load(&gguf).unwrap();
 }
 
 #[test]

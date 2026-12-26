@@ -1,0 +1,17 @@
+# POCO F3, 2026-12-25 08:18, bmllm.battery=probe, kernel at 8373269e, started from memory
+# Android two minutes before: capacity 100, voltage_now 4401844, current_now 2929, status Full, usb online 1
+BMLLM: battery stage1 reading the arbiter (first access)
+BMLLM: battery stage1 arbiter version=0x50010000
+BMLLM: battery stage1 sid=2 periph=0x01 apid=206 owner_ee=4 map=0x01020100
+BMLLM: battery stage1 sid=2 periph=0x40 apid=47 owner_ee=0 map=0x01024000
+BMLLM: battery stage1 sid=2 periph=0x41 apid=48 owner_ee=0 map=0x01024100
+BMLLM: battery stage1 sid=2 periph=0x42 apid=49 owner_ee=0 map=0x01024200
+BMLLM: battery stage1 sid=2 periph=0x10 apid=30 owner_ee=0 map=0x01021000
+BMLLM: battery stage1 sid=2 periph=0x13 apid=33 owner_ee=0 map=0x01021300
+BMLLM: battery stage1 sid=2 periph=0x14 apid=34 owner_ee=0 map=0x01021400
+BMLLM: battery stage1 rev2=0x00 rev3=0x00 rev4=0x02 type=0x51 subtype=0x20 match
+BMLLM: battery stage2 soc_raw=255 copy=255 percent=100
+BMLLM: battery stage3 vbatt_raw=36056 copy=36056 uv=4401355
+BMLLM: battery stage3 ibatt_raw=0 copy=0 ua=0
+BMLLM: battery stage3 charger=0x45 state=5 usb_sts=0x10 usb=1 dc_sts=0x26 dc=0 batt_missing=0
+BMLLM: battery probe done

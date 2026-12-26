@@ -758,3 +758,114 @@ The crate is not in the public source snapshot.
   Linux-syscall-note).
 - `tools/adreno-compiler/artifacts`: our own kernels, compiled with Mesa.
 - Qualcomm's and Xiaomi's GPU firmware is not distributed. Images that hold it must not be shared.
+
+## HTTPS (2026-12-25)
+
+- `crates/net-tls` uses `rustls`, `ring`, `rustls-webpki`, `x25519-dalek` and `webpki-roots` from crates.io; versions, licences
+  and the reasons: `docs/phase36/HTTPS.md`. ISC, BSD-3-Clause and CDLA-Permissive-2.0 were added to `deny.toml`.
+- `crates/net-tls/ring-asm`: assembly files of `ring` 0.17.14, unchanged, because its build leaves them out where there is no
+  operating system. Its licence files are beside them, and a test compares the version.
+- The root certificates are Mozilla's list as `webpki-roots` packs it. A release that contains them must carry the text of
+  CDLA-Permissive-2.0.
+
+## Hardware random generator (2026-12-25)
+
+- `drivers/sm8250/src/rng.rs`: registers and the clock's vote bit from Linux v6.12 (`drivers/crypto/qcom-rng.c`,
+  `drivers/clk/qcom/gcc-sm8250.c`, GPL-2.0), read as documentation and not copied, and the phone's device tree.
+
+## The phone's microphone and loudspeaker (2026-12-25)
+
+- `drivers/audio`, `platform/alioth/src/audio.rs`: our own code. Addresses, register values, order and timing read as facts
+  from HakiOS (`xiongnemo/hakios-alioth`: `hakios.mic.c`, `hakios.speaker.c`, `hakios.sound.c`; the files state no licence;
+  no code or comment copied): SoundWire master and codec set-up, TX macro decimator, LPASS pins, I2C timing, CS35L41 order,
+  mute bit, clock and port settings.
+- CS35L41 register names, the revision B2 errata and the volume and gain fields: Linux v6.12 `include/sound/cs35l41.h`,
+  `sound/soc/codecs/cs35l41.c`, `cs35l41-lib.c` (GPL-2.0), read as documentation and not copied.
+- Pins, addresses of the amplifiers, mic bias, SoundWire version and device id: the phone's device tree.
+- Nothing from the phone's own amplifier files is in the repository.
+## Audio DSP (2026-12-25)
+
+`crates/lpass-dsp`, `platform/alioth/src/adsp.rs`. No code or comments were copied; the facts:
+
+- HakiOS for alioth (`hakios.adsp.c`, the APR part of `hakios.sound.c`, the capture part of `hakios.mic.c`; no licence
+  stated): the order of the start and stop, shared memory items, SMP2P bits, GLINK commands and intents, the AOSS mailbox
+  words and messages, secure call numbers, APR header, AFE/ADM/ASM opcodes, payload layouts, ports and clocks, the SMMU
+  register setup. Many of these layouts are also Linux's (GPL-2.0); no Linux source was opened for them here.
+- The phone's device tree: the DSP's and shared memory's regions, IPCC, AOSS, the lock, SMMU base and stream, rail levels.
+## Internal cameras (2026-12-25)
+
+- `drivers/camera`, `platform/alioth/src/camera.rs`, `tools/phase37/camtable.py`: our own code. Facts (register addresses
+  and values, order and timing, the module files' layout) read from HakiOS for this phone (`xiongnemo/hakios-alioth`, commit
+  `86cf98b`; the files state no licence): `hakios.camera.c`, `userland/src/camera_isp.c`, `tools/alioth-camsensor.py`,
+  `tools/umi-camsensor-v2.py`, `tools/alioth-camtuning.py`. No code or comments were copied. Pins, addresses and voltages
+  were checked against the phone's device tree.
+- The sensors' register tables come from files of the phone's own Android. Neither those files nor tables made from them
+  are in the repository or may be shared.
+
+## Wi-Fi: licence of the ported parts
+
+`docs/licenses/ATH11K-BSD-3-CLAUSE-CLEAR.txt`: the text of `LICENSES/preferred/BSD-3-Clause-Clear` of Linux v6.12,
+retrieved from `github.com/torvalds/linux` at tag `v6.12` (2026-12-25), with the copyright lines of the ported files.
+It has to go with every copy, source or boot image, and into the public export.
+
+## Wi-Fi: firmware start (2026-12-25)
+
+`drivers/qca6390/src/{mhi,qrtr,wlfw,start}.rs`.
+
+- Ported from Linux v6.12 `drivers/net/wireless/ath/ath11k` (BSD-3-Clause-Clear, notices kept in the files):
+  `mhi/reset.rs` (global reset, `pci.c`, `mhi.c`, `hw.c`'s two register addresses) and `wlfw.rs` (messages, item tags,
+  order, copy engine and service tables, `qmi.c`, `qmi.h`, `hw.c`). The MHI channel and event ring tables are `mhi.c`'s.
+- MHI registers, ring and context formats, BHI and BHIE order: Linux v6.12 `drivers/bus/mhi` (GPL-2.0), read as
+  documentation and written anew; no code or comment copied.
+- QRTR packet formats and flow control: Linux v6.12 `net/qrtr`, `include/uapi/linux/qrtr.h` (GPL-2.0 or BSD-3-Clause
+  for `ns.c`), facts only.
+- HakiOS for alioth (`umi_mhi.c`, `umi_pcie.c`, `umi_wifi.c`; no code copied): the cold chip's register values, what was
+  seen to work, the unanswered mode "off".
+- `docs/wifi/ANDROID-REFERENCE.md`: order, sizes and types seen on this phone under Android.
+## Wi-Fi link (2026-12-25)
+
+- `drivers/qca6390/src/pcie.rs` and `pcie/`, `platform/alioth/src/wifi.rs`, `kernel/src/wifi.rs`: our own code. The
+  table of which fact came from where is in `docs/wifi/LINK.md`.
+- The phone's device tree: supplies, pins, PHY writes (`qcom,phy-sequence`), SMMU streams, PCIe addresses.
+- The phone's own Android boot log (`docs/wifi/ANDROID-REFERENCE.md`).
+- HakiOS for this phone (`xiongnemo/hakios-alioth`, `overlays/xnu/files/bsd/dev/umi_pcie.c`, `umi_rpmh.c`): registers,
+  values and order, facts only; written anew.
+- Linux v6.12 `ath11k` (`pci.c`, `pcic.c`, BSD-3-Clause-Clear): the BAR window and two chip registers. No code ported.
+## Wi-Fi station (2026-12-25)
+
+- `crates/wlan`: our own code. Frame, element and handshake formats from IEEE 802.11 as facts; no Linux, hostap or HakiOS
+  code was copied. Test vectors (IEEE 802.11 annex J, RFC 3394, RFC 4493): the numbers as printed in hostap's
+  `common_module_tests.c` and `crypto_module_tests.c` and in RFC 4493. Cryptography: RustCrypto crates (MIT or
+  Apache-2.0) and `subtle` (BSD-3-Clause).
+
+## Wi-Fi: rings, copy engines, HTC and WMI (2026-12-25)
+
+`drivers/qca6390/src/{hal,ce,htc,wmi}.rs` and `hal/`, `wmi/`.
+
+- Ported from Linux v6.12 `drivers/net/wireless/ath/ath11k` (BSD-3-Clause-Clear, notices kept in the files): ring ids,
+  entry sizes, register offsets and set-up (`hal.c`, `hal.h`, `hal_desc.h`), shadow registers (`hal.c`, `pcic.c`), the
+  copy-engine and service tables (`ce.c`, `hw.c`), HTC (`htc.c`, `htc.h`), WMI records, commands, events, service bits,
+  the chip's resource configuration (`wmi.c`, `wmi.h`, `hw.c`), regulatory rules (`wmi.c`, `reg.c`), and the order of
+  commands (`core.c`, `mac.c`).
+- The rule for radar channels (5250 to 5730 MHz refused whatever the flags say) is this project's.
+
+## Wi-Fi: data path (2026-12-25)
+
+`drivers/qca6390/src/dp.rs`, `dp/`, `sim/dp.rs`.
+
+- Ported from Linux v6.12 `drivers/net/wireless/ath/ath11k` (BSD-3-Clause-Clear, notices kept in the files): `dp.c`,
+  `dp.h`, `dp_tx.c`, `dp_rx.c`, `dp_rx.h`, `hal.c`, `hal_tx.c`, `hal_rx.c`, `hal_desc.h`, `rx_desc.h`, `hw.c`
+  (REO set-up, the descriptor layout this chip uses), `core.c` (the chip's parameters, the default frame mode), `wmi.h`
+  (encapsulation and default-routing values).
+- `dp/decap.rs`, `dp/io.rs`, `dp/pool.rs`, `sim/dp.rs`: our own code (frame formats from IEEE 802.11 and RFC 1042).
+- HakiOS for alioth (`lx_bus.c`; no licence stated, no code copied): one fact, that ath11k runs in Ethernet frame mode
+  on this phone family and Wi-Fi works that way.
+
+## Wi-Fi: the radio (2026-12-25)
+
+`drivers/qca6390/src/radio.rs`, `radio/`; `platform_alioth::wifi::radio`.
+
+- Ported from Linux v6.12 `drivers/net/wireless/ath/ath11k` (BSD-3-Clause-Clear, notice kept in `radio/run.rs`): the
+  order of starting, joining and leaving (`core.c`, `mac.c`, `dp_tx.c`), the radio settings made at start, that the
+  integrity key stays in the host, and how a protected management frame is laid out for the firmware.
+- The rest is our own code. No GPL or HakiOS code was used.

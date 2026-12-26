@@ -1,0 +1,23 @@
+app "Counter"
+uses storage
+
+state count = 0
+state step = 1
+
+view:
+    text(count, size="huge")
+    row:
+        button("-", less, size="large")
+        button("+", more, size="large")
+
+on less():
+    count -= step
+
+on more():
+    count += step
+
+test "counts":
+    tap("+")
+    tap("+")
+    tap("-")
+    expect(count == 1)

@@ -131,7 +131,12 @@ fn environment_class(boot_env: BootEnvironment) -> Option<EnvironmentClass> {
 /// Real weight layout of the loaded weights: rewrite `q4_0` -> `q4_0x4`
 /// and `q8_0` -> `q8_0x4` when that load-time repack proof actually rewrote
 /// tensors, otherwise keep the plain GGUF quantization layout.
-fn weight_layout_name(quantization: &str, q4_repacked: bool, q8_repacked: bool, k_repacked: bool) -> String {
+fn weight_layout_name(
+    quantization: &str,
+    q4_repacked: bool,
+    q8_repacked: bool,
+    k_repacked: bool,
+) -> String {
     if quantization.is_empty() {
         return String::from("unknown");
     }
@@ -211,9 +216,7 @@ fn fill_bench_provenance(
         .provenance
         .set_environment_class(environment_class(platform.info.boot_env));
     let fingerprint = record.model_sha256.clone();
-    record
-        .provenance
-        .set_model_fingerprint(Some(&fingerprint));
+    record.provenance.set_model_fingerprint(Some(&fingerprint));
     record
         .provenance
         .set_prompt_token_ids(&record.config.prompt_tokens);
@@ -490,7 +493,7 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
     let batch = crate::session_plan(
         &model,
         &inference_core::SessionOptions {
-            kv_type: inference_core::KvType::F32,
+            kv_type: crate::kv_type(model.config.head_dim),
             context_len: cfg.context_len,
             max_bytes: u64::MAX,
         },

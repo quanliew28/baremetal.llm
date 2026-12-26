@@ -357,6 +357,8 @@ impl InputBackend for Held {
 pub struct MidStep {
     pub enabled: bool,
     pub marks: Marks,
+    /// The marks of the app, while a guest has the picture.
+    aside: Option<Marks>,
     next_ns: u64,
     last_read_ns: Option<u64>,
     /// Time between two reads of input while something is computed.
@@ -376,6 +378,7 @@ impl MidStep {
         Self {
             enabled,
             marks: Marks::new(if enabled { mark_side } else { 0 }),
+            aside: None,
             next_ns: 0,
             last_read_ns: None,
             gap: Histogram::default(),
@@ -385,6 +388,23 @@ impl MidStep {
             poll_ns_total: 0,
             poll_ns_max: 0,
         }
+    }
+
+    /// A guest takes the picture (`true`) or gives it back: nothing of the
+    /// app, its marks included, is drawn in between.
+    pub fn cover(&mut self, on: bool, fb: &mut dyn Framebuffer) {
+        if on && self.aside.is_none() {
+            self.marks.lift(fb);
+            let marks = core::mem::replace(&mut self.marks, Marks::new(0));
+            self.aside = Some(marks);
+        } else if let (false, Some(mut marks)) = (on, self.aside.take()) {
+            marks.marks = [None; MARKS];
+            self.marks = marks;
+        }
+    }
+
+    pub fn is_covered(&self) -> bool {
+        self.aside.is_some()
     }
 
     /// Whether a turn inside a step is due.

@@ -1,0 +1,26 @@
+[package]
+name = "wlan"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "What a Wi-Fi station must know about 802.11: frames, joining a network, WPA2 and WPA3. No hardware."
+
+[features]
+# The simulated access point of the tests, for the drivers' tests.
+sim = []
+
+[dependencies]
+aes = { version = "=0.8.4", default-features = false, features = ["zeroize"] }
+aes-kw = { version = "=0.2.1", default-features = false }
+cmac = { version = "=0.7.2", default-features = false, features = ["zeroize"] }
+hmac = { version = "=0.12.1", default-features = false }
+p256 = { version = "=0.14.0", default-features = false, features = ["arithmetic", "hash2curve"] }
+pbkdf2 = { version = "=0.12.2", default-features = false, features = ["hmac"] }
+sha1 = { version = "=0.10.6", default-features = false }
+sha2 = { version = "=0.10.9", default-features = false }
+subtle = { version = "=2.6.1", default-features = false }
+zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
+
+[lints]
+workspace = true

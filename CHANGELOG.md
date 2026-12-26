@@ -9,21 +9,65 @@ for its pre-release version tags. Evidence status words follow
 BLOCKED and NOT TESTED. This snapshot summarises what exists now, not every
 development phase.
 
-## [0.1.0-alpha.1] - unreleased
+## [0.1.0-alpha.2] - unreleased
 
 Developer-preview release candidate. Nothing is published, pushed or deployed
 to a phone without the owner's separate approval.
 
+### Added
+
+- Alioth Android shard transport, bounded worker retries and thermal scheduling profiles. See [device evidence](docs/phase50/README.md).
+
 ### Fixed
 
+- Power profiles ask for as many workers as the engine has: on the phone, two of
+  the five were refused and "battery saver" changed nothing.
 - Builds with Rust 1.100 (the `platform-hosted` crate did not), and is free of
   its Clippy warnings; 1.94 still works.
 - `tools/models/fetch.sh` works on Linux: the converter's `exp` differs in the
   last bit by processor, so Qwen3.5's F16 file never had the pinned SHA-256.
   Its Q4_K_M file is pinned separately for macOS and for Linux.
 
+### Changed
+
+- Reading a long prompt with a 16-bit K/V cache is 14 % faster at 2,048 tokens
+  on the POCO F3 under Android, level with llama.cpp there. Its last bits differ
+  from before; `BMLLM_ATTN=shared` brings the earlier kernel back. See
+  `docs/phase30/ATTENTION.md`.
+- Without Android the K/V cache is 16 bits wide instead of 32: half the memory,
+  about 9 % faster reading and 32 % faster writing for SmolLM2. A reply can be
+  worded differently; `bmllm.kv=f32` brings the old cache back.
+- With the GPU, a prompt is read 64 tokens at a time instead of 16: about 6 %
+  faster for the 27B model, with the same tokens.
+
 ### Added
 
+- Wi-Fi without Android (`bmllm.wifi=on`, off by default): the phone starts its
+  QCA6390 chip with the user's own firmware, joins a WPA2 network and downloads
+  models over it (PHYSICAL VERIFIED with one router). WPA3 is HOST TESTED only. No server of ours answers over Wi-Fi.
+- Models can be downloaded on the phone over HTTPS, resumed and checked, through a
+  computer on the cable (`bmllm.net_role=helper`). They are kept in memory only.
+- An API that programs written for OpenAI's can use, off until a key is made.
+- The phone's own microphone, loudspeaker and cameras without Android
+  (`bmllm.voice=on`, `bmllm.camera=on`): off by default, a press each time, a mark
+  on the screen. They need files from your own phone, so such an image must not be
+  shared. A spoken question has not been answered rightly yet.
+- The web page records questions, speaks replies while they are written and takes
+  pictures with the browser's camera, on `localhost`.
+- The last two chats that were left go on without the model reading them again.
+- With the GPU switched on, the interface keeps a model on the CPU when the GPU
+  would slow it down. `bmllm.gpu_auto=off` turns this off.
+- `bmllm.kv=` and `bmllm.attn=` choose the K/V cache and its kernel
+  without Android.
+- Files over the USB cable without Android: a drive on the computer and WebDAV,
+  held in memory and gone at a restart. Models put there can be loaded.
+- A frozen main loop restarts the phone, a flight recorder keeps the last events,
+  and `/api/health` reports heat, speed and memory.
+- Optional rest while idle (`bmllm.idle=on`), a screen that dims and goes black,
+  power profiles, and read-only battery readings (`bmllm.battery=on`).
+- Chats can be renamed and exported on the web page. Under QEMU chats, settings
+  and the chosen model survive a restart, on FAT32 or exFAT. On the phone nothing
+  is written to its storage.
 - Loyal 6GB (27B ternary Qwen3.8 derivative) from its original GGUF: TQ1_0,
   Q2_K and Q3_K weights with NEON / dot-product kernels, `prism.hadamard`
   activation rotation, split Qwen projections, and `--ram-budget-mib`
@@ -118,8 +162,8 @@ to a phone without the owner's separate approval.
 - Loyal on the phone misses its targets of 3 tok/s writing and 8 tok/s reading
   (2.08 to 2.90 and 6.44 to 6.99), and long use needs pauses for heat.
 - LFM3's Q4_0 picture encoder misses the accuracy limit set beforehand, and a
-  picture takes 11 to 14 s to the first word. No camera, microphone, loudspeaker
-  or Wi-Fi.
+  picture takes 11 to 14 s to the first word. Wi-Fi was
+  tried with one router only.
 - Paged inference is hosted-only; paged Q4_K_M in the kernel is NOT
   SUPPORTED. Persistent storage write paths and physical UFS access are
   BLOCKED; `userdata` and Android partitions are never touched.

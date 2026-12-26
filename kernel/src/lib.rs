@@ -10,25 +10,49 @@ extern crate alloc;
 
 #[macro_use]
 mod console;
+#[cfg(feature = "alioth")]
+mod adsp;
+#[cfg(feature = "apps")]
+mod apps;
+#[cfg(feature = "alioth")]
+mod audio;
 mod bench_mode;
+mod boot_options;
+#[cfg(feature = "alioth")]
+mod camera;
 mod chat_mode;
 #[cfg(not(feature = "alioth"))]
 mod disk_mode;
 mod exceptions;
+#[cfg(feature = "alioth")]
+mod files;
 #[cfg(feature = "alioth-gpu-infer")]
 mod gpu_mode;
+mod guest;
+mod infer;
 #[cfg(feature = "alioth-gpu-infer")]
 mod membench_mode;
-mod infer;
+#[cfg(feature = "alioth")]
+mod memory_report;
 mod model_store;
 mod perf_probe;
+#[cfg(feature = "alioth")]
+mod random;
 mod result_sink;
 mod selftests;
 mod stack_guard;
 mod thermal;
 mod tui_mode;
+#[cfg(feature = "tune")]
+mod tune;
+#[cfg(feature = "alioth")]
+mod voice;
 #[cfg(feature = "alioth")]
 mod web;
+#[cfg(feature = "alioth")]
+mod wifi;
+#[cfg(feature = "alioth")]
+mod wifi_station;
 
 use core::arch::global_asm;
 
@@ -591,13 +615,86 @@ pub(crate) fn session_plan(
         Some(batch) => {
             Session::plan_with_prefill_batch(model, opts, batch).map(|plan| (batch, plan))
         }
-        None => Session::plan_for_policy(
-            model,
-            opts,
-            model_bytes,
-            workers,
-            Some(largest_free_block),
-        ),
+        None => {
+            Session::plan_for_policy(model, opts, model_bytes, workers, Some(largest_free_block))
+        }
+    }
+}
+
+/// `bmllm.kv=`: the K/V storage of every session of this boot.
+static KV_TYPE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+fn asked_kv_type() -> inference_core::KvType {
+    use inference_core::KvType;
+    match KV_TYPE.load(core::sync::atomic::Ordering::Relaxed) {
+        1 => KvType::F16,
+        2 => KvType::Q8_0,
+        _ => KvType::F32,
+    }
+}
+
+/// The K/V storage of a session over a model with heads of `head_dim`.
+pub(crate) fn kv_type(head_dim: usize) -> inference_core::KvType {
+    let asked = asked_kv_type();
+    let kv = boot_options::kv_for_head(asked, head_dim);
+    if kv != asked {
+        println!(
+            "BMLLM: KV {} needs heads of whole 32s, not {}: f32",
+            asked.name(),
+            head_dim
+        );
+    }
+    kv
+}
+
+/// [`kv_type`] for a memory estimate from a model's header.
+pub(crate) fn estimate_kv(info: &::model_store::ModelInfo) -> ::model_store::KvPrecision {
+    use inference_core::KvType;
+    let head_dim = info
+        .head_dim
+        .or_else(|| info.embedding?.checked_div(info.n_heads?))
+        .unwrap_or(0);
+    match boot_options::kv_for_head(asked_kv_type(), head_dim as usize) {
+        KvType::F32 => ::model_store::KvPrecision::F32,
+        KvType::F16 => ::model_store::KvPrecision::F16,
+        KvType::Q8_0 => ::model_store::KvPrecision::Q8_0,
+    }
+}
+
+/// The quantization the interface shows, with the K/V storage when it is not
+/// the default.
+pub(crate) fn quant_facts(quant: &str, head_dim: usize) -> alloc::string::String {
+    use inference_core::KvType;
+    let mut facts = quant.to_ascii_uppercase();
+    let kv = boot_options::kv_for_head(asked_kv_type(), head_dim);
+    if kv != KvType::F16 {
+        facts.push_str(" KV ");
+        facts.push_str(&kv.name().to_ascii_uppercase());
+    }
+    facts
+}
+
+/// Reads `bmllm.kv=` and `bmllm.attn=`, before any session is made.
+fn apply_session_options(args: &str) {
+    use inference_core::KvType;
+    let kv = boot_options::kv_type(args).unwrap_or_else(|value| {
+        println!("BMLLM: bad bmllm.kv={} (f32|f16|q8_0): f16", value);
+        KvType::F16
+    });
+    let code = match kv {
+        KvType::F32 => 0,
+        KvType::F16 => 1,
+        KvType::Q8_0 => 2,
+    };
+    KV_TYPE.store(code, core::sync::atomic::Ordering::Relaxed);
+    match boot_options::attention(args) {
+        Ok(boot_options::Attention::Gemm) => {}
+        Ok(boot_options::Attention::Shared) => backend_aarch64::set_gemm_attention(false),
+        Ok(boot_options::Attention::Old) => {
+            backend_aarch64::set_gemm_attention(false);
+            backend_aarch64::set_shared_attention(false);
+        }
+        Err(value) => println!("BMLLM: bad bmllm.attn={} (old|shared|gemm): gemm", value),
     }
 }
 
@@ -617,6 +714,7 @@ fn run_platform(platform: &mut KernelPlatform) {
     {
         PREFILL_BATCH.store(batch, core::sync::atomic::Ordering::Relaxed);
     }
+    apply_session_options(platform.bootargs().unwrap_or(""));
     run_mode(platform);
     stack_guard::report();
 }
@@ -643,6 +741,7 @@ fn run_mode(platform: &mut KernelPlatform) {
     println!(" (+{} other)", others);
     #[cfg(not(feature = "alioth"))]
     {
+        disk_mode::allow_writes(platform.bootargs());
         let action = args
             .split_whitespace()
             .find_map(|t| t.strip_prefix("bmllm.disk="))

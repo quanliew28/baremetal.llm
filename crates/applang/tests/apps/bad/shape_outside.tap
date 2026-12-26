@@ -1,0 +1,4 @@
+# expect: 4 not-allowed only on a canvas
+app "A"
+view:
+    circle(1, 1, 1)

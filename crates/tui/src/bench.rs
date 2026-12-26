@@ -134,6 +134,7 @@ pub struct RealBenchRunner {
     freq: Option<&'static dyn CpuFrequency>,
     memory_budget_bytes: u64,
     free_blocks: Option<inference_core::memory::FreeBlocksFn>,
+    kv_type: inference_core::KvType,
     active: Option<ActiveBench>,
     cancel_requested: AtomicBool,
 }
@@ -168,6 +169,7 @@ impl RealBenchRunner {
             freq: None,
             memory_budget_bytes: DEFAULT_MEMORY_BUDGET_BYTES,
             free_blocks: None,
+            kv_type: inference_core::KvType::F32,
             active: None,
             cancel_requested: AtomicBool::new(false),
         }
@@ -197,6 +199,13 @@ impl RealBenchRunner {
     /// allocated: it is a second session beside the conversation's.
     pub fn with_free_blocks_fn(mut self, blocks: inference_core::memory::FreeBlocksFn) -> Self {
         self.free_blocks = Some(blocks);
+        self
+    }
+
+    /// The K/V storage of the benchmark's sessions (default `F32`): that of
+    /// the chat it measures beside.
+    pub fn with_kv_type(mut self, kv_type: inference_core::KvType) -> Self {
+        self.kv_type = kv_type;
         self
     }
 
@@ -319,8 +328,9 @@ impl RealBenchRunner {
         guard
             .begin_now(total_tokens, 0)
             .map_err(|refusal| format!("thermal refused: {}", refusal.reason()))?;
-        let stepper =
-            BenchStepper::new(model_ref, &cfg, eos).with_max_bytes(self.memory_budget_bytes);
+        let stepper = BenchStepper::new(model_ref, &cfg, eos)
+            .with_max_bytes(self.memory_budget_bytes)
+            .with_kv_type(self.kv_type);
         Ok(ActiveBench {
             stepper,
             cfg,

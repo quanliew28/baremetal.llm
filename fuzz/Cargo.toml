@@ -10,7 +10,12 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+agent = { path = "../crates/agent" }
+app-host = { path = "../crates/app-host" }
+applang = { path = "../crates/applang" }
+persist = { path = "../crates/persist" }
 block-device = { path = "../crates/block-device" }
+file-share = { path = "../crates/file-share" }
 fs-exfat = { path = "../crates/fs-exfat" }
 fs-fat32 = { path = "../crates/fs-fat32" }
 gpt = { path = "../crates/gpt" }
@@ -94,6 +99,41 @@ debug = true
 [[bin]]
 name = "paged_header"
 path = "fuzz_targets/paged_header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "verify_fat32_repair"
+path = "fuzz_targets/verify_fat32_repair.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tap_source"
+path = "fuzz_targets/tap_source.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tap_bytecode"
+path = "fuzz_targets/tap_bytecode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "agent_reply"
+path = "fuzz_targets/agent_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "app_records"
+path = "fuzz_targets/app_records.rs"
 test = false
 doc = false
 bench = false

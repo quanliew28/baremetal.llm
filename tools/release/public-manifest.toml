@@ -90,6 +90,86 @@ pattern = "docs/phase23/RELEASE-CHECKLIST.md"
 reason = "internal development record (plan, report, review or audit); technical reference documents stay"
 
 [[exclude]]
+pattern = "docs/phase32/BASELINE.md"
+reason = "internal development record (plan, report, review or audit); technical reference documents stay"
+
+[[exclude]]
+pattern = "docs/phase32/ACCELERATOR-INVENTORY.md"
+reason = "internal development record (plan, report, review or audit); technical reference documents stay"
+
+[[exclude]]
+pattern = "docs/phase32/OUNPU-INTEGRATION.md"
+reason = "internal development record (plan, report, review or audit); technical reference documents stay"
+
+[[exclude]]
+pattern = "docs/phase32/VALIDATION.md"
+reason = "internal development record (plan, report, review or audit); technical reference documents stay"
+
+[[exclude]]
+pattern = "docs/phase32/MEMORY-CONTRACT.md"
+reason = "internal development record (plan, report, review or audit); technical reference documents stay"
+
+[[exclude]]
+pattern = "docs/phase33/CAPABILITY-MATRIX.md"
+reason = "internal development record (plan, report, review or audit); technical reference documents stay"
+
+[[exclude]]
+pattern = "docs/phase33/HARDWARE-BLOCKERS.md"
+reason = "internal development record (plan, report, review or audit); technical reference documents stay"
+
+[[exclude]]
+pattern = "docs/phase32/AUDIT-REPORT.md"
+reason = "internal development record (plan, report, review or audit); technical reference documents stay"
+
+[[exclude]]
+pattern = "docs/phase32/READBACK-DESIGN.md"
+reason = "internal development record (plan, report, review or audit); technical reference documents stay"
+
+[[exclude]]
+pattern = "docs/phase32/INDEPENDENT-REVIEW.md"
+reason = "internal development record (plan, report, review or audit); technical reference documents stay"
+
+[[exclude]]
+pattern = "docs/phase29/INDEPENDENT-REVIEW.md"
+reason = "internal development record (plan, report, review or audit); technical reference documents stay"
+
+[[exclude]]
+pattern = "docs/phase29/BRANCH-INVENTORY.md"
+reason = "internal development record (plan, report, review or audit); technical reference documents stay"
+
+[[exclude]]
+pattern = "docs/phase29/INTEGRATION-PLAN.md"
+reason = "internal development record (plan, report, review or audit); technical reference documents stay"
+
+[[exclude]]
+pattern = "docs/phase29/BASELINE.md"
+reason = "internal development record (plan, report, review or audit); technical reference documents stay"
+
+[[exclude]]
+pattern = "docs/phase29/INTEGRATION.md"
+reason = "internal development record (plan, report, review or audit); technical reference documents stay"
+
+[[exclude]]
+pattern = "docs/phase29/REGRESSION-MATRIX.md"
+reason = "internal development record (plan, report, review or audit); technical reference documents stay"
+
+[[exclude]]
+pattern = "docs/phase29/DOCUMENTS.md"
+reason = "internal development record (plan, report, review or audit); technical reference documents stay"
+
+[[exclude]]
+pattern = "docs/phase29/FINAL-REPORT.md"
+reason = "internal development record (plan, report, review or audit); technical reference documents stay"
+
+[[exclude]]
+pattern = "docs/phase32/FINAL-REPORT.md"
+reason = "internal development record (plan, report, review or audit); technical reference documents stay"
+
+[[exclude]]
+pattern = "docs/phase32/CODE-REPORT.md"
+reason = "internal development record (plan, report, review or audit); technical reference documents stay"
+
+[[exclude]]
 pattern = "docs/phase23/hardware-campaign.md"
 reason = "internal development record (plan, report, review or audit); technical reference documents stay"
 

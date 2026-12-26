@@ -5302,21 +5302,37 @@ fn attention_groups<L: KvLayout>(
             let len = kv_lens[lanes - 1] * hd;
             let kb = h / (heads / kv_heads) * ctx * hd;
             let vb = ctx * kv_heads * hd + kb;
-            L::attention_head_batch(
-                kernel,
-                lanes,
-                &proj[t0 * q_stride + h * 2 * hd..],
-                q_stride,
-                &kv[L::slot_range(kb, len)],
-                &kv[L::slot_range(vb, len)],
-                &kv_lens[..lanes],
-                hd,
-                scale,
-                sc,
-                ctx,
-                o,
-                hd,
-            );
+            // The one-token step has its own call, as in the Llama path.
+            if n == 1 {
+                let q_off = t0 * q_stride + h * 2 * hd;
+                L::attention_head(
+                    kernel,
+                    &proj[q_off..q_off + hd],
+                    &kv[L::slot_range(kb, len)],
+                    &kv[L::slot_range(vb, len)],
+                    kv_lens[0],
+                    hd,
+                    scale,
+                    &mut sc[..kv_lens[0]],
+                    &mut o[..hd],
+                );
+            } else {
+                L::attention_head_batch(
+                    kernel,
+                    lanes,
+                    &proj[t0 * q_stride + h * 2 * hd..],
+                    q_stride,
+                    &kv[L::slot_range(kb, len)],
+                    &kv[L::slot_range(vb, len)],
+                    &kv_lens[..lanes],
+                    hd,
+                    scale,
+                    sc,
+                    ctx,
+                    o,
+                    hd,
+                );
+            }
             for i in 0..lanes {
                 let so = (t0 + i) * heads * hd + h * hd;
                 for (j, &val) in o[i * hd..(i + 1) * hd].iter().enumerate() {
@@ -5630,6 +5646,10 @@ impl Qwen35State {
             kv_cache_bytes: self.kv_cache_bytes,
             scratch_bytes: self.scratch_bytes,
         }
+    }
+
+    pub(crate) fn kv(&self) -> &KvStorage {
+        &self.kv
     }
 
     /// Exact bytes of the per-session state buffers:

@@ -1,0 +1,6 @@
+# expect: 3 unknown-name used before it is declared
+app "A"
+state a = b
+state b = 1
+view:
+    gap()

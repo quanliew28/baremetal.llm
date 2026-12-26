@@ -1,0 +1,6 @@
+# expect: 6 not-allowed can only be in `view:`
+app "A"
+view:
+    button("x", go)
+on go():
+    text("hi")

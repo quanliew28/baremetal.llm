@@ -8,6 +8,11 @@ complete list, pinned sources and licence notices, including:
 - Spleen bitmap font 2.1.0 (BSD-2-Clause), docs/licenses/SPLEEN-LICENSE.txt
 - Fusion Pixel Font 12px Mono 2026.11.10 (SIL OFL 1.1), used only by the
   optional `cjk` cargo feature; docs/licenses/FUSION-PIXEL-OFL.txt
+- Parts ported from Linux's ath11k (BSD-3-Clause-Clear), with their notices in
+  drivers/qca6390/src/mhi/reset.rs, drivers/qca6390/src/wlfw.rs, hal.rs,
+  hal/table.rs, ce.rs, htc.rs, wmi/{tlv,cmd,reg,event,control}.rs, dp.rs and
+  dp/{desc,htt,reo,rx,rxdesc,tx}.rs, radio/run.rs; the licence text is in
+  docs/licenses/ATH11K-BSD-3-CLAUSE-CLEAR.txt
 - Packet, register and descriptor layouts from Mesa (MIT), used by the Adreno
   driver; drivers/adreno/MESA-NOTICE.md
 Model weights are NOT distributed with this repository; see models/README.md.

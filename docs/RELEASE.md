@@ -24,7 +24,7 @@ still requires the owner's explicit approval.
 ### Version policy
 
 `VERSION` is the single user-visible release version (currently
-`0.1.0-alpha.1`). Everything a user sees reports it: `bmllm --version` and
+`0.1.0-alpha.2`). Everything a user sees reports it: `bmllm --version` and
 `bmllm -V` print `bmllm <VERSION> (<git short sha or unknown>)`, the Android
 app uses it as `versionName`, release file names and manifests include it,
 and the top `CHANGELOG.md` entry is for it.
@@ -46,7 +46,7 @@ MAJOR * 10_000_000 + MINOR * 100_000 + PATCH * 1_000 + preRelease
 with `preRelease = 999` for a stable release, `N` for `alpha.N` (1..299),
 `300 + N` for `beta.N`, and `600 + N` for `rc.N`. MINOR and PATCH must be
 0..99 and the result must fit Android's `2147483647` limit. For
-`0.1.0-alpha.1` the versionCode is `100001`. The Gradle build reads `VERSION`
+`0.1.0-alpha.2` the versionCode is `100002`. The Gradle build reads `VERSION`
 for `versionName` and computes the same value; `tools/release/check-version.sh`
 checks the VERSION/CHANGELOG/Android/`bmllm --version` agreement and the
 policy in this document.
@@ -58,11 +58,11 @@ records keep the internal Cargo workspace version (`0.1.0`) in their
 ### Steps
 
 1. Update [`VERSION`](../VERSION) to the release version (for example
-   `0.1.0-alpha.1`). The release workflow, `bmllm --version` and the Android
+   `0.1.0-alpha.2`). The release workflow, `bmllm --version` and the Android
    build read this file.
 2. Add or update the matching section in [`CHANGELOG.md`](../CHANGELOG.md):
    the heading must be `## [<VERSION>] - ...` (for example
-   `## [0.1.0-alpha.1] - unreleased`). The workflow extracts this section as
+   `## [0.1.0-alpha.2] - unreleased`). The workflow extracts this section as
    the draft release notes and fails if it is missing.
 3. Leave the workspace package versions in `Cargo.toml` at `0.1.0` (see the
    version policy above); do not bump them with `VERSION`.
@@ -300,7 +300,7 @@ rm -rf "$out"
 ```
 
 On this Apple-silicon host this produces
-`baremetal.llm-0.1.0-alpha.1-host-aarch64-apple-darwin.tar.gz`; the workflow's
+`baremetal.llm-0.1.0-alpha.2-host-aarch64-apple-darwin.tar.gz`; the workflow's
 `stage` job runs the same commands on `ubuntu-latest` for
 `x86_64-unknown-linux-gnu`. The Android APK job, hosted-runner Gradle SBOM
 path and Linux host target have not been run locally.

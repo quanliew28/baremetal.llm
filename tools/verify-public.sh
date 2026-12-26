@@ -193,11 +193,24 @@ stage "clippy" cargo clippy --workspace --all-targets -- -D warnings
 # On an ARM host the stage above never compiles the code for other processors.
 x86=x86_64-unknown-linux-gnu
 if rustup target list --installed 2>/dev/null | grep -qx "$x86"; then
+    if [ "$(uname -s)" = Darwin ]; then
+        # `ring` has C to compile, and there is no Linux C library here.
+        export CC_x86_64_unknown_linux_gnu=clang
+        export CFLAGS_x86_64_unknown_linux_gnu="-ffreestanding -nostdlibinc -DRING_CORE_NOSTDLIBINC=1"
+        export AR_x86_64_unknown_linux_gnu="$PWD/crates/net-tls/ar-elf.sh"
+    fi
     stage "x86_64 Linux lints" cargo clippy --workspace --all-targets --target "$x86" -- -D warnings
 else
     record BLOCKED "x86_64 Linux lints" "rustup target add $x86"
 fi
 stage "workspace tests" cargo test --workspace
+app_screens() {
+    cargo clippy -p tui -p platform-hosted --features tui/apps,tui/tune,platform-hosted/apps \
+        --all-targets -- -D warnings &&
+        cargo test -p tui --features apps,tune &&
+        cargo test -p platform-hosted --features apps
+}
+stage "app screens" app_screens
 stage "platform host tests" bash -c 'cd platform/qemu-virt && cargo test --quiet && cd ../alioth && cargo test --quiet'
 stage "version consistency" tools/release/check-version.sh
 release_tool_tests() {
@@ -273,6 +286,9 @@ run_qemu_stage "qemu model from disk (parity)" smollm2-135m-q4_0.gguf stories15M
     tools/qemu-disk-model.sh
 run_qemu_stage "qemu model from exFAT disk (parity)" smollm2-135m-q4_0.gguf stories15M-q4_0.gguf -- \
     tools/qemu-exfat-model.sh
+run_qemu_stage "qemu saved chats and settings" smollm2-135m-q4_0.gguf stories15M-q4_0.gguf -- \
+    tools/qemu-tui-persist.sh
+run_qemu_stage "qemu apps by touch" stories15M-q4_0.gguf -- tools/qemu-apps.sh
 
 # ---------------------------------------------------------------------------
 # Reference numerical parity (the release tests tools/verify.sh --strict runs).
@@ -295,6 +311,7 @@ if model_reason "reference numerical parity" "${parity_models[@]}"; then
         export BMLLM_REQUIRE_MODELS=1
         cargo test --release -p inference-core --test qwen35_parity &&
             cargo test --release -p tui --test thinking_history &&
+            cargo test --release -p tui --test parked_chat &&
             cargo test --release -p platform-hosted --test parity &&
             cargo test --release -p tokenizer --test parity &&
             tools/check-sampled-hash.sh

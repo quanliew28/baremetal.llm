@@ -1,179 +1,12 @@
 //! The server against a whole client stack, over a wire that can lose frames.
 //! HOST TESTED.
 
-use std::cell::RefCell;
-use std::collections::VecDeque;
-use std::rc::Rc;
+mod common;
 
-use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
-use smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
+use common::*;
 use smoltcp::socket::{dhcpv4, tcp};
-use smoltcp::time::{Duration, Instant};
-use smoltcp::wire::{EthernetAddress, IpCidr};
-use web_chat::{Ask, Link, Media, Picture, Server, HOST_IP, PHONE_IP};
-
-type Frames = Rc<RefCell<VecDeque<Vec<u8>>>>;
-
-/// One end of the wire. Every `lose`-th frame it sends is lost (0: none).
-#[derive(Clone, Default)]
-struct End {
-    input: Frames,
-    output: Frames,
-    lose: usize,
-    sent: usize,
-}
-
-impl Link for End {
-    fn receive(&mut self, frame: &mut [u8]) -> Option<usize> {
-        let f = self.input.borrow_mut().pop_front()?;
-        frame[..f.len()].copy_from_slice(&f);
-        Some(f.len())
-    }
-    fn room(&mut self) -> bool {
-        self.output.borrow().len() < 16
-    }
-    fn send(&mut self, frame: &[u8]) {
-        self.sent += 1;
-        if self.lose == 0 || !self.sent.is_multiple_of(self.lose) {
-            self.output.borrow_mut().push_back(frame.to_vec());
-        }
-    }
-}
-
-struct Rx(Vec<u8>);
-impl RxToken for Rx {
-    fn consume<R, F: FnOnce(&[u8]) -> R>(self, f: F) -> R {
-        f(&self.0)
-    }
-}
-struct Tx<'a>(&'a mut End);
-impl TxToken for Tx<'_> {
-    fn consume<R, F: FnOnce(&mut [u8]) -> R>(self, len: usize, f: F) -> R {
-        let mut b = vec![0; len];
-        let r = f(&mut b);
-        self.0.send(&b);
-        r
-    }
-}
-impl Device for End {
-    type RxToken<'a> = Rx;
-    type TxToken<'a> = Tx<'a>;
-    fn receive(&mut self, _: Instant) -> Option<(Rx, Tx<'_>)> {
-        let f = self.input.borrow_mut().pop_front()?;
-        Some((Rx(f), Tx(self)))
-    }
-    fn transmit(&mut self, _: Instant) -> Option<Tx<'_>> {
-        Some(Tx(self))
-    }
-    fn capabilities(&self) -> DeviceCapabilities {
-        let mut c = DeviceCapabilities::default();
-        c.medium = Medium::Ethernet;
-        c.max_transmission_unit = 1514;
-        c
-    }
-}
-
-const CODE: &str = "314159";
-
-struct Pair {
-    server: Server<End>,
-    wire: End,
-    iface: Interface,
-    sockets: SocketSet<'static>,
-    now: u64,
-    port: u16,
-}
-
-impl Pair {
-    fn new(lose: usize) -> Pair {
-        let (a, b) = (Frames::default(), Frames::default());
-        let end = |input: &Frames, output: &Frames| End {
-            input: input.clone(),
-            output: output.clone(),
-            lose,
-            sent: 0,
-        };
-        let mut wire = end(&b, &a);
-        let mac = EthernetAddress([2, 0x42, 0x4d, 0x4c, 0x4c, 1]);
-        let mut iface = Interface::new(Config::new(mac.into()), &mut wire, Instant::ZERO);
-        iface.update_ip_addrs(|x| x.push(IpCidr::new(HOST_IP.into(), 24)).unwrap());
-        Pair {
-            server: Server::new(end(&a, &b), CODE.into(), 7),
-            wire,
-            iface,
-            sockets: SocketSet::new(vec![]),
-            now: 1000,
-            port: 50_000,
-        }
-    }
-
-    fn step(&mut self) {
-        self.now += 10;
-        let t = Instant::from_millis(self.now as i64);
-        self.iface.poll(t, &mut self.wire, &mut self.sockets);
-        self.server.poll(self.now);
-    }
-
-    /// Open a connection and send `bytes` on it.
-    fn send(&mut self, bytes: &[u8]) -> SocketHandle {
-        let buffer = |n| tcp::SocketBuffer::new(vec![0; n]);
-        let mut s = tcp::Socket::new(buffer(64 << 10), buffer(64 << 10));
-        s.set_timeout(Some(Duration::from_secs(60)));
-        self.port += 1;
-        s.connect(self.iface.context(), (PHONE_IP, 80), self.port)
-            .unwrap();
-        let h = self.sockets.add(s);
-        for _ in 0..3000 {
-            if self.sockets.get_mut::<tcp::Socket>(h).can_send() {
-                break;
-            }
-            self.step();
-        }
-        let s = self.sockets.get_mut::<tcp::Socket>(h);
-        assert_eq!(s.send_slice(bytes), Ok(bytes.len()));
-        h
-    }
-
-    /// The whole answer, once the server closed the connection.
-    fn finish(&mut self, h: SocketHandle) -> Option<(u16, String)> {
-        let mut got = Vec::new();
-        for _ in 0..4000 {
-            self.step();
-            let s = self.sockets.get_mut::<tcp::Socket>(h);
-            while s.can_recv() {
-                s.recv(|b| (b.len(), got.extend_from_slice(b))).unwrap();
-            }
-            if !s.may_recv() {
-                s.close();
-                for _ in 0..20 {
-                    self.step();
-                }
-                self.sockets.remove(h);
-                let text = String::from_utf8(got).ok()?;
-                let (head, body) = text.split_once("\r\n\r\n")?;
-                assert!(head.contains(&format!("Content-Length: {}\r\n", body.len())));
-                return Some((head[9..12].parse().unwrap(), body.into()));
-            }
-        }
-        panic!("no answer");
-    }
-
-    fn ask(&mut self, bytes: &str) -> (u16, String) {
-        let h = self.send(bytes.as_bytes());
-        self.finish(h).expect("an answer")
-    }
-}
-
-fn get(path: &str, code: &str) -> String {
-    format!("GET {path} HTTP/1.1\r\nHost: 192.168.77.1\r\nX-Code: {code}\r\n\r\n")
-}
-
-fn post(path: &str, body: &str) -> String {
-    format!(
-        "POST {path} HTTP/1.1\r\nHost: 192.168.77.1\r\nX-Code: {CODE}\r\nContent-Length: {}\r\n\r\n{body}",
-        body.len()
-    )
-}
+use smoltcp::time::Instant;
+use web_chat::{Ask, Disk, Media, Order, Picture, HOST_IP};
 
 #[test]
 fn the_computer_gets_an_address_and_no_route() {
@@ -387,7 +220,7 @@ fn stop_needs_no_answer_from_the_chat() {
 fn stalled_connections_make_room_again() {
     let mut p = Pair::new(0);
     // Every connection there is, each with half a request.
-    let all: Vec<_> = (0..8).map(|_| p.send(b"GET / HT")).collect();
+    let all: Vec<_> = (0..10).map(|_| p.send(b"GET / HT")).collect();
     let start = p.now;
     while p.now < start + 11_000 {
         p.step();
@@ -488,4 +321,137 @@ fn the_spoken_reply_is_asked_for_and_fetched_whole() {
     }
     assert_eq!(p.ask(&get("/api/said", "000000")).0, 401);
     assert!(p.server.take().is_none());
+}
+
+#[test]
+fn dav_and_browser_share_only_paired_files() {
+    let mut p = Pair::new(0);
+    assert_eq!(
+        p.ask("GET /dav/ HTTP/1.1\r\nHost: 192.168.77.1\r\n\r\n").0,
+        401
+    );
+    let put = post("/dav/demo.txt", "hello").replacen("POST", "PUT", 1);
+    assert_eq!(p.ask(&put).0, 201);
+    assert_eq!(p.ask(&get("/dav/demo.txt", "000000")).0, 401);
+    assert_eq!(p.ask("PROPFIND /dav/ HTTP/1.1\r\nHost: 192.168.77.1\r\nDepth: 1\r\nAuthorization: Basic dXNiOjMxNDE1OQ==\r\n\r\n").0,207);
+    assert!(p.ask(&get("/dav/demo.txt", CODE)).1.ends_with("hello"));
+    assert_eq!(
+        p.ask(&get("/dav/demo.txt", CODE).replacen("GET", "DELETE", 1))
+            .0,
+        204
+    );
+    assert_eq!(p.ask(&get("/dav/demo.txt", CODE)).0, 404);
+}
+
+#[test]
+fn the_usb_disk_changes_hands_only_by_a_known_word() {
+    let mut p = Pair::new(0);
+    for (request, wish) in [
+        (get("/api/disk", CODE), Disk::State),
+        (post("/api/disk", "give"), Disk::Give),
+        (post("/api/disk", "take"), Disk::Take),
+        (post("/api/disk", "force"), Disk::Force),
+        (post("/api/disk", "accept"), Disk::Accept),
+        (post("/api/disk", "repair"), Disk::Repair),
+        (post("/api/disk", "reformat"), Disk::Reformat),
+    ] {
+        let h = p.send(request.as_bytes());
+        for _ in 0..20 {
+            p.step();
+        }
+        let (ticket, ask) = p.server.take().expect("asked");
+        assert_eq!(ask, Ask::Disk(wish));
+        p.server.answer(ticket, 200, "{}", p.now);
+        assert_eq!(p.finish(h), Some((200, "{}".into())));
+    }
+    for word in ["", "Give", "give ", "format"] {
+        assert_eq!(p.ask(&post("/api/disk", word)).0, 400, "{word:?}");
+    }
+    assert_eq!(
+        p.ask(&post("/api/disk", "force").replace(CODE, "000000")).0,
+        401
+    );
+    assert!(p.server.take().is_none());
+}
+
+#[test]
+fn a_download_and_the_time_of_day_need_the_code() {
+    let mut p = Pair::new(0);
+    for (request, expected) in [
+        (get("/api/download", CODE), Ask::Download(None)),
+        (
+            post("/api/download", "start\na/b/c.gguf\n\nhf_secret"),
+            Ask::Download(Some(Order("start\na/b/c.gguf\n\nhf_secret".into()))),
+        ),
+        (post("/api/time", "1800000000"), Ask::Time(1_800_000_000)),
+    ] {
+        assert_eq!(p.ask(&request.replace(CODE, "000000")).0, 401);
+        let h = p.send(request.as_bytes());
+        for _ in 0..20 {
+            p.step();
+        }
+        let (ticket, ask) = p.server.take().expect("asked");
+        assert_eq!(ask, expected);
+        assert!(!format!("{ask:?}").contains("secret"));
+        p.server.answer(ticket, 200, "{}", p.now);
+        assert_eq!(p.finish(h), Some((200, "{}".into())));
+    }
+    assert_eq!(p.ask(&post("/api/time", "noon")).0, 400);
+}
+
+/// The page's own logic is not run here: this holds the one line that keeps a
+/// replaced file of the same size from counting as the upload.
+#[test]
+fn a_lost_commit_of_a_replacing_upload_is_not_taken_as_done() {
+    let page = include_str!("../src/page.html");
+    assert!(page.contains("e.size === file.size && !job.replace) return;"));
+}
+
+#[test]
+fn health_is_told_to_those_with_the_code_without_asking_the_chat() {
+    let mut p = Pair::new(0);
+    p.server.set_health(String::from("{\"up_ms\":5}"));
+    let h = p.send(get("/api/health", CODE).as_bytes());
+    assert_eq!(p.finish(h), Some((200, "{\"up_ms\":5}".into())));
+    assert!(p.server.take().is_none());
+    let h = p.send(get("/api/health", "000000").as_bytes());
+    assert_eq!(p.finish(h).map(|r| r.0), Some(401));
+}
+
+#[test]
+fn a_chat_is_renamed_and_exported_with_the_code() {
+    let mut p = Pair::new(0);
+    let plain = "GET /api/export?id=3 HTTP/1.1\r\nHost: 192.168.77.1\r\n\r\n";
+    assert_eq!(p.ask(plain).0, 401);
+    for bad in [
+        "/api/export",
+        "/api/export?id=x",
+        "/api/export?id=4294967296",
+    ] {
+        assert_eq!(p.ask(&get(bad, CODE)).0, 400, "{bad}");
+    }
+    assert_eq!(p.ask(&post("/api/rename", "name")).0, 400);
+    assert!(p.server.take().is_none());
+    let take = |p: &mut Pair| {
+        (0..500)
+            .find_map(|_| {
+                p.step();
+                p.server.take()
+            })
+            .expect("asked")
+    };
+    for name in ["Zoë's 猫", ""] {
+        let h = p.send(post("/api/rename?id=3", name).as_bytes());
+        let (ticket, ask) = take(&mut p);
+        assert_eq!(ask, Ask::Rename(3, name.into()));
+        p.server.answer(ticket, 200, "{}", p.now);
+        assert_eq!(p.finish(h), Some((200, "{}".into())));
+    }
+    let h = p.send(get("/api/export?id=3", CODE).as_bytes());
+    let (ticket, ask) = take(&mut p);
+    assert_eq!(ask, Ask::Export(3));
+    let text = "A \"title\"\n\n[you]\nhi\n";
+    p.server
+        .answer_text_file(ticket, 3, "A \"ti\r\ntle\" 猫", text.as_bytes(), p.now);
+    assert_eq!(p.finish(h), Some((200, text.into())));
 }

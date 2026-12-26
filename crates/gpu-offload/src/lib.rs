@@ -18,9 +18,11 @@ mod interleave;
 mod kernels;
 mod load;
 pub mod membench;
+mod plan;
 mod profile;
 mod stats;
 mod sys;
+mod trace;
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -36,9 +38,12 @@ use compute::{
 };
 use gpu_runner::gpu::{load, Device, Job, Loaded, Runner, MAX_WORDS};
 
-pub use choice::{gpu_wins, MIN_WEIGHTS};
+pub use choice::{gpu_wins, place, Place, MIN_WEIGHTS};
 pub use kernels::{Format, Texel, FORMATS};
-pub use load::{load_split, Build, Gate, Kept, Lent, Life, Loading, Parts, Source};
+pub use load::{
+    load_split, load_split_planned, Build, Gate, Kept, Lent, Life, Loading, Parts, Source,
+};
+pub use plan::{MemoryPlan, DEFAULT_CHUNK};
 pub use profile::{Profile, Rounds};
 use split_load::layout::{self, LAYOUTS};
 pub use split_load::layout::{share_of, Ternary, CPU_ROW_GROUP, Q4R4_MIN_WEIGHTS};
@@ -48,6 +53,8 @@ pub use stats::{CpuRecord, GpuRecord};
 #[cfg(not(feature = "std"))]
 pub use sys::set_host;
 use sys::{warn, Guard, Instant, Mutex};
+use trace::{Part, Trace};
+pub use trace::{PhaseTrace, TraceLevel};
 
 /// The most weight-tokens (rows x columns x tokens) one submission computes,
 /// except that one workgroup of rows is never split. About 4 ms of `TQ1_0` at
@@ -278,13 +285,18 @@ impl<B: Copy> Scratch<B> {
         match self.0 {
             Some(b) if dev.words(b) >= words => Ok(b),
             _ => {
-                let grown = words.next_power_of_two().min(MAX_WORDS);
-                let b = dev.alloc_scratch(grown)?;
+                let b = dev.alloc_scratch(plan::grown(words))?;
                 self.0 = Some(b);
                 Ok(b)
             }
         }
     }
+}
+
+/// A submission of `tokens` tokens, in chunks of 16
+/// ([`Device::pace_weight`]).
+fn pace_weight(tokens: usize) -> u32 {
+    tokens.div_ceil(DEFAULT_CHUNK).max(1) as u32
 }
 
 struct Activations<B> {
@@ -327,6 +339,7 @@ struct State<D: Device> {
     /// The call of [`Backend::start_matmul`] still running.
     running: Option<(Key, usize, usize, Instant)>,
     records: Option<Gpu>,
+    trace: Trace,
 }
 
 /// A shared call that completed.
@@ -446,6 +459,39 @@ impl<D: Device> State<D> {
         self.stats.matrices += 1;
         self.stats.weight_bytes += 4 * (scale.len() + data.len()) as u64;
         self.matrices.insert(key(w), m);
+        Ok(())
+    }
+
+    /// The kernels that compute the matrices of `shapes`.
+    fn kernels_of<'k>(kernels: &'k [Kernels], shapes: &[plan::Shape]) -> Vec<&'k Loaded> {
+        (0..kernels.len())
+            .filter(|&i| shapes.iter().any(|s| s.format == i))
+            .flat_map(|i| kernels[i].loaded.iter())
+            .collect()
+    }
+
+    /// Take now what `shapes` need for chunks of `chunk` tokens, besides
+    /// their weights.
+    fn reserve(&mut self, shapes: &[plan::Shape], chunk: usize) -> Result<(), String> {
+        let kernels = Self::kernels_of(&self.kernels, shapes);
+        self.run.preallocate(&kernels)?;
+        let need = plan::scratch(shapes, chunk);
+        let dev = &mut self.run.dev;
+        for (buf, words) in [
+            (&mut self.x.q8_meta, need.q8_meta),
+            (&mut self.x.q8_data, need.q8_data),
+            (&mut self.x.q8_k, need.q8_k),
+        ] {
+            if words > 0 {
+                buf.reserve(dev, words)?;
+            }
+        }
+        for (i, &words) in need.y.iter().enumerate().filter(|y| *y.1 > 0) {
+            while self.y.len() <= i {
+                self.y.push(Scratch(None));
+            }
+            self.y[i].reserve(dev, words)?;
+        }
         Ok(())
     }
 
@@ -582,6 +628,7 @@ impl<D: Device> State<D> {
         let plan = self.plan(mats, tokens, DISPATCH_WORK, usize::MAX)?;
 
         let kernel = usize::from(tokens > 1);
+        self.trace.mark(Part::Prepare);
         let mut at = 0;
         while at < plan.len() {
             let mut end = at + 1;
@@ -602,8 +649,14 @@ impl<D: Device> State<D> {
                     buffers: &p.buffers,
                 })
                 .collect();
-            let (start, heat) = (Instant::now(), self.run.heat_time);
-            let time = self.run.batch(&jobs)?;
+            let (start, heat, busy) = (Instant::now(), self.run.heat_time, self.run.busy);
+            // `batch` in its two halves, for the trace.
+            self.run.dev.pace_weight(pace_weight(tokens));
+            self.run.begin_batch(&jobs)?;
+            self.trace.mark(Part::Record);
+            let time = self.run.finish_batch()?;
+            self.trace.mark(Part::Wait);
+            self.trace.submitted(self.run.busy - busy);
             self.stats.times.command += start
                 .elapsed()
                 .saturating_sub(time)
@@ -624,6 +677,7 @@ impl<D: Device> State<D> {
             }
         }
         self.stats.times.read += start.elapsed();
+        self.trace.mark(Part::Readback);
         Ok(())
     }
 }
@@ -709,8 +763,11 @@ impl<D: Device> State<D> {
                 buffers: &p.buffers,
             })
             .collect();
+        self.trace.mark(Part::Prepare);
         let start = Instant::now();
+        self.run.dev.pace_weight(pace_weight(tokens));
         self.run.begin_batch(&jobs)?;
+        self.trace.mark(Part::Record);
         self.stats.times.command += start.elapsed();
         self.stats.submissions += 1;
         self.stats.dispatches += jobs.len() as u64;
@@ -723,10 +780,13 @@ impl<D: Device> State<D> {
     fn finish(&mut self, total_rows: usize, out: &mut [f32]) -> Result<Finished, String> {
         let (key, tokens, rows, started) = self.running.take().ok_or("nothing was started")?;
         let (waiting, heat, busy) = (Instant::now(), self.run.heat_time, self.run.busy);
+        self.trace.mark(Part::Beside);
         // Submission to completion seen: it overlaps the CPU's rows.
         self.stats.gpu_time += self.run.finish_batch()?;
+        self.trace.mark(Part::Wait);
         let wait = waiting.elapsed().saturating_sub(self.run.heat_time - heat);
         let busy = self.run.busy - busy;
+        self.trace.submitted(busy);
         let idle = if self.run.timestamps {
             (waiting.duration_since(started) + wait).saturating_sub(busy)
         } else {
@@ -742,6 +802,7 @@ impl<D: Device> State<D> {
             self.stats.bytes_down += 4 * rows as u64;
         }
         self.stats.times.read += reading.elapsed();
+        self.trace.mark(Part::Readback);
         Ok(Finished {
             key,
             rows,
@@ -963,6 +1024,7 @@ where
             first_call: None,
             running: None,
             records: config.record.then(Gpu::default),
+            trace: Trace::default(),
         };
         state.run.spin = config.spin;
         state.run.timestamps = config.timestamps;
@@ -1313,6 +1375,42 @@ where
         self.off.load(Ordering::Relaxed)
     }
 
+    /// The arena a split load of these shapes needs, for chunks of `chunk`
+    /// tokens. `None`: the device has no fixed arena.
+    pub(crate) fn plan_memory(
+        &self,
+        shapes: &[plan::Shape],
+        weights: u64,
+        chunk: usize,
+    ) -> Option<MemoryPlan> {
+        let state = self.state();
+        let free = state.run.dev.free_bytes()?;
+        let kernels = State::<D>::kernels_of(&state.kernels, shapes);
+        Some(MemoryPlan {
+            chunk,
+            weights,
+            code: state.run.preallocation_bytes(&kernels),
+            scratch: plan::scratch(shapes, chunk).bytes(),
+            free,
+        })
+    }
+
+    pub(crate) fn reserve(&self, shapes: &[plan::Shape], chunk: usize) -> Result<(), String> {
+        self.state().reserve(shapes, chunk)
+    }
+
+    /// Record where the time between submissions goes. Off by default.
+    pub fn set_trace(&self, level: TraceLevel) {
+        let mut state = self.state();
+        state.trace.level = level;
+        state.trace.restart();
+    }
+
+    /// The trace of prompt reading and of writing, in that order.
+    pub fn trace(&self) -> [PhaseTrace; 2] {
+        self.state().trace.phases
+    }
+
     pub fn stats(&self) -> Stats {
         self.state().counters()
     }
@@ -1546,6 +1644,7 @@ where
         let start = Instant::now();
         let first = *state.first_call.get_or_insert(start);
         let before = state.counters();
+        state.trace.enter(self.phase());
         let done = match group {
             Some(group) if rows == (0..w.rows()) => {
                 state.run_grouped(key, group, xq, xq_k, tokens, out)
@@ -1697,6 +1796,9 @@ where
             }
         }
         self.phase.store(phase as u8, Ordering::Relaxed);
+        if phase == Phase::Prefill {
+            self.state().trace.restart();
+        }
     }
 
     fn takes_whole(&self, w: &WeightMatrix<'_>) -> bool {
@@ -1754,6 +1856,7 @@ where
         let start = Instant::now();
         state.first_call.get_or_insert(start);
         let before = state.counters();
+        state.trace.enter(self.phase());
         let done = state.start(k, xq.filter(|_| q8), xq_k.filter(|_| !q8), tokens, rows);
         state.stats.times.offload += start.elapsed();
         state.record(k, self.phase(), tokens, true, before);

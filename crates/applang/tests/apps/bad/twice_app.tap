@@ -1,0 +1,5 @@
+# expect: 3 duplicate named twice
+app "A"
+app "B"
+view:
+    gap()

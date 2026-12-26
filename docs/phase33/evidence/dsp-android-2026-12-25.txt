@@ -1,0 +1,22 @@
+OUNPU 61597cd, tools/bench-fp.sh under Android 2026-12-25, OUNPU_DSP_ISA=v66, i8, warm, 15 repetitions, seed 28, AC power.
+Columns as printed: shape, contract, backend, prepare, p50_ms, gflops (multiply and add counted apart: twice GMAC/s), bw_gbs, num, drift.
+   64x1024x3584 i8         qualcomm-hexagon unprepared     24.582     19.11    0.189 exact(rows=2/64) -
+  512x1024x3584 i8         qualcomm-hexagon prepared       20.199    186.05    0.571 exact(rows=2/512) -
+  512x1024x3584 i8         cpu      prepared       23.976    156.74    0.481 exact(rows=2/512) -
+   16x1024x3584 i8         qualcomm-hexagon prepared        1.663     70.64    2.355 exact(rows=2/16) -
+   16x1024x3584 i8         qualcomm-hexagon unprepared     16.831      6.98    0.233 exact(rows=2/16) -
+   64x1024x3584 i8         qualcomm-hexagon prepared        3.831    122.61    1.214 exact(rows=2/64) -
+  512x3584x1024 i8         cpu      prepared       30.097    124.87    0.253 exact(rows=2/512) -
+   64x3584x1024 i8         cpu      unprepared     10.573     44.43    0.394 exact(rows=2/64) -
+   16x1024x3584 i8         cpu      unprepared      5.827     20.15    0.672 exact(rows=2/16) -
+   16x1024x3584 i8         cpu      prepared        1.404     83.66    2.790 exact(rows=2/16) -
+   64x1024x3584 i8         cpu      unprepared     10.640     44.15    0.437 exact(rows=2/64) -
+  512x1024x3584 i8         qualcomm-hexagon unprepared     63.703     58.99    0.181 exact(rows=2/512) -
+  512x3584x1024 i8         qualcomm-hexagon prepared       49.487     75.94    0.154 exact(rows=2/512) -
+   64x1024x3584 i8         cpu      prepared        4.921     95.46    0.946 exact(rows=2/64) -
+  512x3584x1024 i8         qualcomm-hexagon unprepared    118.395     31.74    0.064 exact(rows=2/512) -
+   64x3584x1024 i8         qualcomm-hexagon prepared        7.716     60.88    0.539 exact(rows=2/64) -
+  512x3584x1024 i8         cpu      unprepared     43.208     86.98    0.176 exact(rows=2/512) -
+   64x3584x1024 i8         qualcomm-hexagon unprepared     68.364      6.87    0.061 exact(rows=2/64) -
+  512x1024x3584 i8         cpu      unprepared     56.414     66.62    0.204 exact(rows=2/512) -
+   64x3584x1024 i8         cpu      prepared        4.912     95.63    0.847 exact(rows=2/64) -

@@ -12,7 +12,8 @@ NOT TESTED.** Do not deploy to a phone that is not alioth.
 
 Status words below are copied from
 `docs/hardware/alioth-capability-matrix.md` and the Phase 22 capability matrix
-(internal record); no status is upgraded here.
+(internal record); no status is upgraded here. Rows changed on 2026-12-25 name
+their own records.
 
 ### Status classes
 
@@ -67,7 +68,7 @@ From the Phase 22 capability matrix (internal record):
 | UFS / partitions | Micron UFS on this unit; GPT/by-name partitions; A/B slots, active slot `_a` | device-verified (+ external-device-verified for another alioth unit) |
 | USB | DWC3 at `0xa600000`, `maximum-speed="high-speed"` (USB 2.0 only); CDC-ACM console path | device-verified (hardware) + external-device-verified + committed physical log |
 | Charger / gauge | PM8150B SMB5 main path; bare-metal charger/gauge support | device-verified + source-verified; bare-metal unsupported |
-| Thermal sensors / limits | 93 thermal zones exposed by Android; bare-metal monitoring with fixed limits and a rapid-rise stop (no frequency throttling) | device-verified (zones/temps) + source-verified (DT) + physical-verified (bare-metal thermal stops, `benchmarks/results/alioth-baremetal/phase21-hardware/2026-12-19-memclk/README.md`) |
+| Thermal sensors / limits | 93 thermal zones exposed by Android; bare-metal monitoring with fixed limits and a rapid-rise stop; with `bmllm.cpufreq=` the CPU clock is also stepped down, and the brake and governor are opt-in (`docs/phase35/THERMAL-GOVERNOR.md`) | device-verified (zones/temps) + source-verified (DT) + physical-verified (bare-metal thermal stops, `benchmarks/results/alioth-baremetal/phase21-hardware/2026-12-19-memclk/README.md`) |
 | Adreno 650 GPU | Requires Xiaomi-signed `a650_zap.mbn` and other firmware; `drivers/adreno` starts it with the phone's own firmware | BARE-METAL HARDWARE VERIFIED for the ternary Loyal model; the firmware is not in this repository |
 | Hexagon DSP / FastRPC / NPU | cDSP/ADSP/NPU present; Android FastRPC/HVX verified externally; bare-metal loading needs signed firmware and transport | external-device-verified / source-verified (Android); bare-metal unsupported/unresolved |
 | APSS watchdog at bootloader handoff | No device evidence that ABL leaves a short-bark reset watchdog running; exact handoff register state unread | unresolved (handoff register state); source-verified/external-device-verified for behavior |
@@ -141,22 +142,49 @@ by [`tools/models/fetch.sh`](../tools/models/fetch.sh).
 |---|---|---|---|---|---|---|
 | TinyStories `stories15M` | HOST TESTED | HOST TESTED | HOST TESTED | HOST TESTED, EMULATED, PHYSICAL VERIFIED | NOT TESTED | Token-for-token llama.cpp parity on host for F32/F16/Q8_0/Q4_0 (scalar and aarch64 backends); Q4_0 embedded kernel in QEMU 64/64 tokens (`tools/qemu-infer.sh`); first physical bare-metal inference ran stories15M on the POCO F3 (`docs/STATUS.md` §5). |
 | TinyStories `stories260K` | HOST TESTED | HOST TESTED | HOST TESTED | HOST TESTED, EMULATED | NOT TESTED | Host parity for F32/F16/Q8_0/Q4_0; Q4_0 used in QEMU disk/lifecycle tests and the Android app test suite. |
-| TinyLlama 1.1B | NOT TESTED | NOT TESTED | HOST TESTED | HOST TESTED | NOT TESTED | Q8_0/Q4_0 llama.cpp parity on host; optional large F16 is not in the default fetch/parity set; phone NOT TESTED. |
+| TinyLlama 1.1B | NOT TESTED | NOT TESTED | HOST TESTED | HOST TESTED | NOT TESTED | Q8_0/Q4_0 llama.cpp parity on host; optional large F16 is not in the default fetch/parity set. Q4_0 has Android phone runs, CPU and GPU (`docs/phase26/GPU-SESSION-6.md`, `-7`, `-10`); bare metal NOT TESTED. |
 | SmolLM2 135M (base and Instruct) | NOT TESTED | NOT TESTED | HOST TESTED, EMULATED, PHYSICAL VERIFIED | HOST TESTED, EMULATED, PHYSICAL VERIFIED | NOT TESTED | Q8_0/Q4_0 host parity; Android and bare-metal CPU runs and benchmarks PHYSICAL VERIFIED (SmolLM2-Instruct Q4_0, SmolLM2 Q8_0); QEMU disk/lifecycle/chat. Phase 22 notes SmolLM2 Q4_0 was not on the phone disk for the fixed-clock comparison (NOT TESTED there). Optional F16 NOT TESTED. |
 | Qwen3.5-0.8B | NOT TESTED | HOST TESTED | NOT TESTED | HOST TESTED, EMULATED, PHYSICAL VERIFIED | HOST TESTED, EMULATED, PHYSICAL VERIFIED | F16 is the conversion intermediate and parity reference, not a default published model. Q4_0/Q4_K_M have stored vectors and host parity; QEMU runs Qwen3.5 Q4_0 (infer + chat) and resident Q4_K_M (16/16 tokens exact; paged kernel mode NOT SUPPORTED). Android and bare metal PHYSICAL VERIFIED (Q4_K_M passes 1, 10 and 30 minutes; Q4_0 has a 64-token bare-metal run). Q8_0 has no published artifact or stored parity vector: NOT TESTED. |
 | Granite 3.1 1B-A400M (mixture of experts) | NOT TESTED | NOT TESTED | HOST TESTED | NOT TESTED | NOT TESTED | Q8_0 hosted parity (63/64 top-1 per prompt with near-tie exemption); no such model on the test machine in Phase 22, Android and bare metal NOT TESTED (`docs/phase20/moe.md`). |
+| LFM3-Omni-2B (text, pictures, sounds, speech) | NOT TESTED | NOT TESTED | NOT TESTED | HOST TESTED, EMULATED, PHYSICAL VERIFIED | NOT TESTED | Needs the `mmproj` file for pictures, sounds and speech (`docs/lfm3/REPORT.md`). Not on Android as a test subject. |
+
+The ternary Loyal model (TQ1_0, `qwen35`) does not fit these columns: bare metal
+runs are recorded in `docs/phase27/SESSION-15.md`.
+
+On 2026-12-25 every `.gguf` model file on the development Mac (all of the above
+except Granite, which is not there) was accepted by `inspect`, the loader and
+the tokenizer (`cargo test --release -p model-store --test real_files --
+--ignored`, HOST TESTED; loading only, no output compared).
+
+### What a model file must satisfy
+
+Anything else is refused with a message naming the key
+(`docs/phase34/GGUF-COMPATIBILITY.md`):
+
+* architecture `llama`, `qwen35`, `lfm3` or `granitemoe`;
+* `llama` and `granitemoe`: context at most 16,777,216, embedding 65,536,
+  feed-forward and shared expert 262,144, heads 1,024;
+* `llama` and `granitemoe`: no RoPE scaling (type `none`, or `linear` with
+  factor 1) and no sliding attention window;
+* `llama`: head width equal to embedding / heads;
+* `lfm3`: sliding window at most 16,777,216, head width at most 512;
+* begin, end and unknown token ids inside the vocabulary.
 
 Quantisation notes:
 
-* Stored weight types covered by the engine: `F32`, `F16`, `Q8_0`, `Q4_0`, `Q4_1`,
-  and the K-quants `Q4_K`, `Q5_K`, `Q6_K`, including the `Q4_K_M`/`Q5_K_M`
+* Stored weight types covered by the engine: `F32`, `F16`, `Q8_0`, `Q4_0`,
+  `Q4_1`, the K-quants `Q2_K`, `Q3_K`, `Q4_K`, `Q5_K`, `Q6_K`, and the ternary
+  `TQ1_0`, including the `Q4_K_M`/`Q5_K_M`
   mixtures that use llama.cpp's per-tensor selection (Qwen3.5 Q4_K_M contains
   132 Q4_K, 27 Q6_K and 140 F32 tensors). `Q8_K` is an activation/intermediate
-  type only. `Q2_K`, `Q3_K` and the IQ formats are not supported
-  (`docs/phase21/k-quants.md`).
-* The CPU reads two-dimensional `Q4_1` weights, including mixed Q4_0/Q4_1 files.
-  ARM64 uses SDOT when available and falls back to scalar code otherwise.
-  Q4_1 weights stay on the CPU. Expert stacks are unsupported.
+  type only. The IQ formats are not supported (`docs/phase21/k-quants.md`).
+* `Q4_1` (HOST TESTED; NOT TESTED on the phone, in QEMU or on the GPU): the
+  CPU only. Scalar reference and an SDOT kernel with the same bits; without
+  DotProd the reference runs. Common "Q4_0" files hold a few such tensors
+  (`bartowski` SmolLM2-135M-Instruct Q4_0: 3 of 272); that file answers "The
+  capital of France is Paris." as llama.cpp does (first 7 tokens checked). No
+  GPU kernel reads it, so such a matrix stays on the CPU. In the three-
+  dimensional expert stacks of a mixture-of-experts model it is refused.
 * K-quant accuracy uses the owner's exact-math rule against an f64 reference;
   greedy token parity is against llama.cpp (`docs/phase21/k-quants.md`).
 * Paged weights work on the host (`crates/paged-weights`); paged kernel

@@ -1,0 +1,34 @@
+app "Converter"
+
+state amount = "1"
+state kind = "km to miles"
+state kinds = ["km to miles", "miles to km", "C to F", "F to C", "kg to lb"]
+state factors = {"km to miles": 0.621371, "miles to km": 1.609344, "kg to lb": 2.204623}
+
+fn convert(value, how):
+    if how in factors:
+        return value * factors[how]
+    if how == "C to F":
+        return value * 9 / 5 + 32
+    return (value - 32) * 5 / 9
+
+view:
+    title("Converter")
+    input(amount, hint="amount")
+    for k in kinds:
+        button(k, choose)
+    card(title=kind):
+        value = num(amount)
+        if value != none:
+            text(round(convert(value, kind), 3), size="huge")
+        else:
+            text("not a number", color="bad")
+
+on choose(k):
+    kind = k
+
+test "freezing":
+    tap("C to F")
+    enter(amount, "0")
+    expect(convert(0, kind) == 32)
+    expect(convert(212, "F to C") == 100)

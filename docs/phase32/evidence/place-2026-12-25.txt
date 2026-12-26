@@ -1,0 +1,16 @@
+== gps 14:22:21
+  76.5 reply ('7', '11.050841')
+  76.5 ok   the model writes
+  76.5 log BMLLM: GPU_PLACE cpu type=Q4_0 why="the GPU is faster for ternary weights only"
+  76.5 health {"up_ms": 126970, "temp_mc": 50400, "heat": "normal", "turn_max_ms": 326, "generating": true, "tokens": 2, "decode_tok_s": 10.23}
+  76.5 ok   no panic
+gpu6: PASS
+== gpl 14:25:11
+  83.4 reply ('8', '2.3759763')
+  83.4 ok   the model writes
+  83.4 log BMLLM: GPU_PLAN chunk=64 need=5731803136 weights=5725388800 code=122880 scratch=6291456 free=5924384768 slack=192581632
+  83.4 log BMLLM: MODEL_LOAD path=models/loyal-6gb.gguf ms=21226 load_ms=20834 read_ms=19784 loader=pipeline sha256=fd6c4ab8bad7bd626b70c14fe139818b2501c54ced96130672afc01aed8ec079 verified=true gpu_matrices=401 gpu_bytes=5724898304 heap_free=607600896
+  83.4 log BMLLM: TUI MODEL gpu id=models/loyal-6gb.gguf
+  83.5 health {"up_ms": 149227, "temp_mc": 61600, "heat": "warm", "turn_max_ms": 1069, "generating": false, "tokens": 8, "decode_tok_s": 2.43}
+  83.5 ok   no panic
+gpu6: PASS

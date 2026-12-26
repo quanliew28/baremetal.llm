@@ -311,12 +311,12 @@ impl GeniSpi {
     unsafe fn read32(&self, base: usize, off: usize) -> u32 {
         // SAFETY: `base + off` is a 4-byte-aligned register in the caller's
         // MMIO window (constructor contract).
-        unsafe { ((base + off) as *const u32).read_volatile() }
+        unsafe { crate::mmio::read32(base + off) }
     }
 
     unsafe fn write32(&self, base: usize, off: usize, value: u32) {
         // SAFETY: same register/window contract as `read32`.
-        unsafe { ((base + off) as *mut u32).write_volatile(value) }
+        unsafe { crate::mmio::write32(base + off, value) }
     }
 
     fn set_cs(&self, assert: bool) -> Result<(), GeniError> {
@@ -540,8 +540,7 @@ pub unsafe fn probe_geni(se_base: usize, wrapper_base: usize) -> GeniProbe {
     // SAFETY: caller contract guarantees both MMIO windows and alignment;
     // every offset is one of the fixed 4-byte-aligned constants above.
     unsafe {
-        let read =
-            |base: usize, off: usize| -> u32 { ((base + off) as *const u32).read_volatile() };
+        let read = |base: usize, off: usize| -> u32 { crate::mmio::read32(base + off) };
         GeniProbe {
             hw_ver: read(wrapper_base, QUP_HW_VER_REG),
             fw_revision: read(se_base, GENI_FW_REVISION_RO),

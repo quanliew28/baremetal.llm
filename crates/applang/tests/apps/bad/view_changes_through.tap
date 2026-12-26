@@ -1,0 +1,10 @@
+# expect: 9 not-allowed which changes a state
+app "A"
+state a = 0
+fn bump():
+    a += 1
+fn outer():
+    bump()
+view:
+    outer()
+    text(a)

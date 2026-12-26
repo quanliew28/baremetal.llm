@@ -1,0 +1,59 @@
+app "Calculator"
+uses storage
+
+state shown = ""
+state note = ""
+state done = false
+
+fn worked(text, answer):
+    return text + " = " + answer
+
+view:
+    if shown == "":
+        text("0", size="large", color="dim")
+    else:
+        text(shown, size="large")
+    if note != "":
+        text(note, color="bad")
+    grid(4):
+        buttons("C ( ) /", press)
+        buttons("7 8 9 *", press)
+        buttons("4 5 6 -", press)
+        buttons("1 2 3 +", press)
+        buttons("0 . Del =", press)
+
+on press(key):
+    note = ""
+    if key == "C":
+        shown = ""
+        done = false
+    elif key == "Del":
+        shown = slice(shown, 0, max(len(shown) - 1, 0))
+        done = false
+    elif key == "=":
+        solve()
+    else:
+        if done and key in "0123456789.(":
+            shown = ""
+        done = false
+        if len(shown) < 100:
+            shown = shown + key
+
+on solve():
+    if shown == "":
+        return
+    result = calc(shown)
+    if result == "error":
+        note = "That cannot be worked out"
+        return
+    answer = str(round(result, 10))
+    sum = worked(shown, answer)
+    shown = answer
+    done = true
+
+test "adds":
+    tap("2")
+    tap("+")
+    tap("3")
+    tap("=")
+    expect(shown == "5")

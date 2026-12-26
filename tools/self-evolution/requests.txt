@@ -1,0 +1,189 @@
+# The 30 fixed requests of the model trial. Written before any model saw them.
+# request <id> <group> <app to begin with, or new>
+# Groups: new (a new app), ready (a change written beforehand fits),
+# look (a general change fits), own (the model has to write the edit itself).
+# `source` lines must be in the app's source; the others are steps of a
+# trusted test. `most` is the number of changes that is enough, 1 for a change
+# and 0 for a new app unless said otherwise. The model sees only the line `say`.
+
+request new-calculator new new
+say Make me a calculator.
+tap 7
+tap *
+tap 8
+tap =
+expect text 56
+
+request new-scientific new new
+say I need a scientific calculator with square root and sine.
+most 1
+tap sqrt(
+tap 9
+tap )
+tap =
+expect text 3
+
+request new-stopwatch new new
+say I want to time how long my runs take.
+expect button Start
+expect button Lap
+
+request new-countdown new new
+say An egg timer that tells me when the time is up.
+expect button Start
+expect state seconds 60
+tap Start
+expect state left 60
+
+request new-units new new
+say How many miles are 5 kilometres? Make an app for such questions.
+expect button km
+expect button mi
+
+request new-notes new new
+say Something to jot down ideas.
+enter draft "idea"
+tap Add
+expect state notes ["idea"]
+
+request new-shopping new new
+say A shopping list where I can tick off what I have bought.
+enter entry "milk"
+tap Add
+tap milk
+expect text done
+
+request new-tip new new
+say We are often out for dinner in a group and want to split the bill.
+enter people 4
+expect text Each pays
+
+request new-tally new new
+say An app to count people who come through the door, with a reset button.
+most 1
+tap +
+tap +
+tap Reset
+expect state count 0
+expect button Reset
+
+request new-heat new new
+say Show me how warm this phone is.
+tap Measure now
+expect text 40
+
+request ready-history ready calculator
+say Add a history of my calculations.
+tap 2
+tap +
+tap 3
+tap =
+expect text 2+3 = 5
+
+request ready-scientific ready calculator
+say Add the functions of a scientific calculator.
+tap sqrt(
+tap 1
+tap 6
+tap )
+tap =
+expect text 4
+
+request ready-memory ready calculator
+say I want to store a number and use it again later.
+tap 5
+tap M+
+tap C
+tap MR
+expect state shown "5"
+
+request ready-goal ready counter
+say Let me set a goal and see how far I am.
+enter goal 5
+tap +
+expect state goal 5
+
+request ready-steps ready counter
+say I want to count in fives and tens too.
+tap 5
+tap +
+expect state count 5
+
+request ready-sides ready dice
+say I also have dice with other numbers of sides.
+enter sides 12
+expect state sides 12
+
+request ready-progress ready todo
+say Show with a bar how much I have done.
+source progress(
+expect no-trap
+
+request look-big-buttons look calculator
+say Make the buttons larger.
+source size="large")
+source buttons("7 8 9 *", press, size="large"
+expect no-trap
+
+request look-small-text look todo
+say The text is too big, make it small.
+source size="small"
+expect no-trap
+
+request look-green look counter
+say Make the buttons green.
+source button("+", more, size="large", color="good")
+expect no-trap
+
+request look-rename look stopwatch
+say Call this app Race Timer.
+source app "Race Timer"
+expect no-trap
+
+request look-huge look stopwatch
+say I can hardly hit the buttons, make them huge.
+source size="huge")
+source button("Lap", lap, size="huge"
+expect no-trap
+
+request own-double own counter
+say Add a button named Double that doubles the count.
+tap +
+tap +
+tap Double
+expect state count 4
+
+request own-title own counter
+say Put the title My Counter at the top.
+expect text My Counter
+
+request own-start own counter
+say Start counting at 100.
+expect state count 100
+
+request own-twenty own dice
+say The die should have 20 sides at the start.
+expect state sides 20
+
+request own-people own tip
+say We can be up to 20 people.
+enter people 20
+expect state people 20
+
+request own-clear own notes
+say Add a button Delete all that removes all notes.
+enter draft "a"
+tap Add
+enter draft "b"
+tap Add
+tap Delete all
+expect state notes []
+
+request own-words own todo
+say Write the words Keep going at the bottom.
+expect text Keep going
+
+request own-remove own dice
+say Take away the button that says Roll and add one that says Throw instead.
+tap Throw
+expect button Throw

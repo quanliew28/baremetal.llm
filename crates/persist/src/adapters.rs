@@ -220,6 +220,7 @@ pub struct TuiSettings {
     pub output_tokens: u32,
     pub stop_at_eos: bool,
     pub ui_enabled: bool,
+    pub screen_minutes: u32,
 }
 
 impl Default for TuiSettings {
@@ -259,6 +260,7 @@ impl TuiSettings {
             output_tokens: prefs.output_tokens,
             stop_at_eos: settings.stop_at_eos,
             ui_enabled: prefs.ui_enabled,
+            screen_minutes: prefs.screen_minutes,
         }
     }
 
@@ -288,6 +290,7 @@ impl TuiSettings {
             measured_runs: self.measured_runs,
             prompt_tokens: self.prompt_tokens,
             output_tokens: self.output_tokens,
+            screen_minutes: self.screen_minutes,
         };
         (settings, prefs)
     }

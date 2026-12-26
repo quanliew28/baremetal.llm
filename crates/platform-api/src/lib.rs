@@ -6,6 +6,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod board;
+
 /// Where the engine is actually executing. Never mislabel one as another:
 /// this value is copied verbatim into every benchmark record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

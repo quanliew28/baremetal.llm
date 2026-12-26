@@ -104,7 +104,7 @@ fn read32(domain: usize, off: usize) -> u32 {
     // SAFETY: BASES[domain] + off (< 0x1000) is an EPSS domain
     // register block from the alioth DT / mainline sm8250.dtsi, inside the
     // default Device-nGnRE map; aligned 32-bit read.
-    unsafe { ((BASES[domain] + off) as *const u32).read_volatile() }
+    unsafe { crate::mmio::read32(BASES[domain] + off) }
 }
 
 fn write_perf_state(domain: usize, index: u32) {
@@ -112,7 +112,7 @@ fn write_perf_state(domain: usize, index: u32) {
     // caller to a valid row of this domain's LUT). Only reached when the boot
     // asked for `bmllm.cpufreq=max|<index>`.
     unsafe {
-        ((BASES[domain] + REG_PERF_STATE) as *mut u32).write_volatile(index);
+        crate::mmio::write32(BASES[domain] + REG_PERF_STATE, index);
     }
     CURRENT[domain].store(index, Ordering::Release);
     if read32(domain, REG_PERF_STATE) != index {

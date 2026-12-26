@@ -7,4 +7,5 @@
 
 pub mod board;
 pub mod facts;
+pub mod inventory;
 pub mod topology;

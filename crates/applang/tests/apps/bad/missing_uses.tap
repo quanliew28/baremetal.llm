@@ -1,0 +1,4 @@
+# expect: 4 not-allowed add the line: uses time
+app "A"
+view:
+    text(now())

@@ -16,18 +16,25 @@
 //! `docs/deployment.md`.
 #![no_std]
 
+pub mod adsp;
+pub mod audio;
 pub mod board;
 pub mod boot;
+pub mod camera;
 pub mod cpufreq;
 pub mod facts;
 pub mod failsafe;
 pub mod gpu;
 pub mod memclk;
+use sm8250::mmio;
 pub mod mmu;
 pub mod platform;
 pub mod ramoops;
+pub mod random;
 pub mod screen;
+pub mod spmi;
 pub mod stage1;
+pub mod stall;
 pub mod touch;
 pub mod uart;
 pub mod ufs_dsu;
@@ -36,6 +43,7 @@ pub mod ufs_gpt;
 pub mod ufs_state;
 pub mod usb;
 pub mod watchdog;
+pub mod wifi;
 
 pub use boot::boot;
 pub use platform::{AliothConsole, AliothCpuTopology, KernelPlatform};

@@ -5,10 +5,12 @@
 //! payload handoff have not been verified. Promote a value into runtime config
 //! only in the milestone that validates its provenance and use conditions.
 
+pub const PROFILE: platform_api::board::Board = platform_api::board::Board::Joyeuse;
+
 /// The exact joyeuse board-compatible string in the pinned mainline DTS.
-pub const BOARD_COMPATIBLE: &str = "xiaomi,joyeuse";
+pub const BOARD_COMPATIBLE: &str = PROFILE.compatible();
 /// The SoC-compatible string in the pinned mainline DTS.
-pub const SOC_COMPATIBLE: &str = "qcom,sm7125";
+pub const SOC_COMPATIBLE: &str = PROFILE.soc_compatible();
 
 /// Runtime architectural timer frequency.
 ///

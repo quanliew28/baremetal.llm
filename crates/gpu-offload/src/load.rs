@@ -20,7 +20,7 @@ use split_load::load::{self, Held, Loaded, Scratch, Spec, Verify};
 use split_load::pipeline;
 
 use crate::sys::{Instant, Mutex};
-use crate::{Config, GpuBackend, Stop};
+use crate::{plan, Config, GpuBackend, MemoryPlan, Stop};
 
 /// What the GPU is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,11 +185,17 @@ impl<D: Device> Device for Lent<D> {
     fn free_all(&mut self) -> bool {
         self.device().free_all()
     }
+    fn free_bytes(&self) -> Option<u64> {
+        self.get().free_bytes()
+    }
     fn flags(&self, buf: D::Buf) -> u64 {
         self.get().flags(buf)
     }
     fn scratch_memory(&mut self) -> &'static str {
         self.device().scratch_memory()
+    }
+    fn pace_weight(&mut self, weight: u32) {
+        self.device().pace_weight(weight);
     }
     fn watch(&mut self, watch: Watch<D::Buf>) {
         self.device().watch(watch);
@@ -289,17 +295,40 @@ where
     limits: Limits,
     pub sha256: String,
     pub verified: bool,
+    /// What the arena was planned for, if asked.
+    pub plan: Option<MemoryPlan>,
     /// The one pass over the file.
     pub load_time: Duration,
 }
 
 /// Load `source` split into the GPU behind `device` and the heap, over `cpu`.
+/// Arena memory is taken as it is needed.
 pub fn load_split<D>(
     cpu: &'static dyn Backend,
     device: Lent<D>,
     source: Source<'_>,
     how: Loading<'_>,
     build: &mut Build<'_>,
+) -> Result<Parts<D>, String>
+where
+    D: Device + Send,
+    D::Buf: Send,
+{
+    load_split_planned(cpu, device, source, how, build, None)
+}
+
+/// [`load_split`] with the arena planned, if `wanted` is given: the need is
+/// worked out before any weight is read, the load is refused if it does not
+/// fit, and the rest of it is taken after the weights. `wanted` is the largest
+/// prompt chunk; a smaller one is planned if that does not fit, down to
+/// [`plan::DEFAULT_CHUNK`].
+pub fn load_split_planned<D>(
+    cpu: &'static dyn Backend,
+    device: Lent<D>,
+    source: Source<'_>,
+    how: Loading<'_>,
+    build: &mut Build<'_>,
+    wanted: Option<usize>,
 ) -> Result<Parts<D>, String>
 where
     D: Device + Send,
@@ -338,6 +367,11 @@ where
     }
 
     let backend = GpuBackend::new(cpu, device, config)?;
+    let (shapes, weights) = plan::shapes(&header);
+    let planned = match wanted {
+        Some(wanted) => Some(fitting(&backend, &shapes, weights, wanted)?),
+        None => None,
+    };
     let mut bytes = alloc(scratch)?;
     let mut words = Vec::new();
     words
@@ -391,6 +425,9 @@ where
     if made.is_some() {
         return Err("the model gave the GPU no matrices".into());
     }
+    if let Some(planned) = planned {
+        backend.reserve(&shapes, planned.chunk)?;
+    }
     let held = loaded.held.iter().map(|h| (h.start, h.first_row)).collect();
     let (sha256, verified) = (loaded.sha256.clone(), loaded.verified);
     drop((gguf, loaded, header));
@@ -404,8 +441,36 @@ where
         limits,
         sha256,
         verified,
+        plan: planned,
         load_time,
     })
+}
+
+/// The plan for the largest chunk, of `wanted` and its halves down to the
+/// default, that the arena holds.
+fn fitting<D>(
+    backend: &GpuBackend<'static, Lent<D>>,
+    shapes: &[plan::Shape],
+    weights: u64,
+    wanted: usize,
+) -> Result<MemoryPlan, String>
+where
+    D: Device + Send,
+    D::Buf: Send,
+{
+    let mut chunk = wanted.max(plan::DEFAULT_CHUNK);
+    loop {
+        let planned = backend
+            .plan_memory(shapes, weights, chunk)
+            .ok_or("this device cannot say what its arena holds")?;
+        if planned.fits() {
+            return Ok(planned);
+        }
+        if chunk == plan::DEFAULT_CHUNK {
+            return Err(alloc::format!("the GPU arena is too small: {planned}"));
+        }
+        chunk = (chunk / 2).max(plan::DEFAULT_CHUNK);
+    }
 }
 
 impl<D> Parts<D>

@@ -18,14 +18,20 @@
 extern crate alloc;
 
 pub mod app;
+#[cfg(feature = "apps")]
+pub mod apps;
 pub mod bench;
+pub mod camera;
 pub mod commands;
 pub mod engine;
+pub mod files_host;
+pub mod guest;
 pub mod input;
 pub mod inset;
 pub mod layout;
 pub mod midstep;
 pub mod model_host;
+pub mod power;
 pub mod render;
 pub mod screens;
 pub mod shadow;

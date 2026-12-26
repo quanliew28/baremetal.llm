@@ -1,0 +1,8 @@
+# A user-specified check is visible. Further checks are hidden.
+request lift_checked original new
+say original: Show a lift floor starting at 3. Press Up to rise one floor or Down to go down one floor. | check: expect state floor 3 | tap Up | expect state floor 4
+tap Down
+expect text 2
+tap Up
+tap Up
+expect text 4

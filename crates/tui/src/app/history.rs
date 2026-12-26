@@ -63,6 +63,7 @@ impl App {
             self.navigate(Screen::Chat);
             return;
         }
+        self.camera_drop();
         let loaded = self.with_chats(|store| storage::load_conversation(store, id));
         match loaded {
             Some(Ok(record)) => {
@@ -83,11 +84,15 @@ impl App {
     pub(super) fn tap_delete_chat(&mut self, id: u32, button: Rect) {
         match self.confirm.on_tap(button, self.now_ns) {
             ConfirmOutcome::Confirmed => {
+                self.api_yield();
                 let removed = self.with_chats(|store| storage::remove_conversation(store, id));
                 if self.current_conversation_id() == Some(id) && removed == Some(Ok(())) {
                     // Not saved again by what ends the reply.
                     self.set_current_chat(None);
                     self.new_conversation();
+                }
+                if let Some(engine) = self.cfg.engine_mut() {
+                    engine.forget_chats();
                 }
                 self.refresh_history();
                 match removed {
@@ -149,7 +154,8 @@ impl App {
 
     /// Puts what the model now holds into the open chat's record.
     pub(super) fn sync_chat_tokens(&mut self) {
-        if self.engine_active || self.resume.is_some() {
+        // What a job has in the engine is not the chat.
+        if self.is_generating() || self.resume.is_some() {
             return;
         }
         let tokens = self.cfg.engine().and_then(|engine| engine.chat_tokens());

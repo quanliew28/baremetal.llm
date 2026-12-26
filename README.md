@@ -60,7 +60,7 @@ If this made you smile, **[give it a star](https://github.com/quanliew28/baremet
 so more people find it.
 
 > **What this is, honestly:** a research project and an early developer preview
-> (`0.1.0-alpha.1`). It works end to end, but bare metal supports exactly one
+> (`0.1.0-alpha.2`). It works end to end, but bare metal supports exactly one
 > phone, and things will break between versions. Every claim in the docs says
 > how it was tested: on the phone, in an emulator or on a computer. See
 > [`SECURITY.md`](SECURITY.md) and [`CHANGELOG.md`](CHANGELOG.md).
@@ -90,7 +90,12 @@ Bare metal on the POCO F3, with how each item was checked:
 | Typing over USB serial (`tools/alioth-chat.py`) | Works, on the phone |
 | Model inference on all 8 cores | Works, on the phone (10-minute run, 65.5 °C peak, no wrong tokens) |
 | CPU and GPU together | Works, on the phone, for the 27B Loyal model only: 2.1 to 2.9 tok/s against about 1 on the CPU, with the same tokens. Needs the GPU firmware from your own phone, which is not in this repository. The smaller models are as fast or faster on the CPU |
-| Pictures, sounds and spoken replies | Work, on the phone, with LFM3-Omni-2B through the web page. No camera, microphone or loudspeaker: files come from and go to the computer. A picture takes 11 to 14 s to the first word ([report](docs/lfm3/REPORT.md)) |
+| Pictures, sounds and spoken replies | Work, on the phone, with LFM3-Omni-2B through the web page. As files through the page, or from the browser's microphone and camera. A picture takes 11 to 14 s to the first word ([report](docs/lfm3/REPORT.md)) |
+| The phone's own cameras (`bmllm.camera=on`) | Early: the front and main cameras give pictures, and the model described one from the front camera rightly. Needs files from your own phone |
+| Talking to the phone (`bmllm.voice=on`) | Early: it listens, answers and drives the loudspeaker without a computer, but has not yet answered a spoken question rightly ([results](docs/phase37/HARDWARE-VALIDATION.md)) |
+| Model downloads over HTTPS | Work through a computer on the cable, which passes the encrypted bytes on |
+| Wi-Fi (`bmllm.wifi=on`) | Early: the phone turns its radio on without Android and joined one WPA2 network and downloaded a 92 MB model from Hugging Face. Tried with one router only; downloads are still started from the web page over the cable. Needs firmware from your own phone ([state](docs/wifi/PHONE.md)) |
+| API for programs written for OpenAI's | Works, on the phone, over the cable; off until you make a key ([how](docs/phase36/OPENAI-API.md)) |
 | Web page over the USB cable (`bmllm.net=usb`) | Works, on the phone, from macOS: chat, saved chats, model choice. Protected by a six-digit code, over plain HTTP, and reachable only from the computer at the other end |
 | Unplugging the cable | The console and the page come back by themselves; nothing was lost in 25 forced disconnects and 4 by hand |
 | Thermal stop | Works, on the phone: a run was stopped when the temperature rose too fast |
@@ -169,10 +174,11 @@ five rounds, 24 December 2026,
 Before this work, on 22 December, llama.cpp was faster in this test
 ([details](benchmarks/results/alioth-baremetal/phase25-hardware/2026-12-22-fair-short/README.md)).
 
-This is one phone and three models, not a general speed claim. SmolLM2 still
-reads long prompts more slowly than llama.cpp: by 5 % at 512 tokens above, and by
-10 % at 2,048 tokens in a later three-round test. All results, other prompt lengths
-and missed targets: [phase 28](docs/phase28/PERFORMANCE-RESULTS.md).
+This is one phone and three models, not a general speed claim. SmolLM2 read
+long prompts 5 to 10 % more slowly than llama.cpp in these tests; since a
+[later change](docs/phase30/ATTENTION.md) it is level with it at
+512 and 2,048 tokens. All results, other prompt lengths and missed targets:
+[phase 28](docs/phase28/PERFORMANCE-RESULTS.md).
 
 On bare metal the CPU clocks are held at fixed, conservative steps with
 temperature limits, so those runs are not directly comparable. A 10-minute
@@ -286,6 +292,12 @@ tools/release-gate.sh      # the full release check (clean work tree required)
 | `docs/` | Architecture, hardware notes, reports for each development phase |
 
 ## Learn more
+
+- [Board inventory and Joyeuse device-tree inspection](docs/phase40/README.md)
+- [Distribute inference requests across API workers](docs/phase41/README.md)
+- [Schedule requests by worker speed and heat](docs/phase42/README.md)
+- [Split a dense Llama model between hosted workers](docs/phase43/README.md)
+- [Reuse a distributed KV prefix](docs/phase44/README.md)
 
 - [Quick start](docs/QUICKSTART.md): hosted CLI, QEMU and developer-signed Android APK
 - [Architecture](docs/ARCHITECTURE.md): crates, platforms, optional integrations and data flow

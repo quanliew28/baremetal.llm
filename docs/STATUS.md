@@ -5,6 +5,57 @@ Orchestrator: Claude Opus 5.5. Implementation: DeepSeek V4.1 Flash via OpenCode
 not exposed by the provider — the project owner approved this id), run as Orca
 workers in isolated git worktrees.
 
+## [Alpha 2 device results and limitations](phase50/README.md)
+
+## Phases 40–44, 2026-12-26
+
+[Board inventory](phase40/README.md) ran on Alioth under Android. Joyeuse is limited to host inspection and a freestanding crate build.
+[Distributed inference](phase41/README.md) passed with two local API servers. A physical two-phone trial remains open.
+[Adaptive scheduling](phase42/README.md) passed local API tests with simulated thermal transitions in unit tests.
+[Layer sharding](phase43/README.md) and [KV prefix reuse](phase44/README.md) matched full scalar logits on local SmolLM2 and Stories15M runs. USB Mac-to-Android execution subsequently passed. SSH and two-phone execution remain unverified.
+
+## Phase 39, 2026-12-26
+
+[Original Tap generation, compiler feedback and host trials](phase39/README.md).
+The new path is opt-in. The full evaluation and device checks remain open.
+
+## Phase 38, 2026-12-26
+
+[Host and emulator results, commands and open device checks](phase38/README.md).
+Phone persistence and device endurance remain unverified.
+
+## Phases 36 and 37, 2026-12-25
+
+On the POCO F3 without Android unless marked. Report: [`phase36/FINAL-REPORT.md`](phase36/FINAL-REPORT.md). Start: [`phase36/BASELINE.md`](phase36/BASELINE.md).
+
+| Item | Result |
+|---|---|
+| HTTPS downloads from Hugging Face, resumed after a cut, checked by SHA-256 | VERIFIED HOST-ASSISTED: the phone does DNS, TCP, TLS and the check; a program on the computer passes the bytes on: [`phase36/HARDWARE-VALIDATION.md`](phase36/HARDWARE-VALIDATION.md) |
+| Internet through the computer's own sharing | IMPLEMENTED BUT UNVERIFIED |
+| API as OpenAI's, off until a key is made | VERIFIED ON BARE-METAL DEVICE with the `openai` program: [`phase36/OPENAI-API.md`](phase36/OPENAI-API.md) |
+| Wi-Fi | joining a WPA2 network and downloading over it: VERIFIED ON BARE-METAL DEVICE, with one router. WPA3: IMPLEMENTED BUT UNVERIFIED: [`wifi/PHONE.md`](wifi/PHONE.md) |
+| Spoken question and spoken reply through a browser | VERIFIED HOST-ASSISTED with recorded sounds |
+| Audio DSP, microphone, amplifiers | VERIFIED ON BARE-METAL DEVICE; whether the loudspeaker can be heard is not known |
+| Conversation with the phone's own microphone and loudspeaker | runs from end to end; **no right answer yet**, tried only with a clip from a computer: [`phase37/HARDWARE-VALIDATION.md`](phase37/HARDWARE-VALIDATION.md) |
+| Phone's main and front cameras | VERIFIED ON BARE-METAL DEVICE: a picture from the front camera was described rightly by the model; nobody has looked at one |
+| Ultra-wide and macro cameras | IMPLEMENTED BUT UNVERIFIED |
+| USB microphones and cameras, other sensors | NOT IMPLEMENTED: [`phase37/USB-AUDIO.md`](phase37/USB-AUDIO.md), [`phase37/SENSORS.md`](phase37/SENSORS.md) |
+
+## Phases 29 to 35, 2026-12-25
+
+On the POCO F3 unless marked. VERIFIED ON DEVICE where a page is linked.
+
+| Item | Result |
+|---|---|
+| Starts, 1 GB file ten times, a file each way while a model writes | [`phase29/PHONE.md`](phase29/PHONE.md) |
+| Long prompts under Android | level with llama.cpp at 512 and 2,048 tokens for SmolLM2; writing about 1.4 times: [`phase30/ATTENTION.md`](phase30/ATTENTION.md) |
+| K/V cache in 32, 16 or 8 bits | [`phase34/KV-CONTEXT.md`](phase34/KV-CONTEXT.md) |
+| Saved chats, settings, model choice on exFAT or FAT32 | VERIFIED IN EMULATION. On the phone they are in memory only: [`phase31/VALIDATION.md`](phase31/VALIDATION.md) |
+| Loyal 27B on CPU and GPU | reads a prompt at 7.4 tok/s, 6 % faster than before: [`phase32/PROMPT-CHUNK.md`](phase32/PROMPT-CHUNK.md) |
+| DSP without Android | BLOCKED: no firmware |
+| Idle wait, screen blank | work; what they save is not measured: [`phase35/IDLE-SCREEN-PROFILES.md`](phase35/IDLE-SCREEN-PROFILES.md) |
+| Battery reading | works, cable in: [`phase35/BATTERY.md`](phase35/BATTERY.md) |
+
 ## LFM3-Omni-2B, web page and USB
 
 On the POCO F3, 2026-12-24. Numbers, limits and what was missed: [`lfm3/REPORT.md`](lfm3/REPORT.md).
@@ -16,7 +67,7 @@ On the POCO F3, 2026-12-24. Numbers, limits and what was missed: [`lfm3/REPORT.m
 | Sounds and spoken replies | work, as files through the web page |
 | Web page over the USB cable | works from macOS |
 | Cable pulled | 25 forced and 4 real disconnects, nothing lost |
-| Wi-Fi | a study only: [`lfm3/WIFI.md`](lfm3/WIFI.md) |
+| Wi-Fi | a study then: [`lfm3/WIFI.md`](lfm3/WIFI.md); now see phases 36 and 37 above |
 
 ## Phase 24 — Loyal 6GB
 

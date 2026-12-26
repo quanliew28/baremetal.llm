@@ -1,0 +1,22 @@
+app "Slow"
+uses storage
+
+state total = 0
+
+fn weight():
+    s = 0
+    for i in range(200):
+        s += i
+    return s
+
+view:
+    text(str(total))
+    button("Add", add)
+
+on add():
+    for i in range(50):
+        total += weight()
+
+test "adds":
+    tap("Add")
+    expect(total == 995000)

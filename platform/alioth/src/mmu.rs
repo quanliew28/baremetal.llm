@@ -12,6 +12,8 @@
 //!   DWC3 DMA master see CPU writes without cache maintenance;
 //! * the DWC3 wrapper/core window (`0xa60_0000`, 1 MiB, low MMIO below DRAM):
 //!   explicitly mapped Device-nGnRE;
+//! * the SPMI arbiter (`0x0c40_0000..0x0e80_0000`): nothing, not even Device.
+//!   [`map_arbiter_page`] maps single pages of it on request;
 //! * ramoops (`0xb000_0000`, 4 MiB) stays inside DRAM Normal-WB; it is
 //!   excluded from the heap separately.
 //!
@@ -31,13 +33,21 @@ const L3_ENTRIES: usize = 512;
 /// ending at `0x2_8000_0000`.
 const MAX_L1_TABLES: usize = 10;
 /// Alioth's 35 MiB framebuffer splits 18 2 MiB blocks; the USB DMA pool adds
-/// at most one or two page tables; keep headroom.
-const L3_POOL_TABLES: usize = 56;
+/// at most one or two page tables, the shared memory and the audio DSP 22;
+/// keep headroom.
+const L3_POOL_TABLES: usize = 96;
+
+/// The SPMI arbiter, unmapped by `init`.
+const ARBITER_BASE: u64 = 0x0C40_0000;
+const ARBITER_END: u64 = 0x0E80_0000;
 
 const DESC_VALID: u64 = 0b01;
 const DESC_TABLE: u64 = 0b11;
 const DESC_PAGE: u64 = 0b11;
 const AF: u64 = 1 << 10;
+/// AP[2]: the page cannot be stored to.
+const READ_ONLY: u64 = 1 << 7;
+const NEVER_EXECUTE: u64 = (1 << 53) | (1 << 54);
 const SH_ISH: u64 = 3 << 8;
 const ATTR_DEVICE: u64 = 0;
 const ATTR_WB: u64 = 1;
@@ -184,6 +194,101 @@ fn map_device_range(base: u64, size: u64) -> Result<(), MmuError> {
         addr += BLOCK_SIZE;
     }
     Ok(())
+}
+
+/// Takes the arbiter out of the default Device map.
+fn unmap_arbiter() {
+    let mut addr = ARBITER_BASE;
+    while addr < ARBITER_END {
+        write_entry(l2_ptr(), (addr >> 21) as usize, 0);
+        addr += BLOCK_SIZE;
+    }
+}
+
+/// Maps one page of the SPMI arbiter Device-nGnRE, read-only unless
+/// `writable`. A page already mapped keeps its access. After `init`, from the
+/// main program's core only: nothing here keeps two cores from writing the
+/// tables at once. Entries only go from invalid to valid.
+pub(crate) fn map_arbiter_page(pa: u64, writable: bool) -> Result<(), MmuError> {
+    if !(ARBITER_BASE..ARBITER_END).contains(&pa) || pa & (PAGE_SIZE - 1) != 0 {
+        return Err(MmuError::MemoryRegionOutsideMap);
+    }
+    // All of the arbiter is in the first 1 GiB, so in the first L2 table.
+    let block = (pa >> 21) as usize;
+    let entry = read_entry(l2_ptr(), block);
+    let table = if entry & 0b11 == DESC_TABLE {
+        (entry & !0xfff) as *mut u64
+    } else {
+        let table = allocate_l3().ok_or(MmuError::TablePoolExhausted)?;
+        publish();
+        write_entry(l2_ptr(), block, table_desc(table as u64));
+        table
+    };
+    let page = ((pa / PAGE_SIZE) as usize) % L3_ENTRIES;
+    if read_entry(table, page) == 0 {
+        let access = if writable { 0 } else { READ_ONLY };
+        write_entry(
+            table,
+            page,
+            page_desc(pa, ATTR_DEVICE) | NEVER_EXECUTE | access,
+        );
+    }
+    publish();
+    Ok(())
+}
+
+/// Turns whole 2 MiB blocks of ordinary memory into Normal Non-cacheable, for
+/// good, on every core. For memory a device writes at any time: through a cache
+/// a line written back would undo what the device wrote beside our word.
+/// After `init`, from the main program's core only; `base..base+size` must be
+/// the caller's alone, and not in use by anyone while this runs.
+pub(crate) fn make_uncached(base: u64, size: u64) -> Result<(), MmuError> {
+    let end = base
+        .checked_add(size)
+        .filter(|&end| end <= (MAX_L1_TABLES as u64) << 30)
+        .ok_or(MmuError::MemoryRegionOutsideMap)?;
+    let blocks = || (base..end).step_by(BLOCK_SIZE as usize);
+    let index = |pa: u64| (pa >> 21) as usize;
+    if size == 0
+        || (base | size) & (BLOCK_SIZE - 1) != 0
+        || blocks().any(|pa| read_entry(l2_ptr(), index(pa)) != block_desc(pa, ATTR_WB))
+    {
+        return Err(MmuError::MemoryRegionOutsideMap);
+    }
+    clean_invalidate_range(base as usize, end as usize);
+    for pa in blocks() {
+        // Away, forgotten by every core, then back with the new kind.
+        write_entry(l2_ptr(), index(pa), 0);
+        forget_everywhere(pa);
+        write_entry(l2_ptr(), index(pa), block_desc(pa, ATTR_NC));
+    }
+    publish();
+    // Lines a core fetched ahead before its entry went.
+    clean_invalidate_range(base as usize, end as usize);
+    Ok(())
+}
+
+/// Drops the translation of the block at `pa` from every core.
+fn forget_everywhere(pa: u64) {
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: only makes the cores walk the tables again.
+    unsafe {
+        core::arch::asm!(
+            "dsb ishst", "tlbi vaae1is, {}", "dsb ish", "isb",
+            in(reg) pa >> 12, options(nostack)
+        );
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    let _ = pa;
+}
+
+/// Makes table writes visible to the table walker before what follows.
+fn publish() {
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: barriers with no memory operands.
+    unsafe {
+        core::arch::asm!("dsb ishst", "isb", options(nostack));
+    }
 }
 
 fn allocate_l3() -> Option<*mut u64> {
@@ -343,6 +448,8 @@ pub fn init(
         addr += BLOCK_SIZE;
     }
 
+    unmap_arbiter();
+
     for region in memory {
         map_wb_range(region.base, region.size)?;
     }
@@ -355,6 +462,11 @@ pub fn init(
     map_nc_range(framebuffer)?;
     for dma in [dma_nc, gpu_nc].into_iter().flatten() {
         map_nc_range(dma)?;
+    }
+    // Shared with processors that do not see our caches: the shared memory
+    // and the audio DSP's image region.
+    for (base, size) in [(0x8090_0000, 0x20_0000), (0x8bb0_0000, 0x250_0000)] {
+        map_nc_range(FramebufferRange { base, size })?;
     }
 
     enable_mmu();
@@ -425,5 +537,55 @@ pub fn clean_invalidate_range(start: usize, end: usize) {
     // SAFETY: DSB ISH is a barrier with no memory operands.
     unsafe {
         core::arch::asm!("dsb ish", options(nostack));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The descriptor that translates `pa`, 0 for none. The tables hold
+    /// addresses of themselves, as they do with the MMU off.
+    fn descriptor(pa: u64) -> u64 {
+        let entry = read_entry(l2_ptr(), (pa >> 21) as usize);
+        if entry & 0b11 != DESC_TABLE {
+            return entry;
+        }
+        let table = (entry & !0xfff) as *const u64;
+        read_entry(table, ((pa / PAGE_SIZE) as usize) % L3_ENTRIES)
+    }
+
+    // One test: the tables are statics.
+    #[test]
+    fn only_the_arbiter_pages_asked_for_are_mapped() {
+        zero_tables();
+        for block in 0..512 {
+            map_block(block * BLOCK_SIZE, ATTR_DEVICE);
+        }
+        unmap_arbiter();
+        for pa in (ARBITER_BASE..ARBITER_END).step_by(PAGE_SIZE as usize) {
+            assert_eq!(descriptor(pa), 0, "{pa:#x}");
+        }
+        assert_ne!(descriptor(ARBITER_BASE - PAGE_SIZE), 0);
+        assert_ne!(descriptor(ARBITER_END), 0);
+
+        let (core, observer) = (0x0C44_0000, 0x0E60_1000);
+        map_arbiter_page(core, false).unwrap();
+        map_arbiter_page(observer, true).unwrap();
+        assert_eq!(descriptor(core) & READ_ONLY, READ_ONLY);
+        assert_eq!(descriptor(observer) & READ_ONLY, 0);
+        assert_eq!(descriptor(core) & (7 << 2), ATTR_DEVICE << 2);
+        assert_eq!(descriptor(core) & 0xFFFF_F000, core);
+        // Asking again does not change the access.
+        map_arbiter_page(core, true).unwrap();
+        assert_eq!(descriptor(core) & READ_ONLY, READ_ONLY);
+        let mapped = (ARBITER_BASE..ARBITER_END)
+            .step_by(PAGE_SIZE as usize)
+            .filter(|&pa| descriptor(pa) != 0)
+            .count();
+        assert_eq!(mapped, 2);
+        for outside in [0, ARBITER_BASE - PAGE_SIZE, ARBITER_END, core + 8] {
+            assert!(map_arbiter_page(outside, true).is_err());
+        }
     }
 }

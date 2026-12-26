@@ -14,6 +14,14 @@ use adreno_package::{flags, Package, Param, ParamKind, REGID_NONE};
 use crate::heat::{self, HeatError};
 use crate::store::{add, fill, text, List, Text};
 
+/// The unit a device with an arena hands memory out in.
+pub const ARENA_PAGE: u64 = 4096;
+
+/// The arena a buffer of `words` words takes.
+pub fn page_bytes(words: usize) -> u64 {
+    (words as u64 * 4).max(1).next_multiple_of(ARENA_PAGE)
+}
+
 /// The most workgroups one dispatch may have.
 pub const MAX_GROUPS: u64 = 1 << 24;
 /// The most words one buffer may have: 512 MiB, enough for the whole `Q3_K`
@@ -90,6 +98,11 @@ pub trait Device {
     fn free(&mut self, _buf: Self::Buf) -> bool {
         false
     }
+    /// Bytes [`Self::alloc`] can still give, in whole [`ARENA_PAGE`]s, for a
+    /// device with a fixed arena.
+    fn free_bytes(&self) -> Option<u64> {
+        None
+    }
     /// The allocation flags the driver reports for `buf`.
     fn flags(&self, _buf: Self::Buf) -> u64 {
         0
@@ -108,6 +121,12 @@ pub trait Device {
     fn free_all(&mut self) -> bool {
         false
     }
+    /// How much the next submission counts towards the device's next look at
+    /// the temperature: 1 for a chunk of up to 16 prompt tokens, more for a
+    /// longer one, so that a device that looks every so many submissions looks
+    /// as often per token and in time. Applies to the next [`Self::begin`]
+    /// only; without a call it is 1.
+    fn pace_weight(&mut self, _weight: u32) {}
     /// Applies to the next [`Self::submit`] only.
     fn watch(&mut self, _watch: Watch<Self::Buf>) {}
     fn addr(&self, buf: Self::Buf) -> DeviceAddr;
@@ -467,6 +486,34 @@ impl<D: Device> Runner<D> {
             self.stopped = Some(e.clone());
         }
         result
+    }
+
+    /// The arena [`Self::preallocate`] would still take for `kernels`.
+    pub fn preallocation_bytes(&self, kernels: &[&Loaded]) -> u64 {
+        let mut seen: List<&str, MAX_KERNELS> = Default::default();
+        let mut bytes = 0;
+        for k in kernels {
+            let known = self.code.iter().any(|c| c.0 == k.name) || seen.contains(&k.name);
+            if !known && add(&mut seen, k.name).is_ok() {
+                bytes += page_bytes(k.package.code().len() / 4);
+            }
+        }
+        if self.tables.is_none() {
+            bytes += page_bytes(MAX_TABLES * TABLE_WORDS);
+        }
+        bytes
+    }
+
+    /// Upload the code of `kernels` and make the descriptor tables now, in
+    /// place of at their first use.
+    pub fn preallocate(&mut self, kernels: &[&Loaded]) -> Result<(), Text> {
+        for k in kernels {
+            self.code(k)?;
+        }
+        if self.tables.is_none() {
+            self.tables = Some(self.dev.alloc(MAX_TABLES * TABLE_WORDS)?);
+        }
+        Ok(())
     }
 
     /// Upload a kernel's code once.

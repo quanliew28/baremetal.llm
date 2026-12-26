@@ -10,8 +10,16 @@ default = []
 # Hangul syllables from Fusion Pixel 12px Mono (SIL OFL 1.1). Adds ~163 KiB of
 # glyph data; off in the default lean build.
 cjk = []
+# Shows Tap apps (`apps`) and their launcher, and lends the engine to an agent.
+apps = ["dep:agent", "dep:app-host", "dep:applang"]
+# Lets the kernel tune the writing workers while idle, and `/tune`.
+tune = ["dep:exec-planner"]
 
 [dependencies]
+agent = { path = "../agent", optional = true }
+exec-planner = { path = "../exec-planner", optional = true }
+app-host = { path = "../app-host", optional = true }
+applang = { path = "../applang", optional = true }
 touch-transform = { path = "../touch-transform" }
 platform-api.workspace = true
 benchmark.workspace = true
@@ -23,6 +31,10 @@ inference-core.workspace = true
 telemetry.workspace = true
 storage-api = { path = "../storage-api" }
 persist.workspace = true
+openai-api = { path = "../openai-api" }
+pcm = { path = "../pcm" }
+wlan = { path = "../wlan" }
+zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 backend-scalar.workspace = true
@@ -38,6 +50,14 @@ split-load = { path = "../split-load" }
 model-store = { path = "../model-store" }
 benchcmp = { path = "../../tools/benchcmp" }
 platform-hosted = { path = "../../platform/hosted" }
+
+[[example]]
+name = "desk_screens"
+required-features = ["apps"]
+
+[[example]]
+name = "app_screens"
+required-features = ["apps"]
 
 [lints]
 workspace = true

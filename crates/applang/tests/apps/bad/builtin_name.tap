@@ -1,0 +1,6 @@
+# expect: 3 duplicate already a name
+app "A"
+fn len(x):
+    return 1
+view:
+    gap()

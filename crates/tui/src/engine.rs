@@ -3,23 +3,43 @@
 //! OWNER: Agent B.
 
 use alloc::boxed::Box;
+use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::vec::Vec;
 use backend_api::{CpuExecutor, OpCounters};
 use compute::Backend;
 use inference_core::audio::AudioEncoder;
 use inference_core::chat::{self, ChatTemplate, ThinkingHistory};
+use inference_core::constraint::ByteConstraint;
 pub use inference_core::conversation::CancelOutcome;
-use inference_core::conversation::{Conversation, Recovery};
+use inference_core::conversation::{
+    Conversation, Recovery, TokenText, NO_ALLOWED_TOKEN, REPEATING_REPLY,
+};
+use inference_core::parked::ParkedState;
 use inference_core::sampler::SamplerConfig;
 use inference_core::speech::{self, Choice, SpeechDecoder, MAX_FRAMES};
 use inference_core::vision::{self, ImageEncoder};
 use inference_core::{InferenceError, Model, NoHook, Sampler, Session, SessionOptions, StepHook};
-use model_format::{Gguf, Limits};
+use model_format::{Gguf, GgufError, Limits};
+use pcm::sentence::Splitter;
 use platform_api::{Clock, WorkerPool, WorkerStat};
 #[cfg(test)]
 use tokenizer::TokenizerError;
 use tokenizer::{Tokenizer, Utf8Stream};
+
+/// What of a loaded model and its pool decides how fast it writes.
+#[cfg(feature = "tune")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TuneShape {
+    /// Workers of the pool.
+    pub pool_workers: usize,
+    /// Workers asked for; fewer than the pool's means set by hand.
+    pub workers: usize,
+    pub layers: usize,
+    pub hidden: usize,
+    pub vocab: usize,
+    pub weight_bytes: u64,
+}
 
 /// Error reported by an [`Engine`] implementation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +65,21 @@ impl EngineError {
             Self::StepFailed(what) => what,
         }
     }
+}
+
+/// Why [`Engine::start_messages`] refuses: the model's template has no such
+/// turn.
+pub const NO_SUCH_TURN: &str = "this model's template has no such turn";
+
+/// Why the last reply ended by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FinishReason {
+    /// The model ended its turn.
+    Stop,
+    /// The reply limit.
+    Length,
+    /// The context was full.
+    Context,
 }
 
 /// Result of one bounded [`Engine::step`] call.
@@ -162,7 +197,83 @@ pub trait Engine {
         self.check_chat(tokens)
     }
 
+    /// The most workers [`Self::reconfigure`] takes, if the engine knows: it
+    /// may be fewer than the device has cores.
+    fn max_workers(&self) -> Option<usize> {
+        None
+    }
+
+    /// Called before [`Self::reset`] when the user leaves a chat that stays
+    /// saved: an engine may keep its state for [`Self::restore_chat`].
+    fn park_chat(&mut self) {}
+
+    /// Drops what [`Self::park_chat`] kept.
+    fn forget_chats(&mut self) {}
+
     fn start(&mut self, prompt: &str, now_ns: u64) -> Result<(), EngineError>;
+
+    /// Holds the reply of the next turn to `constraint`; `None` takes back one
+    /// given before. `false` if the engine cannot.
+    ///
+    /// The next `start*` call uses it up, whether or not it succeeds, and
+    /// [`Self::reset`] drops it. Such a turn does not think. It fails with
+    /// `StepFailed` if the model finds nothing allowed or repeats itself.
+    fn constrain(&mut self, _constraint: Option<Box<dyn ByteConstraint>>) -> bool {
+        false
+    }
+
+    /// The most tokens the reply of the next turn may have, instead of the
+    /// configured limit; at least 1, at most the context. Used up and dropped
+    /// like [`Self::constrain`].
+    fn limit_reply(&mut self, _tokens: Option<usize>) {}
+
+    /// Tokens the conversation can still take, those of the next message and
+    /// its reply together. `None` if the engine cannot say.
+    fn context_room(&self) -> Option<usize> {
+        None
+    }
+
+    /// Says a tool's result as the next message of the user's side, between
+    /// `<tool_response>` tags. The result is data: it forms no special token.
+    fn start_tool_result(&mut self, _result: &str, _now_ns: u64) -> Result<(), EngineError> {
+        Err(EngineError::StartFailed(NO_SUCH_TURN))
+    }
+
+    /// [`Self::start`] for a message that is data: it forms no special token.
+    fn start_plain(&mut self, _message: &str, _now_ns: u64) -> Result<(), EngineError> {
+        Err(EngineError::StartFailed(NO_SUCH_TURN))
+    }
+
+    /// Starts a new conversation that another program brought along: its
+    /// system text, its finished exchanges and the message to answer. Only
+    /// on an empty conversation, see [`Self::reset`]. A model whose template
+    /// cannot render one of them refuses with [`NO_SUCH_TURN`].
+    fn start_messages(
+        &mut self,
+        _system: Option<&str>,
+        _history: &[(&str, &str)],
+        _last: &str,
+        _now_ns: u64,
+    ) -> Result<(), EngineError> {
+        Err(EngineError::StartFailed(NO_SUCH_TURN))
+    }
+
+    /// Continues `prompt` as it is, without the chat template. Only on an
+    /// empty conversation.
+    fn start_raw(&mut self, _prompt: &str, _now_ns: u64) -> Result<(), EngineError> {
+        Err(EngineError::StartFailed(NO_SUCH_TURN))
+    }
+
+    /// Tokens the model read for the current or last turn.
+    fn prompt_tokens(&self) -> Option<usize> {
+        None
+    }
+
+    /// Why the last turn ended. `None` while it runs, after a cancel or an
+    /// error other than a full context, or if the engine cannot say.
+    fn finish_reason(&self) -> Option<FinishReason> {
+        None
+    }
 
     /// Whether [`Self::start_with`] can be used: `None` if this model
     /// takes no pictures and sounds, else whether it has its [`MediaFile`].
@@ -190,17 +301,39 @@ pub trait Engine {
         Err(EngineError::StartFailed("this model takes text only"))
     }
 
-    /// Begins to say `text`, apart from the chat. The steps are those of a
-    /// reply, without tokens; [`Self::cancel`] ends it. Needs the encoders'
-    /// file, which has the voice too.
+    /// Begins to say `text`, apart from the chat, a sentence at a time. The
+    /// steps are those of a reply, without tokens; [`Self::cancel`] ends it.
+    /// Needs the encoders' file, which has the voice too.
     fn speak(&mut self, _text: &str) -> Result<(), EngineError> {
         Err(EngineError::StartFailed("this model cannot speak"))
     }
 
-    /// What was said last: samples of [`inference_core::speech::RATE`].
-    fn take_speech(&mut self) -> Option<Vec<i16>> {
+    /// Says the reply being written, of which `so_far` is there: the steps
+    /// say each sentence as soon as it is complete, and write the rest in
+    /// between. What is left when the reply is whole waits for
+    /// [`Self::speak_resume`].
+    fn speak_along(&mut self, _so_far: &str) -> Result<(), EngineError> {
+        Err(EngineError::StartFailed("this model cannot speak"))
+    }
+
+    /// Goes on with what [`Self::speak_along`] left. `false`: there is nothing.
+    fn speak_resume(&mut self) -> bool {
+        false
+    }
+
+    /// The sound of what was said last, or is being said. The next turn, stop
+    /// and reset take it away.
+    fn spoken(&self) -> Option<Spoken<'_>> {
         None
     }
+
+    /// [`Self::spoken`]'s file, given up once nothing more comes.
+    fn take_spoken(&mut self) -> Option<Vec<u8>> {
+        None
+    }
+
+    /// Drops what was said, and what was left to say, of the last reply.
+    fn forget_speech(&mut self) {}
 
     fn step(&mut self, now_ns: u64) -> EngineStep;
 
@@ -315,6 +448,35 @@ pub trait Engine {
 
     /// Fills measured inference metrics (shared `telemetry` definitions).
     fn metrics(&self, _out: &mut telemetry::InferenceMetrics) {}
+    /// `None`: this engine cannot be tuned.
+    #[cfg(feature = "tune")]
+    fn tune_shape(&self) -> Option<TuneShape> {
+        None
+    }
+    /// The tokens of a text, at most `max` of them.
+    #[cfg(feature = "tune")]
+    fn tune_tokens(&self, _text: &str, _max: usize) -> Option<Vec<u32>> {
+        None
+    }
+    /// Makes or empties a session of its own, apart from the chat's. False
+    /// while the chat is at work or without memory for it.
+    #[cfg(feature = "tune")]
+    fn tune_open(&mut self, _context: usize) -> bool {
+        false
+    }
+    /// Runs one token through that session on `workers` and gives the likeliest
+    /// next one. `None` without an open session or on a failure.
+    #[cfg(feature = "tune")]
+    fn tune_feed(&mut self, _token: u32, _workers: usize) -> Option<u32> {
+        None
+    }
+    /// Frees that session.
+    #[cfg(feature = "tune")]
+    fn tune_close(&mut self) {}
+    /// Workers for writing from the next step on. Not used while fewer than
+    /// all workers are set by hand.
+    #[cfg(feature = "tune")]
+    fn tune_apply(&mut self, _workers: Option<usize>) {}
 }
 
 /// Runtime engine configuration. Every field is applied by
@@ -381,6 +543,7 @@ fn map_tokenizer_error(err: TokenizerError) -> EngineError {
         TokenizerError::UnsupportedModel => "tokenizer: unsupported model",
         TokenizerError::BadVocab => "tokenizer: bad vocab",
         TokenizerError::TooManyTokens => "tokenizer: too many tokens",
+        TokenizerError::BadTokenId { .. } => "tokenizer: special token id out of range",
     })
 }
 
@@ -392,6 +555,9 @@ fn map_inference_error(err: InferenceError) -> EngineError {
         InferenceError::OutOfMemoryBudget { .. } => EngineError::StartFailed("out of memory"),
         InferenceError::AllocFailed => EngineError::StartFailed("allocation failed"),
         InferenceError::TokenOutOfRange(_) => EngineError::StepFailed("token out of range"),
+        InferenceError::Model(GgufError::InvalidConfig(
+            why @ (NO_ALLOWED_TOKEN | REPEATING_REPLY),
+        )) => EngineError::StepFailed(why),
         InferenceError::Model(_) => EngineError::LoadFailed("model error"),
         InferenceError::Accelerator(_) => EngineError::StepFailed("accelerator failure"),
     }
@@ -687,6 +853,25 @@ impl WorkerPool for LimitedPool<'_> {
     }
 }
 
+/// Chats kept beside the open one, and the most memory for them.
+const PARKED_CHATS: usize = 2;
+const PARKED_BYTES: u64 = 256 << 20;
+/// The largest free block has to be this many times a copy.
+const PARKED_ROOM: u64 = 4;
+
+/// The state of a chat that was left, with the tokens it stands for.
+struct ParkedChat {
+    tokens: Vec<u32>,
+    state: ParkedState,
+}
+
+/// What was asked for the next turn only.
+#[derive(Default)]
+struct NextTurn {
+    constraint: Option<Box<dyn ByteConstraint>>,
+    reply_limit: Option<usize>,
+}
+
 /// Adapter implementing [`Engine`] on top of the inference/tokenizer crates.
 ///
 /// The caller/platform owns the loaded [`Model`] (borrowed from `'static`
@@ -712,6 +897,9 @@ pub struct CoreEngine<C: Clock> {
     clock: C,
     model_max_seq_len: usize,
     max_bytes: u64,
+    /// The K/V storage of the session this engine was made with; every later
+    /// session takes it too.
+    kv_type: inference_core::KvType,
     /// The chat's snapshot was freed for a benchmark.
     lent: bool,
     /// Measured largest contiguous free block for the admission gate when the
@@ -750,12 +938,18 @@ pub struct CoreEngine<C: Clock> {
     turn_sampled: usize,
     /// Generated content tokens in the current turn (enforces the limit).
     turn_generated: usize,
+    next: NextTurn,
+    /// The current (or last) turn's own reply limit.
+    turn_reply_limit: Option<usize>,
     /// Committed conversation tokens in KV order (replayed on reconfigure).
     history: Vec<u32>,
     /// Tokens of the conversation that the model state does not hold yet: a
     /// reply stopped in the middle of a token is rolled back by the session
     /// and prefilled again in front of the next turn.
     unapplied: Vec<u32>,
+    /// Chats that were left, the oldest first. They go with the engine, so
+    /// with its model, tokenizer and K/V type.
+    parked: Vec<ParkedChat>,
     /// Time of the last token that went through the model.
     token_ns: u64,
     /// Time per prompt token of the last prompt step, with the clock then.
@@ -769,8 +963,8 @@ pub struct CoreEngine<C: Clock> {
     /// The encoders, and what is still to be encoded with where
     /// its rows go in the queued turn and the size it gets.
     media_file: Option<Box<dyn MediaFile>>,
-    speech: Option<Box<Speech>>,
-    said: Option<Vec<i16>>,
+    talk: Option<Box<Talk>>,
+    talks: u32,
     picture: Option<(Media, usize, vision::Size)>,
     picture_token: Option<u32>,
     /// How long the last picture or sound took to encode.
@@ -780,8 +974,17 @@ pub struct CoreEngine<C: Clock> {
     utf8: Utf8Stream,
     generated_tokens: usize,
     last_cancel: Option<CancelOutcome>,
+    finish: Option<FinishReason>,
+    /// The system text the model's template adds, and whether it has any.
+    default_system: Option<&'static str>,
+    system_turn: bool,
     timing: CoreTiming,
     weight_bytes: u64,
+    /// The tuner's own session; it goes with the engine, so before its model.
+    #[cfg(feature = "tune")]
+    tune_session: Option<Session<'static, 'static>>,
+    #[cfg(feature = "tune")]
+    tune_workers: Option<usize>,
 }
 
 impl<C: Clock> core::fmt::Debug for CoreEngine<C> {
@@ -924,6 +1127,7 @@ impl<C: Clock> CoreEngine<C> {
             clock,
             model_max_seq_len: model.config.max_seq_len,
             max_bytes: session_opts.max_bytes,
+            kv_type: session_opts.kv_type,
             lent: false,
             largest_free_block: None,
             largest_free_block_fn: None,
@@ -944,8 +1148,11 @@ impl<C: Clock> CoreEngine<C> {
             turn_last_sampled: None,
             turn_sampled: 0,
             turn_generated: 0,
+            next: NextTurn::default(),
+            turn_reply_limit: None,
             history: Vec::new(),
             unapplied: Vec::new(),
+            parked: Vec::new(),
             token_ns: 0,
             prompt_cost: None,
             clock_mhz: 0,
@@ -956,8 +1163,8 @@ impl<C: Clock> CoreEngine<C> {
                 .saturating_mul(model.config.n_layers as u64)
                 > LARGE_MODEL_WORK,
             media_file: None,
-            speech: None,
-            said: None,
+            talk: None,
+            talks: 0,
             picture: None,
             picture_token,
             picture_ns: 0,
@@ -965,8 +1172,15 @@ impl<C: Clock> CoreEngine<C> {
             utf8: Utf8Stream::default(),
             generated_tokens: 0,
             last_cancel: None,
+            finish: None,
+            default_system: chat::default_system(chat_template),
+            system_turn: qwen35 || chat::has_system_turn(template, chat_template),
             timing: CoreTiming::default(),
             weight_bytes,
+            #[cfg(feature = "tune")]
+            tune_session: None,
+            #[cfg(feature = "tune")]
+            tune_workers: None,
         })
     }
 
@@ -1014,6 +1228,8 @@ impl<C: Clock> CoreEngine<C> {
             } else {
                 ChatTemplate::detect(Some(s))
             };
+            self.default_system = chat::default_system(Some(s));
+            self.system_turn = self.qwen35 || chat::has_system_turn(self.template, Some(s));
             self.end_turn = chat::end_of_turn_token(self.template, &self.tokenizer);
             self.conv.set_end_turn_token(self.end_turn);
             let suffix = self.end_turn_suffix();
@@ -1027,6 +1243,9 @@ impl<C: Clock> CoreEngine<C> {
     /// reasoning can finish; the reference answer to "What is 2+3?" closes
     /// its reasoning after 118-177 tokens.
     fn reply_limit(&self) -> usize {
+        if let Some(limit) = self.turn_reply_limit {
+            return limit.clamp(1, self.config.context_len);
+        }
         let cfg = self.config.max_new_tokens;
         if self.turn_thinking {
             cfg.max(THINKING_MIN_REPLY.min(self.config.context_len / 2))
@@ -1053,8 +1272,7 @@ impl<C: Clock> CoreEngine<C> {
         if next.context_len > self.model_max_seq_len {
             return Err(ReconfigError::ExceedsModelLimit("context_len"));
         }
-        let max_workers = self.base_pool.workers().max(1);
-        if next.workers == 0 || next.workers > max_workers {
+        if next.workers == 0 || next.workers > self.base_pool.workers().max(1) {
             return Err(ReconfigError::Invalid(
                 "workers must be in 1..=pool workers",
             ));
@@ -1206,6 +1424,26 @@ impl<C: Clock> CoreEngine<C> {
         }
     }
 
+    /// Puts back the longest parked state whose tokens `tokens` starts with,
+    /// all of them and in order. Returns how many that are.
+    fn unpark(&mut self, tokens: &[u32]) -> usize {
+        if self.conv.thinking_history() != ThinkingHistory::RetainGenerated {
+            return 0;
+        }
+        let fits = |p: &ParkedChat| tokens.starts_with(&p.tokens);
+        let found = self.parked.iter().enumerate().filter(|(_, p)| fits(p));
+        let Some((at, _)) = found.max_by_key(|(_, p)| p.tokens.len()) else {
+            return 0;
+        };
+        let chat = self.parked.remove(at);
+        let done = self.conv.unpark(&chat.state);
+        if done {
+            chat.tokens.len()
+        } else {
+            0
+        }
+    }
+
     /// Records the turn just committed as the chat template renders it
     /// (Qwen3.5 only), so TemplateCompatible can replay it later.
     fn record_template_turn(&mut self) {
@@ -1246,7 +1484,15 @@ impl<C: Clock> CoreEngine<C> {
         self.conv.commit_tail()
     }
 
-    fn finish_current_turn(&mut self) -> EngineStep {
+    fn failed(&mut self, error: InferenceError) -> EngineStep {
+        if matches!(error, InferenceError::ContextExhausted) {
+            self.finish = Some(FinishReason::Context);
+        }
+        self.abort_turn();
+        EngineStep::Error(map_inference_error(error))
+    }
+
+    fn finish_current_turn(&mut self, why: FinishReason) -> EngineStep {
         let tail = self.prepare_commit();
         let backend = self.active_backend();
         let result = self.conv.finish_turn_with(backend, &self.pool);
@@ -1256,14 +1502,12 @@ impl<C: Clock> CoreEngine<C> {
                 self.record_template_turn();
                 self.clear_turn_state();
                 self.state = CoreState::Idle;
+                self.finish = Some(why);
                 EngineStep::Done
             }
-            Err(err) => {
-                // Conversation already rolled back on ContextExhausted; any
-                // other error is also closed to a consistent boundary.
-                self.abort_turn();
-                EngineStep::Error(map_inference_error(err))
-            }
+            // Conversation already rolled back on ContextExhausted; any
+            // other error is also closed to a consistent boundary.
+            Err(err) => self.failed(err),
         }
     }
 
@@ -1365,9 +1609,19 @@ impl<C: Clock> CoreEngine<C> {
         let feed_step = self.turn_sampled > 0;
         let backend = self.active_backend();
         let before = self.clock.now_ns();
+        let constrained = self.conv.is_constrained();
+        #[cfg(feature = "tune")]
+        let pool = self
+            .tune_workers
+            .filter(|_| self.config.workers == self.base_pool.workers().max(1))
+            .map(|n| LimitedPool::new(self.base_pool, n));
+        #[cfg(feature = "tune")]
+        let pool = pool.as_ref().unwrap_or(&self.pool);
+        #[cfg(not(feature = "tune"))]
+        let pool = &self.pool;
         let result = self
             .conv
-            .decode_step_with_pool_hook(backend, &self.pool, hook);
+            .decode_step_with_text(backend, pool, hook, &self.tokenizer);
         let after = self.clock.now_ns();
         let dt = after.saturating_sub(before);
         if feed_step {
@@ -1379,6 +1633,7 @@ impl<C: Clock> CoreEngine<C> {
             Ok(token) => {
                 let end = Some(token) == self.tokenizer.eos
                     || Some(token) == self.end_turn
+                    || (constrained && self.tokenizer.ends_reply(token))
                     || (self.qwen35 && chat::qwen35_is_stop_token(&self.tokenizer, token));
                 // A Stop that arrived while this token was computed: it is
                 // neither shown nor kept.
@@ -1390,7 +1645,7 @@ impl<C: Clock> CoreEngine<C> {
                 self.turn_last_sampled = Some(token);
                 self.turn_tokens.push(token);
                 if end {
-                    return self.finish_current_turn();
+                    return self.finish_current_turn(FinishReason::Stop);
                 }
                 self.turn_generated += 1;
                 self.generated_tokens += 1;
@@ -1424,24 +1679,134 @@ impl<C: Clock> CoreEngine<C> {
                 }
             }
             Err(InferenceError::Cancelled) if hook.abort => self.interrupt(),
-            Err(err) => {
-                self.abort_turn();
-                EngineStep::Error(map_inference_error(err))
-            }
+            Err(err) => self.failed(err),
         }
     }
 }
 
-/// The longest text said, in tokens; about as long as the longest speech.
+/// Why a sentence had no sound.
+const SAID_NOTHING: &str = "the model said nothing";
+/// The longest sentence said, in tokens; about as long as the longest speech.
 const SPEECH_TOKENS: usize = 400;
+/// The most sound kept of one reply: two minutes.
+const TALK_SAMPLES: usize = 120 * speech::RATE;
+/// The most sentences waiting to be said.
+const TALK_QUEUE: usize = 64;
+/// Bytes of a WAV file before its samples.
+pub const WAV_HEAD: usize = 44;
 
-/// A text being said, with a session of its own.
+/// The sound of a reply, sentence after sentence.
+#[derive(Clone, Copy)]
+pub struct Spoken<'a> {
+    /// Goes up with each reply said.
+    pub id: u32,
+    /// A WAV file, 16 bits, mono, of all made so far: it only grows.
+    pub wav: &'a [u8],
+    /// More is to come.
+    pub more: bool,
+    /// Some of the reply was left unsaid.
+    pub cut: bool,
+}
+
+impl core::fmt::Debug for Spoken<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Spoken")
+            .field("id", &self.id)
+            .field("bytes", &self.wav.len())
+            .field("more", &self.more)
+            .field("cut", &self.cut)
+            .finish()
+    }
+}
+
+/// A sentence being said, with a session of its own.
 struct Speech {
     session: Session<'static, 'static>,
     prompt: Vec<u32>,
     begun: bool,
     frames: Vec<speech::Frame>,
     seed: u64,
+}
+
+/// A reply being said.
+struct Talk {
+    split: Splitter,
+    queue: VecDeque<String>,
+    saying: Option<Box<Speech>>,
+    /// The reply still grows.
+    writing: bool,
+    /// The steps are this talk's alone: no reply is being written.
+    alone: bool,
+    wav: Vec<u8>,
+    cut: bool,
+}
+
+impl Talk {
+    fn new() -> Self {
+        Self {
+            split: Splitter::default(),
+            queue: VecDeque::new(),
+            saying: None,
+            writing: false,
+            alone: false,
+            wav: Vec::new(),
+            cut: false,
+        }
+    }
+
+    fn work(&self) -> bool {
+        self.saying.is_some() || !self.queue.is_empty()
+    }
+
+    /// Takes more of the reply; `None`: it is whole.
+    fn hear(&mut self, more: Option<&str>) {
+        let (queue, cut) = (&mut self.queue, &mut self.cut);
+        let add = |piece: &str| match queue.len() < TALK_QUEUE && !*cut {
+            true => queue.push_back(piece.into()),
+            false => *cut = true,
+        };
+        match more {
+            Some(text) => self.split.push(text, add),
+            None => {
+                self.split.finish(add);
+                self.writing = false;
+            }
+        }
+    }
+
+    /// Says no more, and keeps what was made.
+    fn give_up(&mut self) {
+        self.cut = true;
+        self.queue.clear();
+        self.saying = None;
+        self.split.reset();
+    }
+
+    fn append(&mut self, sound: &[f32]) -> Result<(), EngineError> {
+        let had = self.wav.len().saturating_sub(WAV_HEAD) / 2;
+        let take = sound.len().min(TALK_SAMPLES - had);
+        let head = if self.wav.is_empty() { WAV_HEAD } else { 0 };
+        self.wav
+            .try_reserve(head + 2 * take)
+            .map_err(|_| EngineError::StartFailed("no memory for the sound"))?;
+        if head > 0 {
+            let rate = speech::RATE as u32;
+            self.wav
+                .extend_from_slice(b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0");
+            self.wav.extend_from_slice(&rate.to_le_bytes());
+            self.wav.extend_from_slice(&(2 * rate).to_le_bytes());
+            self.wav.extend_from_slice(b"\x02\0\x10\0data\0\0\0\0");
+        }
+        let samples = sound[..take].iter().map(|v| (v * 32767.0) as i16);
+        self.wav.extend(samples.flat_map(i16::to_le_bytes));
+        let len = (self.wav.len() - WAV_HEAD) as u32;
+        self.wav[4..8].copy_from_slice(&(36 + len).to_le_bytes());
+        self.wav[40..44].copy_from_slice(&len.to_le_bytes());
+        if take < sound.len() {
+            self.give_up();
+        }
+        Ok(())
+    }
 }
 
 /// Without the marks a voice would read out.
@@ -1561,9 +1926,13 @@ impl<C: Clock> CoreEngine<C> {
         Ok(out)
     }
 
-    /// One step of a speech: its prompt, 80 ms of codes, or all of the sound.
-    /// `true` when it is over.
-    fn say(&mut self, speech: &mut Speech, hook: &mut StopHook<'_>) -> Result<bool, EngineError> {
+    /// One step of a sentence: its prompt, 80 ms of codes, or all of the
+    /// sound, which is given when it is over.
+    fn say(
+        &mut self,
+        speech: &mut Speech,
+        hook: &mut StopHook<'_>,
+    ) -> Result<Option<Vec<f32>>, EngineError> {
         let file = self.media_file.as_deref();
         let file = file.ok_or(EngineError::StartFailed("no encoder is loaded"))?;
         let backend = self.active_backend();
@@ -1572,7 +1941,7 @@ impl<C: Clock> CoreEngine<C> {
             s.prefill(&speech.prompt, backend, &self.pool, hook)
                 .map_err(map_inference_error)?;
             speech.begun = true;
-            return Ok(false);
+            return Ok(None);
         }
         let voice = encoder(file, SpeechDecoder::load, SpeechDecoder::adopt_q4_0x4)?;
         let counters = OpCounters::new();
@@ -1595,22 +1964,120 @@ impl<C: Clock> CoreEngine<C> {
                 .and_then(|()| s.decode(0, backend, &self.pool, hook))
                 .map_err(map_inference_error)?;
             speech.frames.push(frame);
-            return Ok(false);
+            return Ok(None);
         }
         if speech.frames.is_empty() {
-            return Err(EngineError::StartFailed("the model said nothing"));
+            return Err(EngineError::StartFailed(SAID_NOTHING));
         }
         let sound = voice
             .sound(&exec, &self.pool, &speech.frames, &mut |step, _| {
                 hook.between_layers(step)
             })
             .map_err(map_inference_error)?;
-        let mut said = Vec::new();
-        said.try_reserve_exact(sound.len())
-            .map_err(|_| EngineError::StartFailed("no memory for the sound"))?;
-        said.extend(sound.iter().map(|v| (v * 32767.0) as i16));
-        self.said = Some(said);
-        Ok(true)
+        Ok(Some(sound))
+    }
+
+    /// Whether steps are saying a reply with nothing else going on.
+    fn talking(&self) -> bool {
+        self.talk.as_ref().is_some_and(|t| t.alone && t.work())
+    }
+
+    /// The voice is there to be used.
+    fn may_speak(&self) -> Result<(), EngineError> {
+        if self.media_file.is_none() || !self.model.is_lfm3() {
+            return Err(EngineError::StartFailed("no encoder is loaded"));
+        }
+        Ok(())
+    }
+
+    fn sentence(&mut self, text: &str) -> Result<Box<Speech>, EngineError> {
+        let prompt = self.speech_prompt(text)?;
+        if prompt.len() > SPEECH_TOKENS {
+            return Err(EngineError::StartFailed("the text is too long to say"));
+        }
+        let options = SessionOptions {
+            context_len: prompt.len() + MAX_FRAMES + 1,
+            max_bytes: self.max_bytes,
+            kv_type: self.kv_type,
+        };
+        let mut session = Session::new(self.model, options).map_err(map_inference_error)?;
+        session.set_hidden_only(true);
+        Ok(Box::new(Speech {
+            session,
+            prompt,
+            begun: false,
+            frames: Vec::new(),
+            seed: self.clock.now_ns(),
+        }))
+    }
+
+    /// One step of the sentences waiting.
+    fn talk_step(&mut self, talk: &mut Talk, hook: &mut StopHook<'_>) -> Result<(), EngineError> {
+        let mut speech = match talk.saying.take() {
+            Some(speech) => speech,
+            None => {
+                let Some(text) = talk.queue.pop_front() else {
+                    return Ok(());
+                };
+                let text = sayable(&text);
+                if text.is_empty() {
+                    return Ok(());
+                }
+                self.sentence(&text)?
+            }
+        };
+        match self.say(&mut speech, hook) {
+            Ok(Some(sound)) => talk.append(&sound),
+            Ok(None) => {
+                talk.saying = Some(speech);
+                Ok(())
+            }
+            // A sentence the model says nothing for is passed over.
+            Err(EngineError::StartFailed(SAID_NOTHING)) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// One step of the reply.
+    fn write_step(&mut self, hook: &mut StopHook<'_>) -> EngineStep {
+        match self.state {
+            CoreState::Idle => EngineStep::Idle,
+            CoreState::Prefilling if self.picture.is_some() => self.look(hook),
+            CoreState::Prefilling => {
+                let backend = self.active_backend();
+                let chunk = self.prefill_chunk();
+                let before = self.clock.now_ns();
+                let result = self
+                    .conv
+                    .prefill_step_with_pool_hook(chunk, backend, &self.pool, hook);
+                let after = self.clock.now_ns();
+                let spent = after.saturating_sub(before);
+                self.timing.record_prefill(spent);
+                if let Ok(tokens @ PREFILL_MIN_TOKENS..) = result {
+                    self.prompt_cost = Some((spent / tokens as u64, self.clock_mhz));
+                }
+                match result {
+                    Ok(_) => {
+                        if self.conv.has_pending_prefill() {
+                            EngineStep::Progress
+                        } else {
+                            self.timing.finish_prefill();
+                            self.state = CoreState::Decoding;
+                            hook.decoding = true;
+                            self.step_decoding(hook)
+                        }
+                    }
+                    Err(InferenceError::Cancelled) if hook.abort => self.interrupt(),
+                    Err(err) => self.failed(err),
+                }
+            }
+            CoreState::Decoding => {
+                if self.turn_generated >= self.reply_limit() {
+                    return self.finish_current_turn(FinishReason::Length);
+                }
+                self.step_decoding(hook)
+            }
+        }
     }
 
     /// The step in which the waiting picture or sound is encoded.
@@ -1655,7 +2122,9 @@ impl<C: Clock> CoreEngine<C> {
     }
 
     fn begin(&mut self, prompt: &str, media: Option<Media>) -> Result<(), EngineError> {
-        if !matches!(self.state, CoreState::Idle) || self.speech.is_some() {
+        let next = core::mem::take(&mut self.next);
+        let thinking = self.thinking && next.constraint.is_none();
+        if !matches!(self.state, CoreState::Idle) || self.talking() {
             return Err(EngineError::Busy);
         }
         if prompt.is_empty() {
@@ -1663,7 +2132,7 @@ impl<C: Clock> CoreEngine<C> {
         }
         let first_turn = self.history.is_empty() && self.unapplied.is_empty();
         let mut user_tokens = if self.qwen35 {
-            chat::qwen35_turn_tokens(&self.tokenizer, prompt, self.thinking)
+            chat::qwen35_turn_tokens(&self.tokenizer, prompt, thinking)
         } else {
             chat::user_turn_tokens(self.template, &self.tokenizer, prompt, first_turn)
         };
@@ -1675,21 +2144,133 @@ impl<C: Clock> CoreEngine<C> {
                 "its picture or sound is no longer there; start a new chat",
             ));
         }
+        if media.is_some() {
+            // Encoding needs the memory.
+            self.parked.clear();
+        }
         let picture = match media {
             Some(media) => Some(self.place(media, &mut user_tokens)?),
             None => None,
         };
+        self.queue_turn(user_tokens, prompt, picture, thinking, next)
+    }
+
+    /// Whether nothing of a conversation is in the engine.
+    fn empty(&self) -> bool {
+        self.history.is_empty()
+            && self.unapplied.is_empty()
+            && self.conv.template_history().is_empty()
+    }
+
+    /// The tokens the next turn starts from: the history that is in the model
+    /// state or replayed into it, and the end of a stopped reply.
+    fn next_base(&self) -> (usize, usize) {
         let template = self.qwen35
             && self.conv.thinking_history() == ThinkingHistory::TemplateCompatible
             && self.conv.template_history_complete()
             && !self.conv.template_history().is_empty();
-        let base = if template {
-            self.conv.template_history().len()
-        } else {
-            self.history.len()
-        };
         // A template replay already contains a stopped turn.
-        let again = if template { 0 } else { self.unapplied.len() };
+        if template {
+            (self.conv.template_history().len(), 0)
+        } else {
+            (self.history.len(), self.unapplied.len())
+        }
+    }
+
+    /// A turn whose text is data and forms no special token. `wrap` goes
+    /// around the text.
+    fn plain_turn(
+        &mut self,
+        role: &str,
+        wrap: Option<(&str, &str)>,
+        text: &str,
+    ) -> Result<(), EngineError> {
+        let next = core::mem::take(&mut self.next);
+        if !matches!(self.state, CoreState::Idle) || self.talking() {
+            return Err(EngineError::Busy);
+        }
+        let refused = EngineError::StartFailed(NO_SUCH_TURN);
+        let lfm3 = self.template == ChatTemplate::Lfm3;
+        if !self.qwen35 && !lfm3 && self.template != ChatTemplate::ChatMl {
+            return Err(refused);
+        }
+        let id = |name| self.tokenizer.token_id(name).ok_or(refused);
+        let (start, end) = (id("<|im_start|>")?, id("<|im_end|>")?);
+        let wrap = match wrap {
+            Some((open, close)) => Some((id(open)?, id(close)?)),
+            None => None,
+        };
+        if self.has_picture(&self.unapplied) {
+            return Err(EngineError::StartFailed(
+                "its picture or sound is no longer there; start a new chat",
+            ));
+        }
+        let thinking = self.thinking && next.constraint.is_none();
+        let limit = self.config.context_len;
+        let failed = |error| match error {
+            tokenizer::TokenizerError::TooManyTokens => EngineError::ContextExhausted,
+            _ => EngineError::StartFailed("tokenization failed"),
+        };
+        // Qwen's template trims every message.
+        let text = if self.qwen35 { text.trim() } else { text };
+        if text.len() > limit.saturating_mul(64) {
+            return Err(EngineError::ContextExhausted);
+        }
+        let mut body = String::new();
+        body.try_reserve(text.len().saturating_add(2))
+            .map_err(|_| EngineError::StartFailed("allocation failed"))?;
+        if wrap.is_some() {
+            body.push('\n');
+        }
+        body.push_str(text);
+        if wrap.is_some() {
+            body.push('\n');
+        }
+
+        let mut tokens = Vec::new();
+        let first_turn = self.history.is_empty() && self.unapplied.is_empty();
+        if first_turn && (self.tokenizer.add_bos || lfm3) && !self.qwen35 {
+            tokens.extend(self.tokenizer.bos);
+        }
+        let tok = &self.tokenizer;
+        let template =
+            |text: &str, out: &mut Vec<u32>| tok.encode(text, false, limit, out).map_err(failed);
+        tokens.push(start);
+        template(role, &mut tokens)?;
+        tokens.extend(wrap.map(|w| w.0));
+        tok.encode_plain(&body, limit, &mut tokens)
+            .map_err(failed)?;
+        tokens.extend(wrap.map(|w| w.1));
+        tokens.push(end);
+        template("\n", &mut tokens)?;
+        tokens.push(start);
+        template("assistant\n", &mut tokens)?;
+        if lfm3 {
+            template("<think></think>", &mut tokens)?;
+        } else if self.qwen35 && thinking {
+            template("<think>\n", &mut tokens)?;
+        } else if self.qwen35 {
+            template("<think>\n\n</think>\n\n", &mut tokens)?;
+        }
+        // The turn has no rendering a replay could read again.
+        if self.qwen35 {
+            self.conv.mark_template_history_incomplete();
+        }
+        self.queue_turn(tokens, "", None, thinking, next)
+    }
+
+    /// Queues the tokens of a turn whose user text is `prompt`.
+    fn queue_turn(
+        &mut self,
+        user_tokens: Vec<u32>,
+        prompt: &str,
+        picture: Option<(Media, usize, vision::Size)>,
+        thinking: bool,
+        next: NextTurn,
+    ) -> Result<(), EngineError> {
+        // Nothing of an old reply is left to be heard.
+        self.talk = None;
+        let (base, again) = self.next_base();
         if base.saturating_add(again).saturating_add(user_tokens.len()) > self.config.context_len {
             return Err(EngineError::ContextExhausted);
         }
@@ -1701,6 +2282,8 @@ impl<C: Clock> CoreEngine<C> {
         self.conv
             .begin_user_turn(&queued)
             .map_err(map_inference_error)?;
+        self.conv.set_constraint(next.constraint);
+        self.turn_reply_limit = next.reply_limit;
         // A stopped turn's rows would be taken for this one's tokens.
         self.conv.clear_media();
         if self.conv.last_replay_tokens() > 0 {
@@ -1711,11 +2294,12 @@ impl<C: Clock> CoreEngine<C> {
             self.history.extend_from_slice(self.conv.template_history());
         }
         self.last_cancel = None;
+        self.finish = None;
         self.clear_turn_state();
         self.picture = picture.map(|(p, at, size)| (p, again + at, size));
         self.turn_prompt.push_str(prompt);
         self.turn_tokens.extend_from_slice(&queued);
-        self.turn_thinking = self.qwen35 && self.thinking;
+        self.turn_thinking = self.qwen35 && thinking;
         self.think_split = chat::ThinkSplit::new(&self.tokenizer, self.turn_thinking);
         self.generated_tokens = 0;
         self.timing.reset();
@@ -1724,6 +2308,17 @@ impl<C: Clock> CoreEngine<C> {
         *self.conv.sampler_mut() = Sampler::new(self.config.sampler, self.model.config.vocab_size);
         self.prompt_len = self.conv.pending_prefill_len();
         self.state = CoreState::Prefilling;
+        Ok(())
+    }
+
+    /// Whether a conversation of another program can begin with `text`.
+    fn may_begin(&self, text: &str) -> Result<(), EngineError> {
+        if !matches!(self.state, CoreState::Idle) || self.talking() || !self.empty() {
+            return Err(EngineError::Busy);
+        }
+        if text.is_empty() {
+            return Err(EngineError::EmptyInput);
+        }
         Ok(())
     }
 }
@@ -1800,8 +2395,55 @@ impl<C: Clock> Engine for CoreEngine<C> {
         } else if self.qwen35 && !tokens.generated.is_empty() {
             self.conv.mark_template_history_incomplete();
         }
-        self.unapplied.extend_from_slice(&tokens.generated);
+        let held = self.unpark(&tokens.generated);
+        self.history.extend_from_slice(&tokens.generated[..held]);
+        self.unapplied.extend_from_slice(&tokens.generated[held..]);
         Ok(())
+    }
+
+    fn max_workers(&self) -> Option<usize> {
+        Some(self.base_pool.workers().max(1))
+    }
+
+    fn park_chat(&mut self) {
+        // The template policy reads its own rendering of the chat again.
+        let retained = self.conv.thinking_history() == ThinkingHistory::RetainGenerated;
+        if !matches!(self.state, CoreState::Idle)
+            || !retained
+            || self.history.is_empty()
+            || self.history.len() != self.conv.position()
+            || self.has_picture(&self.history)
+        {
+            return;
+        }
+        // An older state of the same chat is of no more use.
+        self.parked.retain(|p| !self.history.starts_with(&p.tokens));
+        let need = self.conv.session().parked_bytes();
+        let kept = |parked: &[ParkedChat]| parked.iter().map(|p| p.state.bytes()).sum::<u64>();
+        if need > PARKED_BYTES {
+            return;
+        }
+        while self.parked.len() >= PARKED_CHATS || kept(&self.parked) + need > PARKED_BYTES {
+            self.parked.remove(0);
+        }
+        let room = self.largest_free_block_fn.map(|free| free());
+        if room.is_some_and(|room| room / PARKED_ROOM < need) {
+            return;
+        }
+        let mut tokens = Vec::new();
+        if tokens.try_reserve_exact(self.history.len()).is_err()
+            || self.parked.try_reserve(1).is_err()
+        {
+            return;
+        }
+        tokens.extend_from_slice(&self.history);
+        if let Some(state) = self.conv.park() {
+            self.parked.push(ParkedChat { tokens, state });
+        }
+    }
+
+    fn forget_chats(&mut self) {
+        self.parked.clear();
     }
 
     fn sees(&self) -> Option<bool> {
@@ -1813,44 +2455,71 @@ impl<C: Clock> Engine for CoreEngine<C> {
     }
 
     fn speak(&mut self, text: &str) -> Result<(), EngineError> {
-        if !matches!(self.state, CoreState::Idle) || self.speech.is_some() {
+        if !matches!(self.state, CoreState::Idle) || self.talking() {
             return Err(EngineError::Busy);
         }
-        if self.media_file.is_none() || !self.model.is_lfm3() {
-            return Err(EngineError::StartFailed("no encoder is loaded"));
-        }
-        let text = sayable(text);
-        if text.is_empty() {
+        self.may_speak()?;
+        let mut talk = Box::new(Talk::new());
+        talk.alone = true;
+        talk.hear(Some(&sayable(text)));
+        talk.hear(None);
+        if !talk.work() {
             return Err(EngineError::EmptyInput);
         }
-        if text.len() > 16 * SPEECH_TOKENS {
-            return Err(EngineError::StartFailed("the text is too long to say"));
-        }
-        let prompt = self.speech_prompt(&text)?;
-        if prompt.len() > SPEECH_TOKENS {
-            return Err(EngineError::StartFailed("the text is too long to say"));
-        }
-        let options = SessionOptions {
-            context_len: prompt.len() + MAX_FRAMES + 1,
-            max_bytes: self.max_bytes,
-            kv_type: inference_core::KvType::F32,
-        };
-        let mut session = Session::new(self.model, options).map_err(map_inference_error)?;
-        session.set_hidden_only(true);
-        self.said = None;
+        self.parked.clear();
         self.interrupted = false;
-        self.speech = Some(Box::new(Speech {
-            session,
-            prompt,
-            begun: false,
-            frames: Vec::new(),
-            seed: self.clock.now_ns(),
-        }));
+        self.talks = self.talks.wrapping_add(1).max(1);
+        self.talk = Some(talk);
         Ok(())
     }
 
-    fn take_speech(&mut self) -> Option<Vec<i16>> {
-        self.said.take()
+    fn speak_along(&mut self, so_far: &str) -> Result<(), EngineError> {
+        if matches!(self.state, CoreState::Idle) {
+            return Err(EngineError::StartFailed("no reply is being written"));
+        }
+        if self.talk.as_ref().is_some_and(|t| t.writing) {
+            return Ok(());
+        }
+        self.may_speak()?;
+        let mut talk = Box::new(Talk::new());
+        talk.writing = true;
+        talk.hear(Some(so_far));
+        self.parked.clear();
+        self.talks = self.talks.wrapping_add(1).max(1);
+        self.talk = Some(talk);
+        Ok(())
+    }
+
+    fn speak_resume(&mut self) -> bool {
+        let idle = matches!(self.state, CoreState::Idle);
+        match &mut self.talk {
+            Some(talk) if idle && !talk.alone && !talk.writing && talk.work() => {
+                talk.alone = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn spoken(&self) -> Option<Spoken<'_>> {
+        self.talk.as_ref().map(|t| Spoken {
+            id: self.talks,
+            wav: &t.wav,
+            more: t.writing || t.work(),
+            cut: t.cut,
+        })
+    }
+
+    fn forget_speech(&mut self) {
+        self.talk = None;
+    }
+
+    fn take_spoken(&mut self) -> Option<Vec<u8>> {
+        let done = self.talk.as_ref().is_some_and(|t| !t.writing && !t.work());
+        done.then(|| self.talk.take())
+            .flatten()
+            .map(|t| t.wav)
+            .filter(|w| !w.is_empty())
     }
 
     fn give_media_file(&mut self, file: Box<dyn MediaFile>) -> Result<(), EngineError> {
@@ -1873,6 +2542,98 @@ impl<C: Clock> Engine for CoreEngine<C> {
 
     fn start(&mut self, prompt: &str, _now_ns: u64) -> Result<(), EngineError> {
         self.begin(prompt, None)
+    }
+
+    fn start_messages(
+        &mut self,
+        system: Option<&str>,
+        history: &[(&str, &str)],
+        last: &str,
+        _now_ns: u64,
+    ) -> Result<(), EngineError> {
+        let next = core::mem::take(&mut self.next);
+        let thinking = self.thinking && next.constraint.is_none();
+        self.may_begin(last)?;
+        let refused = EngineError::StartFailed(NO_SUCH_TURN);
+        if system.is_some() && !self.system_turn {
+            return Err(refused);
+        }
+        let system = system.or(self.default_system);
+        let tokens = if self.qwen35 {
+            // A raw rendering has no copy to be replayed from.
+            if system.is_some() || !history.is_empty() {
+                self.conv.mark_template_history_incomplete();
+            }
+            chat::qwen35_transcript_tokens(&self.tokenizer, system, history, last, thinking)
+        } else {
+            chat::transcript_tokens(self.template, &self.tokenizer, system, history, last)
+                .ok_or(refused)?
+        };
+        self.queue_turn(tokens, last, None, thinking, next)
+    }
+
+    fn start_raw(&mut self, prompt: &str, _now_ns: u64) -> Result<(), EngineError> {
+        let next = core::mem::take(&mut self.next);
+        self.may_begin(prompt)?;
+        let tokens = chat::user_turn_tokens(ChatTemplate::Raw, &self.tokenizer, prompt, true);
+        if tokens.is_empty() {
+            return Err(EngineError::EmptyInput);
+        }
+        if self.qwen35 {
+            self.conv.mark_template_history_incomplete();
+        }
+        // No thinking turn, whatever was set for the chat.
+        self.queue_turn(tokens, prompt, None, false, next)
+    }
+
+    fn constrain(&mut self, constraint: Option<Box<dyn ByteConstraint>>) -> bool {
+        self.next.constraint = constraint;
+        true
+    }
+
+    fn limit_reply(&mut self, tokens: Option<usize>) {
+        self.next.reply_limit = tokens;
+    }
+
+    fn context_room(&self) -> Option<usize> {
+        let used = if matches!(self.state, CoreState::Idle) {
+            let (base, again) = self.next_base();
+            base.saturating_add(again)
+        } else {
+            self.conv
+                .position()
+                .saturating_add(self.conv.pending_prefill_len())
+        };
+        Some(self.config.context_len.saturating_sub(used))
+    }
+
+    fn start_tool_result(&mut self, result: &str, _now_ns: u64) -> Result<(), EngineError> {
+        // Qwen's template speaks a result as the user, LFM3's as the tool.
+        let role = if self.qwen35 {
+            "user\n"
+        } else if self.template == ChatTemplate::Lfm3 {
+            "tool\n"
+        } else {
+            self.next = NextTurn::default();
+            return Err(EngineError::StartFailed(NO_SUCH_TURN));
+        };
+        self.plain_turn(role, Some(("<tool_response>", "</tool_response>")), result)
+    }
+
+    fn start_plain(&mut self, message: &str, _now_ns: u64) -> Result<(), EngineError> {
+        if message.is_empty() {
+            self.next = NextTurn::default();
+            return Err(EngineError::EmptyInput);
+        }
+        self.plain_turn("user\n", None, message)
+    }
+
+    fn prompt_tokens(&self) -> Option<usize> {
+        Some(self.timing.prompt_tokens).filter(|&n| n > 0)
+    }
+
+    fn finish_reason(&self) -> Option<FinishReason> {
+        self.finish
     }
 
     fn step(&mut self, now_ns: u64) -> EngineStep {
@@ -1918,63 +2679,44 @@ impl<C: Clock> Engine for CoreEngine<C> {
             stop: false,
             abort: false,
         };
-        if let Some(mut speech) = self.speech.take() {
-            return match self.say(&mut speech, &mut hook) {
-                Ok(true) => EngineStep::Done,
-                Ok(false) if hook.stop || hook.abort => EngineStep::Error(EngineError::Cancelled),
-                Ok(false) => {
-                    self.speech = Some(speech);
-                    EngineStep::Progress
+        // A sentence that is complete is said before more is written.
+        let idle = matches!(self.state, CoreState::Idle);
+        if let Some(mut talk) = self.talk.take_if(|t| t.work() && (t.alone || !idle)) {
+            let result = self.talk_step(&mut talk, &mut hook);
+            if hook.stop || hook.abort {
+                if !idle {
+                    self.cancel();
                 }
-                Err(error) => EngineStep::Error(error),
+                return EngineStep::Error(EngineError::Cancelled);
+            }
+            let failed = result.is_err();
+            if failed {
+                talk.give_up();
+            }
+            let over = talk.alone && !talk.work();
+            self.talk = Some(talk);
+            return match result {
+                // A reply being written goes on without its sound.
+                Err(error) if over => EngineStep::Error(error),
+                _ if over => EngineStep::Done,
+                _ => EngineStep::Progress,
             };
         }
-        match self.state {
-            CoreState::Idle => EngineStep::Idle,
-            CoreState::Prefilling if self.picture.is_some() => self.look(&mut hook),
-            CoreState::Prefilling => {
-                let backend = self.active_backend();
-                let chunk = self.prefill_chunk();
-                let before = self.clock.now_ns();
-                let result = self
-                    .conv
-                    .prefill_step_with_pool_hook(chunk, backend, &self.pool, &mut hook);
-                let after = self.clock.now_ns();
-                let spent = after.saturating_sub(before);
-                self.timing.record_prefill(spent);
-                if let Ok(tokens @ PREFILL_MIN_TOKENS..) = result {
-                    self.prompt_cost = Some((spent / tokens as u64, self.clock_mhz));
-                }
-                match result {
-                    Ok(_) => {
-                        if self.conv.has_pending_prefill() {
-                            EngineStep::Progress
-                        } else {
-                            self.timing.finish_prefill();
-                            self.state = CoreState::Decoding;
-                            hook.decoding = true;
-                            self.step_decoding(&mut hook)
-                        }
-                    }
-                    Err(InferenceError::Cancelled) if hook.abort => self.interrupt(),
-                    Err(err) => {
-                        self.abort_turn();
-                        EngineStep::Error(map_inference_error(err))
-                    }
-                }
-            }
-            CoreState::Decoding => {
-                if self.turn_generated >= self.reply_limit() {
-                    return self.finish_current_turn();
-                }
-                self.step_decoding(&mut hook)
+        let step = self.write_step(&mut hook);
+        if let Some(talk) = self.talk.as_mut().filter(|t| t.writing) {
+            match &step {
+                EngineStep::Token(text) => talk.hear(Some(text)),
+                EngineStep::Done => talk.hear(None),
+                EngineStep::Error(_) => self.talk = None,
+                EngineStep::Progress | EngineStep::Idle => {}
             }
         }
+        step
     }
 
     fn cancel(&mut self) {
         self.interrupted = false;
-        self.speech = None;
+        self.talk = None;
         if matches!(self.state, CoreState::Decoding)
             && self.token_ns > SLOW_TOKEN_NS
             && self.close_reply(true)
@@ -2004,6 +2746,9 @@ impl<C: Clock> Engine for CoreEngine<C> {
     }
 
     fn reset(&mut self) {
+        self.talk = None;
+        self.next = NextTurn::default();
+        self.turn_reply_limit = None;
         self.conv.reset();
         self.history.clear();
         self.unapplied.clear();
@@ -2012,6 +2757,7 @@ impl<C: Clock> Engine for CoreEngine<C> {
         self.state = CoreState::Idle;
         self.generated_tokens = 0;
         self.last_cancel = None;
+        self.finish = None;
         self.timing.reset();
     }
 
@@ -2021,7 +2767,11 @@ impl<C: Clock> Engine for CoreEngine<C> {
 
     fn stats(&self) -> EngineStats {
         let mem = self.conv.session().memory();
-        let engine_memory = mem.kv_cache_bytes.checked_add(mem.scratch_bytes);
+        let parked = self.parked.iter().map(|p| p.state.bytes()).sum::<u64>();
+        let engine_memory = mem
+            .kv_cache_bytes
+            .checked_add(mem.scratch_bytes)
+            .and_then(|sum| sum.checked_add(parked));
         EngineStats {
             ttft_ms: self.timing.ttft_ms,
             prefill_tok_s: self.timing.prefill_tok_s,
@@ -2038,6 +2788,7 @@ impl<C: Clock> Engine for CoreEngine<C> {
 
     fn lend_memory(&mut self, lend: bool) {
         if lend {
+            self.parked.clear();
             self.lent |= self.history.is_empty() && self.conv.release_empty_checkpoint();
         } else if core::mem::take(&mut self.lent) && !self.conv.has_checkpoint() {
             // Without it a cancelled turn costs the chat its earlier turns.
@@ -2076,6 +2827,8 @@ impl<C: Clock> Engine for CoreEngine<C> {
             self.config = *next;
             return Ok(ReconfigOutcome::Applied);
         }
+        // The new session needs the memory.
+        self.parked.clear();
         // The chat is run again below, and its picture is gone.
         if self.has_picture(&self.history) {
             return Err(ReconfigError::Invalid(
@@ -2085,7 +2838,7 @@ impl<C: Clock> Engine for CoreEngine<C> {
         let new_backend = self.backend_impls[next.backend];
         let new_pool = LimitedPool::new(self.base_pool, next.workers);
         let opts = SessionOptions {
-            kv_type: inference_core::KvType::F32,
+            kv_type: self.kv_type,
             context_len: next.context_len,
             max_bytes: self.max_bytes,
         };
@@ -2166,6 +2919,84 @@ impl<C: Clock> Engine for CoreEngine<C> {
 
     fn last_replay_tokens(&self) -> usize {
         self.conv.last_replay_tokens()
+    }
+
+    #[cfg(feature = "tune")]
+    fn tune_shape(&self) -> Option<TuneShape> {
+        Some(TuneShape {
+            pool_workers: self.base_pool.workers().max(1),
+            workers: self.config.workers,
+            layers: self.model.config.n_layers,
+            hidden: self.model.config.hidden_dim,
+            vocab: self.model.config.vocab_size,
+            weight_bytes: self.weight_bytes,
+        })
+    }
+
+    #[cfg(feature = "tune")]
+    fn tune_tokens(&self, text: &str, max: usize) -> Option<Vec<u32>> {
+        let mut out = Vec::new();
+        let tokenizer = &self.tokenizer;
+        tokenizer
+            .encode(text, tokenizer.add_bos, max, &mut out)
+            .ok()?;
+        Some(out)
+    }
+
+    #[cfg(feature = "tune")]
+    fn tune_open(&mut self, context: usize) -> bool {
+        if !matches!(self.state, CoreState::Idle) || self.talk.is_some() {
+            return false;
+        }
+        if let Some(session) = &mut self.tune_session {
+            session.reset();
+            return true;
+        }
+        let opts = SessionOptions {
+            kv_type: self.kv_type,
+            context_len: context.min(self.model_max_seq_len),
+            max_bytes: self.max_bytes,
+        };
+        let free = match self.largest_free_block_fn {
+            Some(provider) => Some(provider()),
+            None => self.largest_free_block,
+        };
+        let batch = DEFAULT_PREFILL_BATCH;
+        let fits = Session::plan_with_prefill_batch(self.model, &opts, batch).is_ok_and(|plan| {
+            inference_core::memory::admit_session_plan(&plan, Some(opts.max_bytes), free).is_ok()
+        });
+        if fits {
+            self.tune_session = Session::new_with_prefill_batch(self.model, opts, batch).ok();
+        }
+        self.tune_session.is_some()
+    }
+
+    #[cfg(feature = "tune")]
+    fn tune_feed(&mut self, token: u32, workers: usize) -> Option<u32> {
+        if !matches!(self.state, CoreState::Idle) {
+            return None;
+        }
+        let backend = self.active_backend();
+        let pool = LimitedPool::new(self.base_pool, workers);
+        let session = self.tune_session.as_mut()?;
+        session.decode(token, backend, &pool, &mut NoHook).ok()?;
+        let mut best: Option<(u32, f32)> = None;
+        for (id, &logit) in (0u32..).zip(session.logits()) {
+            if best.is_none_or(|(_, top)| logit > top) {
+                best = Some((id, logit));
+            }
+        }
+        best.map(|(id, _)| id)
+    }
+
+    #[cfg(feature = "tune")]
+    fn tune_close(&mut self) {
+        self.tune_session = None;
+    }
+
+    #[cfg(feature = "tune")]
+    fn tune_apply(&mut self, workers: Option<usize>) {
+        self.tune_workers = workers;
     }
 
     fn metrics(&self, out: &mut telemetry::InferenceMetrics) {
@@ -2850,6 +3681,10 @@ mod tests {
     }
 
     fn qwen35_engine() -> CoreEngine<FakeClock> {
+        qwen35_engine_with(inference_core::KvType::F32)
+    }
+
+    fn qwen35_engine_with(kv_type: inference_core::KvType) -> CoreEngine<FakeClock> {
         use alloc::boxed::Box;
         static SCALAR: backend_scalar::Scalar = backend_scalar::Scalar;
         static INLINE: platform_api::InlinePool = platform_api::InlinePool;
@@ -2866,7 +3701,7 @@ mod tests {
             0,
             &INLINE,
             SessionOptions {
-                kv_type: inference_core::KvType::F32,
+                kv_type,
                 context_len: 256,
                 max_bytes: u64::MAX,
             },
@@ -2936,6 +3771,29 @@ mod tests {
         assert!(after.len() > committed.len());
         assert!(!engine.take_history_reset());
         assert_eq!(engine.stats().context_used, after.len());
+    }
+
+    #[test]
+    fn a_changed_setting_keeps_the_kv_type() {
+        use inference_core::KvType;
+        let kv = |e: &CoreEngine<FakeClock>| e.stats().kv_cache_bytes.unwrap();
+        // An empty chat is resized in place; one with messages is run again
+        // in a new session.
+        for with_messages in [false, true] {
+            let mut full = qwen35_engine_with(KvType::F32);
+            let mut half = qwen35_engine_with(KvType::F16);
+            for engine in [&mut full, &mut half] {
+                if with_messages {
+                    reply_tokens(engine);
+                }
+                let mut next = engine.config().unwrap();
+                next.context_len = 128;
+                engine.reconfigure(&next).expect("reconfigure");
+            }
+            // The recurrent state stays f32, so the f16 total is not half; a
+            // session that fell back to f32 would be equal.
+            assert!(kv(&half) < kv(&full), "messages={with_messages}");
+        }
     }
 
     #[test]
@@ -3091,5 +3949,48 @@ mod tests {
         )));
         assert!(message.contains("largest free block is 0 bytes"));
         assert_eq!(engine.config(), Some(old));
+    }
+
+    #[cfg(feature = "tune")]
+    #[test]
+    fn the_tuners_session_is_apart_from_the_chats() {
+        let mut plain = qwen35_engine();
+        let first = reply_tokens(&mut plain);
+        let second = reply_tokens(&mut plain);
+
+        let mut engine = qwen35_engine();
+        assert_eq!(reply_tokens(&mut engine), first);
+        let before = (
+            engine.history_tokens().to_vec(),
+            engine.stats().context_used,
+        );
+        assert_eq!(engine.tune_feed(1, 1), None, "no session yet");
+        let write = |engine: &mut CoreEngine<FakeClock>| {
+            assert!(engine.tune_open(8));
+            let mut out = Vec::from([1u32]);
+            for _ in 0..6 {
+                let last = out[out.len() - 1];
+                out.push(engine.tune_feed(last, 1).unwrap());
+            }
+            out
+        };
+        // Emptied, not continued, by opening again.
+        let reference = write(&mut engine);
+        assert_eq!(write(&mut engine), reference);
+        engine.tune_close();
+        assert_eq!(engine.tune_feed(1, 1), None);
+        assert_eq!(
+            (
+                engine.history_tokens().to_vec(),
+                engine.stats().context_used
+            ),
+            before
+        );
+        engine.tune_apply(Some(1));
+        assert_eq!(reply_tokens(&mut engine), second);
+
+        engine.start("hi", 0).unwrap();
+        assert!(!engine.tune_open(8), "the chat is at work");
+        assert_eq!(engine.tune_feed(1, 1), None);
     }
 }

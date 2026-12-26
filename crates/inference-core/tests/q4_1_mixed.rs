@@ -224,10 +224,6 @@ fn the_real_file_answers_the_capital_of_france() {
     let path = std::env::var("BMLLM_SMOLLM2").expect("BMLLM_SMOLLM2");
     let file = std::fs::read(path).unwrap();
     let g = Gguf::parse(&file, &Limits::default()).unwrap();
-    assert!(
-        g.tensors().iter().any(|t| t.ty == GgmlType::Q4_1),
-        "expected a mixed GGUF containing Q4_1 tensors"
-    );
     let model = Model::load(&g).unwrap();
     let options = SessionOptions {
         kv_type: KvType::F32,

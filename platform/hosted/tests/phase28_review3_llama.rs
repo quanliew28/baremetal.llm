@@ -69,7 +69,15 @@ fn pooled_llama_steps_match_one_thread() {
         let prompt: Vec<u32> = (0..PROMPT.min(model.config.max_seq_len - 8) as u32)
             .map(|i| (i * 397 + 11) % vocab)
             .collect();
-        for kv_type in [KvType::F32, KvType::F16, KvType::Q8_0] {
+        // f16 K/V once more with the register kernel. The switch is global,
+        // and this is the only test here.
+        for (kv_type, gemm) in [
+            (KvType::F32, false),
+            (KvType::F16, false),
+            (KvType::F16, true),
+            (KvType::Q8_0, false),
+        ] {
+            backend_aarch64::set_gemm_attention(gemm);
             let options = SessionOptions {
                 context_len: 256.min(model.config.max_seq_len),
                 max_bytes: u64::MAX,
@@ -116,11 +124,12 @@ fn pooled_llama_steps_match_one_thread() {
                     }
                     assert!(
                         got == want,
-                        "{name} {kv_type:?} workers={workers} batch={batch}"
+                        "{name} {kv_type:?} gemm={gemm} workers={workers} batch={batch}"
                     );
                 }
             }
-            eprintln!("OK {name} {kv_type:?}");
+            eprintln!("OK {name} {kv_type:?} gemm={gemm}");
         }
     }
+    backend_aarch64::set_gemm_attention(false);
 }

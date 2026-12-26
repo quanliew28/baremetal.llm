@@ -42,7 +42,8 @@ fn matvec_f64(w: &WeightMatrix<'_>, x: &[f64], quant_act: bool) -> Vec<f64> {
         | GgmlType::Q6_K
         | GgmlType::Q2_K
         | GgmlType::Q3_K
-        | GgmlType::TQ1_0 => {
+        | GgmlType::TQ1_0
+        | GgmlType::Q4_1 => {
             panic!("f64 reference does not support K-quant types in step Q2a")
         }
         GgmlType::F32 => {
@@ -155,7 +156,8 @@ fn vec_from_row(ty: GgmlType, cols: usize, row: &[u8]) -> Vec<f64> {
         | GgmlType::Q6_K
         | GgmlType::Q2_K
         | GgmlType::Q3_K
-        | GgmlType::TQ1_0 => {
+        | GgmlType::TQ1_0
+        | GgmlType::Q4_1 => {
             panic!("f64 reference does not support K-quant types in step Q2a")
         }
         GgmlType::F32 => {

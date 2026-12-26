@@ -174,7 +174,11 @@ pub fn execute_scalar_op<B: Backend>(
                 }
                 if matches!(
                     ty,
-                    GgmlType::Q4_0 | GgmlType::Q8_0 | GgmlType::Q4_0x4 | GgmlType::Q8_0x4
+                    GgmlType::Q4_0
+                        | GgmlType::Q4_1
+                        | GgmlType::Q8_0
+                        | GgmlType::Q4_0x4
+                        | GgmlType::Q8_0x4
                 ) {
                     let want = cols as usize / QK * Q8_0_BLOCK_BYTES;
                     if q8d.map(|q| q.len()) != Some(want) {
@@ -248,7 +252,11 @@ pub fn execute_scalar_op<B: Backend>(
                 }
                 if matches!(
                     ty,
-                    GgmlType::Q4_0 | GgmlType::Q8_0 | GgmlType::Q4_0x4 | GgmlType::Q8_0x4
+                    GgmlType::Q4_0
+                        | GgmlType::Q4_1
+                        | GgmlType::Q8_0
+                        | GgmlType::Q4_0x4
+                        | GgmlType::Q8_0x4
                 ) {
                     let want = tok * (cols as usize / QK * Q8_0_BLOCK_BYTES);
                     if q8d.map(|q| q.len()) != Some(want) {

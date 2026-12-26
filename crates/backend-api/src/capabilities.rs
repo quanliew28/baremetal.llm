@@ -135,10 +135,13 @@ pub enum DType {
     Q4_Kx4,
     /// The same for repacked Q6_K weights.
     Q6_Kx4,
+    /// 4-bit affine blocks of 32 with a minimum; consumed with `Q8_0`
+    /// activations. Declared last so existing [`Self::bit`] values do not move.
+    Q4_1,
 }
 
 impl DType {
-    pub const ALL: [DType; 14] = [
+    pub const ALL: [DType; 15] = [
         Self::F32,
         Self::F16,
         Self::Q4_0,
@@ -153,6 +156,7 @@ impl DType {
         Self::TQ1_0,
         Self::Q4_Kx4,
         Self::Q6_Kx4,
+        Self::Q4_1,
     ];
 
     /// Whether this is a weight dtype consumed with `Q8_K` activations.
@@ -183,6 +187,7 @@ impl DType {
             Self::TQ1_0 => "TQ1_0",
             Self::Q4_Kx4 => "Q4_Kx4",
             Self::Q6_Kx4 => "Q6_Kx4",
+            Self::Q4_1 => "Q4_1",
         }
     }
 
@@ -203,6 +208,7 @@ impl DType {
             Self::TQ1_0 => GgmlType::TQ1_0,
             Self::Q4_Kx4 => GgmlType::Q4_Kx4,
             Self::Q6_Kx4 => GgmlType::Q6_Kx4,
+            Self::Q4_1 => GgmlType::Q4_1,
         }
     }
 
@@ -212,6 +218,7 @@ impl DType {
             GgmlType::F16 => Self::F16,
             GgmlType::Q4_0 => Self::Q4_0,
             GgmlType::Q4_0x4 => Self::Q4_0x4,
+            GgmlType::Q4_1 => Self::Q4_1,
             GgmlType::Q8_0 => Self::Q8_0,
             GgmlType::Q8_0x4 => Self::Q8_0x4,
             GgmlType::Q4_K => Self::Q4_K,
@@ -262,13 +269,13 @@ pub const fn validate_matmul_contract(
 ) -> Result<(), BackendError> {
     match (weight_ty, activation) {
         (DType::F32 | DType::F16 | DType::Q8_0, MatMulActivation::F32) => Ok(()),
-        (DType::Q4_0 | DType::Q4_0x4 | DType::Q8_0x4, MatMulActivation::F32) => {
+        (DType::Q4_0 | DType::Q4_1 | DType::Q4_0x4 | DType::Q8_0x4, MatMulActivation::F32) => {
             Err(BackendError::InvalidArgument(
-                "f32 activation is forbidden for Q4_0/Q4_0x4/Q8_0x4 weights",
+                "f32 activation is forbidden for Q4_0/Q4_1/Q4_0x4/Q8_0x4 weights",
             ))
         }
         (
-            DType::Q4_0 | DType::Q8_0 | DType::Q4_0x4 | DType::Q8_0x4,
+            DType::Q4_0 | DType::Q4_1 | DType::Q8_0 | DType::Q4_0x4 | DType::Q8_0x4,
             MatMulActivation::Q8_0Quantized,
         ) => Ok(()),
         (DType::F32 | DType::F16, MatMulActivation::Q8_0Quantized) => Err(
@@ -312,7 +319,13 @@ pub const fn validate_matmul_contract(
             "K-quant matmul requires Q8_K activation, not Q8_0",
         )),
         (
-            DType::F32 | DType::F16 | DType::Q4_0 | DType::Q8_0 | DType::Q4_0x4 | DType::Q8_0x4,
+            DType::F32
+            | DType::F16
+            | DType::Q4_0
+            | DType::Q4_1
+            | DType::Q8_0
+            | DType::Q4_0x4
+            | DType::Q8_0x4,
             MatMulActivation::Q8_KQuantized,
         ) => Err(BackendError::InvalidArgument(
             "Q8_K activation requires K-quant weights",

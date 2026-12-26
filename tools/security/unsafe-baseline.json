@@ -34,8 +34,9 @@
     "backends/aarch64/src/neon.rs": {
       "counts": {
         "asm": 17,
-        "unsafe_block": 265,
-        "unsafe_fn": 106
+        "raw_ptr": 3,
+        "unsafe_block": 303,
+        "unsafe_fn": 127
       },
       "missing_safety": {
         "unsafe_fn": 15

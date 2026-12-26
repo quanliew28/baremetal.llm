@@ -13,6 +13,7 @@ extern crate alloc;
 
 pub mod hadamard;
 pub mod lfm3;
+pub mod shapes;
 
 use alloc::vec::Vec;
 use compute::{GgmlType, WeightMatrix};
@@ -60,10 +61,43 @@ pub enum GgufError {
     UnsupportedArchitecture,
     MissingTensor,
     InvalidConfig(&'static str),
+    /// A size in the metadata is above what this engine accepts.
+    OutOfRange {
+        key: &'static str,
+        value: u64,
+        max: u64,
+    },
     /// Split-GGUF shard metadata or cross-shard tensor table is inconsistent.
     InvalidSplit(&'static str),
     /// Allocator refused memory for a parse/split table.
     AllocFailed,
+}
+
+impl GgufError {
+    /// A short fixed text for this error: the metadata key where there is one.
+    pub const fn reason(&self) -> &'static str {
+        match self {
+            Self::BadMagic => "not a GGUF file",
+            Self::UnsupportedVersion(_) => "unsupported GGUF version",
+            Self::Truncated => "file is truncated",
+            Self::InvalidUtf8 => "invalid UTF-8",
+            Self::BadValueType(_) => "bad metadata value type",
+            Self::UnsupportedTensorType { .. } => "tensor type not supported by this engine",
+            Self::BadTensorShape => "bad tensor shape",
+            Self::TensorOutOfBounds => "tensor data beyond end of file",
+            Self::MisalignedTensor => "misaligned tensor",
+            Self::DuplicateKey => "duplicate key or tensor name",
+            Self::UnsupportedArchitecture => "unsupported architecture",
+            Self::MissingTensor => "missing tensor",
+            Self::AllocFailed => "out of memory",
+            Self::LimitExceeded(key)
+            | Self::MissingKey(key)
+            | Self::WrongKeyType(key)
+            | Self::InvalidConfig(key)
+            | Self::InvalidSplit(key)
+            | Self::OutOfRange { key, .. } => key,
+        }
+    }
 }
 
 /// A metadata value borrowed from the file.
@@ -917,6 +951,95 @@ pub fn llama_config_from_header<'a>(
     )
 }
 
+/// The keys, and the refusal texts, of one architecture's RoPE scaling and
+/// sliding attention window.
+struct UncomputedKeys {
+    scaling_type: &'static str,
+    scaling_type_refusal: &'static str,
+    scaling_factor: [&'static str; 2],
+    scaling_factor_refusal: &'static str,
+    window: &'static str,
+    window_refusal: &'static str,
+    pattern: &'static str,
+    pattern_refusal: &'static str,
+}
+
+macro_rules! uncomputed_keys {
+    ($arch:literal) => {
+        UncomputedKeys {
+            scaling_type: concat!($arch, ".rope.scaling.type"),
+            scaling_type_refusal: concat!(
+                $arch,
+                ".rope.scaling.type is not computed (only none, or linear with factor 1)"
+            ),
+            scaling_factor: [
+                concat!($arch, ".rope.scaling.factor"),
+                concat!($arch, ".rope.scale_linear"),
+            ],
+            scaling_factor_refusal: concat!(
+                $arch,
+                ".rope.scaling.factor other than 1 is not computed"
+            ),
+            window: concat!($arch, ".attention.sliding_window"),
+            window_refusal: concat!($arch, ".attention.sliding_window is not computed"),
+            pattern: concat!($arch, ".attention.sliding_window_pattern"),
+            pattern_refusal: concat!($arch, ".attention.sliding_window_pattern is not computed"),
+        }
+    };
+}
+
+const LLAMA_UNCOMPUTED: UncomputedKeys = uncomputed_keys!("llama");
+const GRANITE_MOE_UNCOMPUTED: UncomputedKeys = uncomputed_keys!("granitemoe");
+
+/// Refuses RoPE scaling and a sliding attention window, which neither the
+/// `llama` nor the `granitemoe` path computes.
+fn refuse_uncomputed<'a>(
+    get: &impl Fn(&'static str) -> Option<MetaValue<'a>>,
+    keys: &UncomputedKeys,
+) -> Result<(), GgufError> {
+    match get(keys.scaling_type) {
+        None | Some(MetaValue::Str("none" | "linear")) => {}
+        Some(MetaValue::Str(_)) => return Err(GgufError::InvalidConfig(keys.scaling_type_refusal)),
+        Some(_) => return Err(GgufError::WrongKeyType(keys.scaling_type)),
+    }
+    for key in keys.scaling_factor {
+        if let Some(v) = get(key) {
+            if meta_f64(v, key)? != 1.0 {
+                return Err(GgufError::InvalidConfig(keys.scaling_factor_refusal));
+            }
+        }
+    }
+    if let Some(v) = get(keys.window) {
+        if meta_u64(v, keys.window)? != 0 {
+            return Err(GgufError::InvalidConfig(keys.window_refusal));
+        }
+    }
+    if get(keys.pattern).is_some() {
+        return Err(GgufError::InvalidConfig(keys.pattern_refusal));
+    }
+    Ok(())
+}
+
+/// Refuses what `llama` metadata can ask for that the engine does not
+/// compute: RoPE scaling, a head width other than `dim / heads` and a sliding
+/// attention window.
+fn llama_refuse_uncomputed<'a>(
+    get: &impl Fn(&'static str) -> Option<MetaValue<'a>>,
+    head_dim: usize,
+) -> Result<(), GgufError> {
+    refuse_uncomputed(get, &LLAMA_UNCOMPUTED)?;
+    for key in ["llama.attention.key_length", "llama.attention.value_length"] {
+        if let Some(v) = get(key) {
+            if meta_usize(v, key)? != head_dim {
+                return Err(GgufError::InvalidConfig(
+                    "llama.attention.key_length or value_length differs from embedding_length / head_count",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn llama_from_parts<'a, GetMeta, GetTensor>(
     get: GetMeta,
     tensor: GetTensor,
@@ -986,6 +1109,15 @@ where
     if n_layers > LLAMA_MAX_LAYERS {
         return Err(GgufError::InvalidConfig("llama.block_count"));
     }
+    at_most("llama.context_length", max_seq_len, MAX_CONTEXT_LEN)?;
+    at_most("llama.embedding_length", dim, MAX_EMBEDDING_LEN)?;
+    at_most(
+        "llama.feed_forward_length",
+        hidden_dim,
+        MAX_FEED_FORWARD_LEN,
+    )?;
+    at_most("llama.attention.head_count", n_heads, MAX_HEADS)?;
+    at_most("llama.attention.head_count_kv", n_kv_heads, MAX_HEADS)?;
     if !dim.is_multiple_of(n_heads) {
         return Err(GgufError::InvalidConfig("llama.attention.head_count"));
     }
@@ -999,6 +1131,7 @@ where
     if rope_dim.unwrap_or(head_dim) != head_dim {
         return Err(GgufError::InvalidConfig("llama.rope.dimension_count"));
     }
+    llama_refuse_uncomputed(&get, head_dim)?;
     if !(rope_theta.is_finite() && rope_theta > 0.0) {
         return Err(GgufError::InvalidConfig("llama.rope.freq_base"));
     }
@@ -1056,6 +1189,27 @@ impl ModelArch {
             _ => Err(GgufError::WrongKeyType("general.architecture")),
         }
     }
+}
+
+/// Upper bound on `context_length` for `llama` and `granitemoe`.
+pub const MAX_CONTEXT_LEN: usize = 1 << 24;
+/// Upper bound on `embedding_length` for `llama` and `granitemoe`.
+pub const MAX_EMBEDDING_LEN: usize = 1 << 16;
+/// Upper bound on the feed-forward and shared-expert widths.
+pub const MAX_FEED_FORWARD_LEN: usize = 1 << 18;
+/// Upper bound on `attention.head_count` and `head_count_kv`.
+pub const MAX_HEADS: usize = 1024;
+
+/// Refuses `value` above `max`, naming the metadata key.
+pub(crate) fn at_most(key: &'static str, value: usize, max: usize) -> Result<(), GgufError> {
+    if value > max {
+        return Err(GgufError::OutOfRange {
+            key,
+            value: value as u64,
+            max: max as u64,
+        });
+    }
+    Ok(())
 }
 
 /// Upper bound on `llama.block_count` (same plausibility bound as
@@ -1699,6 +1853,7 @@ where
         Some(v) => Some(meta_usize(v, "granitemoe.rope.dimension_count")?),
         None => None,
     };
+    refuse_uncomputed(&get, &GRANITE_MOE_UNCOMPUTED)?;
 
     let n_expert_u = u("granitemoe.expert_count")?;
     let n_expert_used_u = u("granitemoe.expert_used_count")?;
@@ -1758,9 +1913,27 @@ where
     if dim == 0 || hidden_dim == 0 || n_layers == 0 || n_heads == 0 || n_kv_heads == 0 {
         return Err(GgufError::InvalidConfig("zero dimension"));
     }
-    if max_seq_len == 0 || max_seq_len > GRANITEMOE_MAX_SEQ_LEN {
+    if max_seq_len == 0 {
         return Err(GgufError::InvalidConfig("granitemoe.context_length"));
     }
+    at_most(
+        "granitemoe.context_length",
+        max_seq_len,
+        GRANITEMOE_MAX_SEQ_LEN,
+    )?;
+    at_most("granitemoe.embedding_length", dim, MAX_EMBEDDING_LEN)?;
+    at_most(
+        "granitemoe.feed_forward_length",
+        hidden_dim,
+        MAX_FEED_FORWARD_LEN,
+    )?;
+    at_most(
+        "granitemoe.expert_shared_feed_forward_length",
+        n_ff_shexp,
+        MAX_FEED_FORWARD_LEN,
+    )?;
+    at_most("granitemoe.attention.head_count", n_heads, MAX_HEADS)?;
+    at_most("granitemoe.attention.head_count_kv", n_kv_heads, MAX_HEADS)?;
     if !dim.is_multiple_of(n_heads) {
         return Err(GgufError::InvalidConfig("granitemoe.attention.head_count"));
     }
@@ -3563,16 +3736,22 @@ mod tests {
             ("granitemoe.expert_used_count", 0),
             ("granitemoe.expert_used_count", 3),
             ("granitemoe.context_length", 0),
-            (
-                "granitemoe.context_length",
-                GRANITEMOE_MAX_SEQ_LEN as u64 + 1,
-            ),
-            ("granitemoe.context_length", u64::MAX),
         ] {
             assert_eq!(
                 meta_err!(key, MetaValue::U64(value)),
                 GgufError::InvalidConfig(key),
                 "{key}={value}"
+            );
+        }
+        for value in [GRANITEMOE_MAX_SEQ_LEN as u64 + 1, u64::MAX] {
+            let key = "granitemoe.context_length";
+            assert_eq!(
+                meta_err!(key, MetaValue::U64(value)),
+                GgufError::OutOfRange {
+                    key,
+                    value,
+                    max: GRANITEMOE_MAX_SEQ_LEN as u64,
+                }
             );
         }
         assert_eq!(

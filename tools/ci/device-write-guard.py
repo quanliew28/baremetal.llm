@@ -93,6 +93,49 @@ for path in sorted(files):
             ):
                 violations.append(f"{path}:{lineno}:{line.rstrip()}")
 
+# Writable exFAT exists for disk images and QEMU only. No alioth kernel may
+# call it: the names appear outside the filesystem crates only in
+# kernel/src/disk_mode.rs, which alioth builds leave out.
+WRITABLE_EXFAT = re.compile(r"\b(?:mount_writable|ExFatRw|WritableFs)\b")
+WRITER_CRATES = ("crates/fs-exfat/", "crates/fs-mount/")
+QEMU_ONLY = "kernel/src/disk_mode.rs"
+for rel in sorted(set(os.path.normpath(t) for t in tracked if t)):
+    if not rel.endswith(".rs") or not os.path.isfile(rel):
+        continue
+    if rel.startswith(WRITER_CRATES) or rel == QEMU_ONLY:
+        continue
+    with open(rel, "r", encoding="utf-8", errors="replace") as handle:
+        for lineno, line in enumerate(handle, 1):
+            code = line.split("//", 1)[0]
+            # Tests of other crates may mount images writable on the host.
+            if "/tests/" not in rel and WRITABLE_EXFAT.search(code):
+                violations.append(f"{rel}:{lineno}:writable exFAT: {line.rstrip()}")
+if os.path.isfile("kernel/src/lib.rs"):
+    with open("kernel/src/lib.rs", "r", encoding="utf-8") as handle:
+        if '#[cfg(not(feature = "alioth"))]\nmod disk_mode;' not in handle.read():
+            violations.append("kernel/src/lib.rs: disk_mode must be left out of alioth builds")
+
+# The battery reader stores one thing: an observer channel's command word.
+# The arbiter's read/write channels are not named or mapped anywhere.
+SPMI = "platform/alioth/src/spmi.rs"
+STORE = re.compile(r"write_volatile|\bwrite32\b|\bwrite64\b|write_unaligned|ptr::write|write_bytes|copy_nonoverlapping|asm!|as\s+\*mut|&raw\s+mut")
+RW_WINDOW = re.compile(r"0x0?c6[0-9a-f]{5}\b", re.IGNORECASE)
+if os.path.isfile(SPMI):
+    with open(SPMI, "r", encoding="utf-8") as handle:
+        code = "\n".join(line.split("//", 1)[0] for line in handle)
+    stores = sorted(m.group(0) for m in STORE.finditer(code))
+    if stores != ["write32"]:
+        violations.append(f"{SPMI}: must hold exactly one store, found {stores}")
+    BUTTONS = "platform/alioth/src/spmi/buttons.rs"
+    if os.path.isfile(BUTTONS):
+        with open(BUTTONS, "r", encoding="utf-8") as handle:
+            if STORE.search(handle.read()):
+                violations.append(f"{BUTTONS}: must hold no store")
+    for rel in (SPMI, "platform/alioth/src/mmu.rs", "platform/alioth/src/boot.rs"):
+        with open(rel, "r", encoding="utf-8") as handle:
+            if RW_WINDOW.search(handle.read().replace("_", "")):
+                violations.append(f"{rel}: names an SPMI read/write channel address")
+
 if violations:
     print("safety guard: forbidden device-write command pattern(s):", file=sys.stderr)
     for v in violations:

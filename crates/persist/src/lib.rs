@@ -8,19 +8,27 @@
 extern crate alloc;
 
 pub mod adapters;
+mod catalogue;
+mod chats;
 pub mod codec;
 pub mod model;
 mod ram;
+mod slots;
 mod store;
 pub mod testing;
 
 pub use adapters::{TranscriptTurn, TuiSettings};
+pub use catalogue::{
+    same_content, CatalogueEntry, Checksum, ModelState, CATALOGUE_ENTRIES, CATALOGUE_PATH,
+};
+pub use chats::{export_text, CHAT_NAMES_PATH, MAX_CHAT_NAME};
 pub use codec::Kind;
 pub use model::{
     BenchSummary, ConversationRecord, InferenceSettings, LogLevel, LogRecord, Message,
     ModelSelection, ModelSource, Role, UiPrefs,
 };
 pub use ram::RamStore;
+pub use slots::SlotStore;
 pub use store::{
     ConversationInfo, GcReport, Issue, IssueKind, Quotas, Store, BENCH_DIR, CONV_DIR, LOG_DIR,
     MODEL_PATH, PREFS_PATH, QUARANTINE_DIR, ROOT, SETTINGS_PATH,

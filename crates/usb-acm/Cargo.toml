@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+block-device = { path = "../block-device" }
 
 [lints]
 workspace = true

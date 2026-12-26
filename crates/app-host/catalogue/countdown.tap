@@ -1,0 +1,46 @@
+app "Countdown"
+uses time
+
+state seconds = 60
+state left = 0
+state end = 0
+state ringing = false
+
+view:
+    text("Countdown", size="large")
+    slider(seconds, 5, 600, step=5)
+    if left > 0:
+        text(str(round(left)) + " s", size="huge")
+        progress(left / seconds)
+    else:
+        text(str(seconds) + " s", size="huge")
+    row:
+        button("Start", start)
+        button("Stop", stop)
+    dialog(ringing, title="Done"):
+        text("Time is up", color="warn")
+        button("OK", quiet)
+
+on start():
+    left = seconds
+    end = now() + seconds
+    ringing = false
+
+on stop():
+    left = 0
+
+on quiet():
+    ringing = false
+
+on tick():
+    if left > 0:
+        left = max(end - now(), 0)
+        if left <= 0:
+            ringing = true
+
+test "starts":
+    enter(seconds, 30)
+    tap("Start")
+    expect(left == 30)
+    tap("Stop")
+    expect(left == 0)

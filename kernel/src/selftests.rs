@@ -379,7 +379,16 @@ fn test_scalar_matvec() -> Result<(), &'static str> {
     let wm = WeightMatrix::new(GgmlType::F32, ROWS, COLS, &weight_bytes)
         .ok_or("WeightMatrix::new failed")?;
     let mut out = [0f32; ROWS];
-    Scalar.matvec(&wm, &Activation { f32: &x, q8: None, q8_k: None }, 0..ROWS, &mut out);
+    Scalar.matvec(
+        &wm,
+        &Activation {
+            f32: &x,
+            q8: None,
+            q8_k: None,
+        },
+        0..ROWS,
+        &mut out,
+    );
     for (r, &value) in out.iter().enumerate() {
         let mut expected = 0f32;
         for c in 0..COLS {

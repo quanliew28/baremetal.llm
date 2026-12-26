@@ -1,0 +1,8 @@
+# expect: 7 syntax `:` is missing
+app "A"
+view:
+    button("x", go)
+
+on go():
+    if 1 == 1
+        pass

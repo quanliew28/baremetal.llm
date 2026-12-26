@@ -12,7 +12,9 @@ run_stage() {
     no-std-core)
       cargo build --release --target aarch64-unknown-none \
         -p inference-core -p tui -p benchmark -p backend-aarch64 -p usb-acm -p web-chat -p paged-weights -p exec-graph \
-        && cargo build --release --target aarch64-unknown-none --no-default-features -p gpu-offload
+        && cargo build --release --target aarch64-unknown-none --no-default-features -p gpu-offload \
+        && cargo build --release --target aarch64-unknown-none -p agent -p applang -p app-host \
+        && cargo build --release --target aarch64-unknown-none -p tui --features apps
       ;;
     qcom-ipc)
       # Research workspace kept out of the public snapshot (F23-LIC-1).

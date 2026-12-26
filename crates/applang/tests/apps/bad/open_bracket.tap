@@ -1,0 +1,5 @@
+# expect: 3 syntax never closed
+app "A"
+state a = [1, 2
+view:
+    gap()

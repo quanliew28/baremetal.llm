@@ -1,0 +1,4 @@
+# expect: 4 wrong-arguments choose from: small, normal
+app "A"
+view:
+    text("x", size="giant")

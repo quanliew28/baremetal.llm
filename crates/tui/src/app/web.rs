@@ -2,12 +2,14 @@
 //! Everything goes through the functions a finger uses.
 
 use super::{App, ChatRole, Screen};
-use crate::engine::{BenchStatus, EngineError, EngineStep, Media};
+use crate::engine::{BenchStatus, EngineError, EngineStep, Media, WAV_HEAD};
+use crate::model_host::ModelListing;
 use alloc::format;
 use alloc::string::String;
-use alloc::vec::Vec;
 use core::fmt::Write;
 use inference_core::speech::RATE;
+use persist::{PersistError, Quotas, Store};
+use storage_api::StorageError;
 
 /// Why a request was not done, for the page to show.
 pub type Refusal = &'static str;
@@ -73,8 +75,15 @@ impl App {
             u8::from(self.engine_active),
             u8::from(self.is_model_ready()),
             u8::from(self.speaking),
+            u8::from(self.thermal_prompt_queued),
+            u8::from(self.speech_wanted),
         ]);
         h.add(&self.said_count.to_le_bytes());
+        if let Some(talk) = self.cfg.engine().and_then(|e| e.spoken()) {
+            h.add(&talk.id.to_le_bytes());
+            h.add(&talk.wav.len().to_le_bytes());
+            h.add(&[u8::from(talk.more), u8::from(talk.cut)]);
+        }
         h.add(self.model_name().as_bytes());
         h.add(self.web_note().unwrap_or_default().as_bytes());
         h.0
@@ -93,7 +102,8 @@ impl App {
         let mut out = format!(
             "{{\"v\":\"{version}\",\"from\":{from},\"have\":{settled},\"keep\":\"{}\",\"busy\":{},\"ready\":{},\"model\":",
             self.web_lines(settled).0,
-            self.engine_active,
+            // Also while a question or its speech waits for the phone to cool.
+            self.engine_active || self.thermal_prompt_queued || self.speech_wanted,
             self.is_model_ready(),
         );
         quote(&mut out, self.model_name());
@@ -107,11 +117,24 @@ impl App {
             stats.context_limit,
             self.cfg.engine().is_some_and(|e| e.sees().is_some())
         );
+        let talk = self.cfg.engine().and_then(|e| e.spoken());
+        let (id, wav, more, cut) = match &talk {
+            Some(t) => (t.id, t.wav, t.more, t.cut),
+            None => (
+                self.said_count,
+                self.said.as_deref().unwrap_or_default(),
+                false,
+                false,
+            ),
+        };
+        // `said` tells of a whole sound, the others of one that grows.
+        let samples = wav.len().saturating_sub(WAV_HEAD) / 2;
+        let said = if more || samples == 0 { 0 } else { id };
+        let talk = if more || samples > 0 { id } else { 0 };
         let _ = write!(
             out,
-            ",\"speaking\":{},\"said\":{}",
-            self.speaking,
-            self.said.as_ref().map_or(0, |_| self.said_count)
+            ",\"speaking\":{},\"said\":{said},\"talk\":{talk},\"samples\":{samples},\"more\":{more},\"cut\":{cut}",
+            self.speaking
         );
         if let Some(rate) = stats.decode_tok_s.filter(|r| r.is_finite()) {
             let _ = write!(out, ",\"rate\":{rate:.1}");
@@ -166,39 +189,101 @@ impl App {
             return Err("A message is already waiting.");
         }
         if media.is_some() {
+            self.api_yield();
             self.load_media_file()?;
         }
-        self.media = media;
+        // A picture taken on the phone waits for the phone's own question.
+        let kept = core::mem::replace(&mut self.media, media);
+        self.said = None;
+        self.speech_wanted = false;
+        // Also while the question waits: the old reply is not its answer.
+        if let Some(engine) = self.cfg.engine_mut() {
+            engine.forget_speech();
+        }
         let typed = core::mem::take(&mut self.chat.prompt);
         let cursor = core::mem::replace(&mut self.chat.cursor, 0);
         self.chat.prompt = text.chars().collect();
         self.navigate(Screen::Chat);
         self.submit_prompt();
         // One that waits for the phone to cool is sent from the prompt.
-        if !self.thermal_prompt_queued {
-            self.chat.prompt = typed;
-            self.chat.cursor = cursor;
+        let waits = self.thermal_prompt_queued;
+        self.set_aside = Some((typed, cursor, kept));
+        if !waits {
+            self.put_back();
         }
         self.mark_prompt();
+        if !waits && !self.engine_active {
+            return Err("The question could not be asked. The chat says why.");
+        }
         Ok(())
     }
 
-    /// Say the last reply. The sound is [`Self::web_said`] when it is over.
+    /// The composer and the picture as they were before a question from the
+    /// page or by voice.
+    pub(super) fn put_back(&mut self) {
+        if let Some((typed, cursor, media)) = self.set_aside.take() {
+            self.chat.prompt = typed;
+            self.chat.cursor = cursor;
+            self.media = media;
+            self.dirty_full = true;
+        }
+    }
+
+    /// Nothing is being written or said, and some of the reply is unsaid.
+    pub fn web_unsaid(&self) -> bool {
+        !self.web_busy()
+            && self
+                .cfg
+                .engine()
+                .and_then(|e| e.spoken())
+                .is_some_and(|talk| talk.more)
+    }
+
+    /// Waiting for the phone to cool.
+    pub fn web_cooling(&self) -> bool {
+        self.thermal_prompt_queued || self.speech_wanted
+    }
+
+    /// Say a reply, a sentence at a time: the one being written as it comes,
+    /// else what is left of that, else the last one. [`Self::web_said`] has
+    /// the sound made so far.
     pub fn web_speak(&mut self) -> Result<(), Refusal> {
-        self.web_idle()?;
+        let writing = self.engine_active && !self.speaking;
+        if !writing {
+            self.web_idle()?;
+        }
         if !self.is_model_ready() {
             return Err("No model is loaded.");
         }
         if self.thermal_prompt_queued || self.thermal_cooldown_remaining_ns(self.now_ns) > 0 {
-            return Err("The phone is cooling down. Try again in a moment.");
+            // The pause after a reply, mostly: the question may wait as well.
+            self.speech_wanted = true;
+            return Ok(());
         }
-        let mut lines = self.chat.lines.iter().rev();
-        let reply = lines.find(|l| l.role == ChatRole::Assistant && !l.struck);
+        let lines = &self.chat.lines;
+        let asked = lines.iter().rposition(|l| l.role == ChatRole::User);
+        // While one is written, the one before it is not it.
+        let from = if writing {
+            asked.map_or(0, |at| at + 1)
+        } else {
+            0
+        };
+        let reply = lines[from..]
+            .iter()
+            .rev()
+            .find(|l| l.role == ChatRole::Assistant && !l.struck);
         let text = reply.map(|l| l.text.clone()).unwrap_or_default();
+        if !writing {
+            self.api_yield();
+        }
         self.load_media_file()?;
-        let begun = match self.cfg.engine_mut() {
-            Some(engine) => engine.speak(&text),
-            None => return Err("No model is loaded."),
+        let engine = self.cfg.engine_mut().ok_or("No model is loaded.")?;
+        let begun = if writing {
+            engine.speak_along(&text)
+        } else if engine.speak_resume() {
+            Ok(())
+        } else {
+            engine.speak(&text)
         };
         if let Err(error) = begun {
             self.push_log(&format!("speech: {}", error.message()));
@@ -208,27 +293,53 @@ impl App {
             });
         }
         self.said = None;
-        self.speaking = true;
-        self.engine_active = true;
-        self.sent_ns = self.now_ns;
+        // While a reply is written its steps stay the reply's.
+        if !writing {
+            self.speaking = true;
+            self.engine_active = true;
+            self.sent_ns = self.now_ns;
+            self.mark_prompt();
+        }
         self.push_log("speech: started");
-        self.mark_prompt();
         Ok(())
     }
 
-    /// The last speech as a WAV file.
+    /// A message waits, a reply is written or it is being said.
+    pub fn web_busy(&self) -> bool {
+        self.engine_active || self.thermal_prompt_queued || self.speech_wanted
+    }
+
+    /// Drops the sound of the last reply.
+    pub fn web_forget_said(&mut self) {
+        self.said = None;
+    }
+
+    /// A line above the composer; `None` takes it away.
+    pub fn set_voice_line(&mut self, line: Option<&'static str>) {
+        self.voice_line = line;
+    }
+
+    /// The speech as a WAV file, as far as it is made.
     pub fn web_said(&self) -> Option<&[u8]> {
-        self.said.as_deref()
+        match self.cfg.engine().and_then(|e| e.spoken()) {
+            Some(talk) => Some(talk.wav).filter(|w| w.len() > WAV_HEAD),
+            None => self.said.as_deref(),
+        }
     }
 
     pub(super) fn handle_speech_step(&mut self, step: EngineStep) {
         let line = match step {
             EngineStep::Progress | EngineStep::Token(_) => return,
             EngineStep::Done => {
-                let said = self.cfg.engine_mut().and_then(|e| e.take_speech());
-                let samples = said.as_ref().map_or(0, Vec::len);
-                self.said = said.and_then(|s| wav(&s));
-                self.said_count = self.said_count.wrapping_add(1).max(1);
+                let whole = self.cfg.engine_mut().and_then(|e| {
+                    let id = e.spoken()?.id;
+                    Some((id, e.take_spoken()?))
+                });
+                let samples = whole.as_ref().map_or(0, |(_, w)| (w.len() - WAV_HEAD) / 2);
+                if let Some((id, wav)) = whole {
+                    self.said_count = id;
+                    self.said = Some(wav);
+                }
                 let ms = samples * 1000 / RATE;
                 format!("speech: {}.{} s of sound", ms / 1000, ms % 1000 / 100)
             }
@@ -242,7 +353,7 @@ impl App {
     }
 
     /// Gives the model its encoders, once.
-    fn load_media_file(&mut self) -> Result<(), Refusal> {
+    pub(super) fn load_media_file(&mut self) -> Result<(), Refusal> {
         match self.cfg.engine().and_then(|e| e.sees()) {
             Some(true) => return Ok(()),
             Some(false) => {}
@@ -268,6 +379,7 @@ impl App {
 
     pub fn web_new(&mut self) -> Result<(), Refusal> {
         self.web_idle()?;
+        self.said = None;
         self.new_conversation();
         Ok(())
     }
@@ -302,8 +414,51 @@ impl App {
         }
     }
 
+    /// Names a saved chat; an empty name gives it back its own title.
+    pub fn web_rename(&mut self, id: u32, name: &str) -> Result<(), Refusal> {
+        self.web_idle()?;
+        let mut done = Err(PersistError::Storage(StorageError::Unsupported));
+        if let Some(host) = self.cfg.store_host.as_mut() {
+            host.with_store_persist(&mut |store| {
+                done = Store::open(store, Quotas::default()).rename_conversation(id, name);
+            });
+        }
+        done.map_err(|error| match error {
+            PersistError::Invalid(_) => "A name is one line of at most 120 bytes.",
+            PersistError::NotFound => "There is no such chat.",
+            PersistError::TooLarge(_) => "Too many chats have names of their own.",
+            _ => "The chat could not be renamed.",
+        })?;
+        self.refresh_history();
+        self.push_log("history: chat renamed");
+        Ok(())
+    }
+
+    /// A saved chat as its title and its text.
+    pub fn web_export(&mut self, id: u32) -> Result<(String, String), Refusal> {
+        let mut read = Ok(None);
+        if let Some(host) = self.cfg.store_host.as_mut() {
+            host.with_store_persist(&mut |store| {
+                read = Store::open(store, Quotas::default()).load_conversation(id);
+            });
+        }
+        match read {
+            Ok(Some(record)) => {
+                let text = persist::export_text(&record);
+                Ok((record.title, text))
+            }
+            Ok(None) => Err("There is no such chat."),
+            Err(_) => Err("That chat could not be read."),
+        }
+    }
+
     pub fn web_models(&mut self) -> String {
-        if self.models_listing.is_none() {
+        let changed =
+            |host: &mut alloc::boxed::Box<dyn crate::model_host::ModelHost>| host.changed();
+        // A list made during a load would move the ids under it.
+        if self.models_listing.is_none()
+            || !self.is_loading() && self.cfg.model_host.as_mut().is_some_and(changed)
+        {
             self.refresh_models();
         }
         let mut out = String::from("[");
@@ -330,8 +485,13 @@ impl App {
 
     /// Whether the model could be asked for: [`Self::web_model`] takes long,
     /// and the page is answered before it.
-    pub fn web_may_load(&self, id: &str) -> Result<(), Refusal> {
+    pub fn web_may_load(&mut self, id: &str) -> Result<(), Refusal> {
         self.web_idle()?;
+        // It may have come after the list was made, which nobody looked at since.
+        let known = |l: &ModelListing| l.entries.iter().any(|e| e.model_id == id);
+        if !self.models_listing.as_ref().is_some_and(known) {
+            self.refresh_models();
+        }
         let mut entries = self.models_listing.iter().flat_map(|l| &l.entries);
         match entries.find(|e| e.model_id == id) {
             Some(e) if e.supported => Ok(()),
@@ -351,21 +511,4 @@ impl App {
             self.confirm_model_select();
         }
     }
-}
-
-/// Samples as a WAV file: 16 bits, mono. `None`: no memory.
-fn wav(samples: &[i16]) -> Option<Vec<u8>> {
-    let len = samples.len() * 2;
-    let mut out = Vec::new();
-    out.try_reserve_exact(44 + len).ok()?;
-    let rate = RATE as u32;
-    out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&(36 + len as u32).to_le_bytes());
-    out.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
-    out.extend_from_slice(&rate.to_le_bytes());
-    out.extend_from_slice(&(2 * rate).to_le_bytes());
-    out.extend_from_slice(b"\x02\0\x10\0data");
-    out.extend_from_slice(&(len as u32).to_le_bytes());
-    out.extend(samples.iter().flat_map(|s| s.to_le_bytes()));
-    Some(out)
 }

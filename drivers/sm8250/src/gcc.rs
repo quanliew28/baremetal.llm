@@ -198,7 +198,7 @@ pub unsafe fn probe_qupv3_se4(cc_base: usize) -> GccTouchStatus {
     // SAFETY: caller contract guarantees the GCC MMIO window and alignment;
     // every offset is a fixed 4-byte-aligned register documented above.
     unsafe {
-        let read = |off: usize| -> u32 { ((cc_base + off) as *const u32).read_volatile() };
+        let read = |off: usize| -> u32 { crate::mmio::read32(cc_base + off) };
         GccTouchStatus {
             enable_vote: read(QUPV3_0_ENABLE_VOTE),
             m_ahb_halt: read(QUPV3_0_M_AHB_HALT),
@@ -245,8 +245,8 @@ pub unsafe fn enable_qupv3_se4_clocks(cc_base: usize) -> Result<(), GccError> {
     // offsets are fixed 4-byte-aligned documented registers above.
     unsafe {
         enable_voted_branches(
-            |off| ((cc_base + off) as *const u32).read_volatile(),
-            |off, v| ((cc_base + off) as *mut u32).write_volatile(v),
+            |off| crate::mmio::read32(cc_base + off),
+            |off, v| crate::mmio::write32(cc_base + off, v),
             GCC_POLL_LIMIT,
         )
     }

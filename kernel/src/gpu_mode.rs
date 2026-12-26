@@ -20,8 +20,11 @@ use backend_aarch64::Aarch64;
 use compute::WeightMatrix;
 use gpu_offload::{
     Config, Fault, Gate, GpuBackend, Kept, Lent, Life, Loading, Profile, Source, Ternary,
+    TraceLevel, DEFAULT_CHUNK,
 };
-use inference_core::{KvType, Model, Sampler, SamplerConfig, Session, SessionOptions};
+use inference_core::{
+    memory, InferenceError, Model, Sampler, SamplerConfig, Session, SessionOptions, SessionPlan,
+};
 use model_format::{Gguf, Limits};
 use model_store::reader::{FileRead, ReadAt};
 use model_store::{IntegrityPolicy, ModelError};
@@ -66,6 +69,8 @@ pub struct GpuModel {
     pub backend: GpuBackend<'static, Lent<start::Device>>,
     pub gguf: Gguf<'static>,
     pub sha256: String,
+    /// Prompt tokens a chunk the GPU's buffers were planned for.
+    pub chunk: usize,
     _kept: Kept,
 }
 
@@ -285,6 +290,27 @@ pub fn chat(platform: &mut KernelPlatform) -> bool {
     }
 }
 
+/// Whether the interface gives this boot's model to the GPU: yes where that is
+/// expected to be faster, or always with `bmllm.gpu_auto=off` or
+/// `bmllm.gpu_all=1`. The modes `gpuinfer` and `gpuchat` never ask: a benchmark
+/// runs where it was told to. Says once why the CPU was taken.
+pub fn split_is_faster(args: Option<&str>, main: &str, width: Option<u64>) -> bool {
+    static SAID: AtomicBool = AtomicBool::new(false);
+    let mut args = args.unwrap_or("").split_whitespace();
+    if args.any(|a| a == "bmllm.gpu_auto=off" || a == "bmllm.gpu_all=1") {
+        return true;
+    }
+    match gpu_offload::place(main, width) {
+        gpu_offload::Place::Split => true,
+        gpu_offload::Place::Cpu(why) => {
+            if !SAID.swap(true, Ordering::Relaxed) {
+                println!("BMLLM: GPU_PLACE cpu type={} why=\"{}\"", main, why);
+            }
+            false
+        }
+    }
+}
+
 /// Start the GPU, if it is not yet, and load the model of `bmllm.model=` into
 /// it and the heap. A failed load can be called again.
 pub fn load(args: Option<&str>, features: CpuFeatures) -> Result<&'static GpuModel, String> {
@@ -326,7 +352,31 @@ pub fn load(args: Option<&str>, features: CpuFeatures) -> Result<&'static GpuMod
     let _loading = crate::thermal::loading();
     let device =
         gate(|g| g.begin(|| start::device().map_err(|e| (String::from(e), start::available()))))?;
-    let done = load_into(cpu, device, path, (share, head_share), all_types, serial);
+    // Plan the arena before the weights are read, and refuse what will not
+    // fit.
+    // A prompt chunk above the default is always planned: the plan says
+    // whether it fits.
+    // 64 reads a prompt 6 % faster than 16 on the phone with the same tokens
+    // (docs/phase32/PROMPT-CHUNK.md); the plan takes less where it must.
+    let chunk = match argument("bmllm.gpu_chunk=") {
+        None => 64,
+        Some(v) => v
+            .parse()
+            .ok()
+            .filter(|c| [16, 32, 64].contains(c))
+            .ok_or("bmllm.gpu_chunk= must be 16, 32 or 64")?,
+    };
+    let plan =
+        (chunk != DEFAULT_CHUNK || argument("bmllm.gpu_plan=") == Some("1")).then_some(chunk);
+    let done = load_into(
+        cpu,
+        device,
+        path,
+        (share, head_share),
+        all_types,
+        serial,
+        plan,
+    );
     gate(|g| g.finish(done.as_ref().map(drop).map_err(String::as_str)));
     if let Ok(model) = &done {
         let heat_beside = argument("bmllm.gpu_heat=") == Some("beside");
@@ -336,6 +386,13 @@ pub fn load(args: Option<&str>, features: CpuFeatures) -> Result<&'static GpuMod
         model
             .backend
             .with_device(|d| d.device().pace_in_steps(steps));
+        // Where the GPU's idle time goes, printed after the run.
+        let trace = argument("bmllm.gpu_trace=") == Some("summary");
+        model.backend.set_trace(if trace {
+            TraceLevel::Summary
+        } else {
+            TraceLevel::Off
+        });
         println!(
             "BMLLM: GPU_OPTIONS heat={} pace={}",
             if heat_beside { "beside" } else { "after" },
@@ -355,6 +412,7 @@ fn load_into(
     (share, head_share): (u8, u8),
     all_types: bool,
     serial: bool,
+    plan: Option<usize>,
 ) -> Result<&'static GpuModel, String> {
     let heap_free = || crate::board::heap::stats().free_bytes;
     // Slow while the model loads, and if that fails; the first submission
@@ -407,7 +465,7 @@ fn load_into(
             file: FileRead { store, path },
             spent: Duration::ZERO,
         };
-        let parts = gpu_offload::load_split(
+        let parts = gpu_offload::load_split_planned(
             cpu,
             device,
             Source {
@@ -440,11 +498,16 @@ fn load_into(
                 });
                 adopt(&matrices.iter().collect::<Vec<_>>())
             },
+            plan,
         );
         reading = file.spent;
         parts
     })?;
     let (verified, load_time) = (parts.verified, parts.load_time);
+    let chunk = parts.plan.map_or(DEFAULT_CHUNK, |p| p.chunk);
+    if let Some(plan) = parts.plan {
+        println!("BMLLM: GPU_PLAN {}", plan);
+    }
     // Everything that can fail has succeeded.
     // SAFETY: the bytes are in `kept`, which is never resized and is dropped
     // last: the locals here in reverse order, the fields of `GpuModel` in
@@ -471,10 +534,46 @@ fn load_into(
         backend,
         gguf,
         sha256,
+        chunk,
         _kept: kept,
     }));
     *LOADED.lock() = Some(Owned(model));
     loaded().ok_or_else(|| "no model".into())
+}
+
+/// The prompt chunk and session plan of a session on the loaded model: the
+/// chunk its arena was planned for, if the heap admits that session too, else
+/// 16. Prints `GPU_CHUNK`. For every user of the model: its caller still does
+/// its own admission of the plan.
+pub fn session_plan(
+    model: &Model<'_>,
+    options: &SessionOptions,
+) -> Result<(usize, SessionPlan), InferenceError> {
+    let planned = loaded().map_or(DEFAULT_CHUNK, |m| m.chunk);
+    if planned > DEFAULT_CHUNK {
+        let largest = crate::board::heap::stats().largest_free_block;
+        if let Ok(plan) = Session::plan_with_prefill_batch(model, options, planned) {
+            if memory::admit_session_plan(&plan, Some(options.max_bytes), Some(largest)).is_ok() {
+                println!("BMLLM: GPU_CHUNK chunk={planned} planned={planned}");
+                return Ok((planned, plan));
+            }
+        }
+    }
+    println!("BMLLM: GPU_CHUNK chunk={DEFAULT_CHUNK} planned={planned}");
+    Session::plan(model, options).map(|plan| (DEFAULT_CHUNK, plan))
+}
+
+/// Print the sums of `bmllm.gpu_trace=summary` since the model was loaded;
+/// nothing without it. Not for the token loop.
+pub fn print_trace() {
+    let Some(m) = loaded() else {
+        return;
+    };
+    let [read, write] = m.backend.trace();
+    if read.submissions + write.submissions > 0 {
+        println!("BMLLM: GPU_TRACE phase=prefill {read}");
+        println!("BMLLM: GPU_TRACE phase=decode {write}");
+    }
 }
 
 fn generate(platform: &KernelPlatform, loaded: &'static GpuModel) -> Result<(), String> {
@@ -490,11 +589,13 @@ fn generate(platform: &KernelPlatform, loaded: &'static GpuModel) -> Result<(), 
         .clamp(1, CONTEXT / 2 + CONTEXT / 4);
     let tokenizer = Tokenizer::from_gguf(&loaded.gguf).map_err(|e| format!("tokenizer {e:?}"))?;
     let options = SessionOptions {
-        kv_type: KvType::F32,
+        kv_type: crate::kv_type(model.config.head_dim),
         context_len: model.config.max_seq_len.clamp(32, CONTEXT),
         max_bytes: 512 << 20,
     };
-    let mut session = Session::new(model, options).map_err(|e| format!("session {e:?}"))?;
+    let (chunk, _) = session_plan(model, &options).map_err(|e| format!("session plan {e:?}"))?;
+    let mut session = Session::new_with_prefill_batch(model, options, chunk)
+        .map_err(|e| format!("session {e:?}"))?;
     let mut prompt = Vec::new();
     tokenizer
         .encode(
@@ -581,6 +682,7 @@ fn generate(platform: &KernelPlatform, loaded: &'static GpuModel) -> Result<(), 
     );
     println!("BMLLM: GPU_STATS prefill {:?}", prefill);
     println!("BMLLM: GPU_STATS all {:?}", gpu.stats());
+    print_trace();
     let [calls, ns, max_ns, rereads] = platform_alioth::gpu::temperature_cost();
     println!("BMLLM: GPU_SENSOR calls={calls} ns={ns} max_ns={max_ns} rereads={rereads}");
     if let Some(profile) = &profile {

@@ -14,6 +14,7 @@ extern crate std;
 
 pub mod cache;
 pub mod catalog;
+pub mod early;
 pub mod estimate;
 #[cfg(feature = "std")]
 pub mod host;
@@ -23,7 +24,9 @@ pub mod integrity;
 pub mod load;
 pub mod provider;
 pub mod reader;
+pub mod shared;
 pub mod split;
+pub mod staged;
 
 use alloc::string::String;
 use core::fmt;

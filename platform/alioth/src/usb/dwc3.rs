@@ -14,11 +14,18 @@
 //! * No `dma-coherent`: the DMA pool is Normal-NC, accessed with volatile
 //!   loads/stores and `dmb ish` (Rust `fence`) around device hand-offs.
 
+extern crate alloc;
+
+use alloc::boxed::Box;
 use core::sync::atomic::{fence, Ordering};
 
+use crate::failsafe::{note, served};
+use block_device::BlockDevice;
+use flight_recorder::{Kind, Service, RECORDER};
 use usb_acm::ether::{link_notice, FrameQueue, SLOT};
 use usb_acm::gate::TxGate;
 use usb_acm::link::{LinkCommand, LinkFilter, OutLog, Received, Recovery, Repair, CANCEL_LINE};
+use usb_acm::msc::{Action, Bot, Events};
 use usb_acm::{
     ByteRing, ControlPipe, Descriptors, DeviceEventKind, EndpointEventKind, Event, Next,
     SetupOutcome, Trb, TrbType, EP_STATUS_BUS_ERROR, EP_STATUS_CONTROL_DATA,
@@ -30,15 +37,22 @@ pub const CORE_MMIO_SIZE: usize = 0x10_0000;
 
 /// DMA pool used bytes: 4 KiB event buffer + 64 B TRBs + 6 x 4 KiB buffers.
 pub const DMA_USED_BYTES: usize = 32 * 1024;
+/// The disk's buffer in each direction, and its longest transfer.
+pub const DISK_BUFFER: usize = 64 * 1024;
+const DISK_OUT_AT: usize = DMA_USED_BYTES;
+const DISK_IN_AT: usize = DISK_OUT_AT + DISK_BUFFER;
+/// The pool of a device with a disk.
+pub const DMA_DISK_BYTES: usize = DISK_IN_AT + DISK_BUFFER;
 const EVENT_BUF_OFFSET: usize = 0;
 const EVENT_BUF_SIZE: usize = 4096;
 const TRB_OFFSET: usize = 4096;
 const TRB_STRIDE: usize = 64;
 const BUFFER_OFFSET: usize = 8192;
 const EP_BUFFER_SIZE: usize = 4096;
-const EP_COUNT: usize = 10;
-/// Endpoints of the serial port alone.
+const EP_COUNT: usize = 12;
+/// Endpoints of the serial port alone, and with the network.
 const EP_COUNT_ACM: usize = 6;
+const EP_COUNT_NET: usize = 10;
 
 const EP0_OUT: usize = 0;
 const EP0_IN: usize = 1;
@@ -48,11 +62,16 @@ const EP_BULK_IN: usize = 5;
 const EP_NET_OUT: usize = 6;
 const EP_NET_IN: usize = 7;
 const EP_NET_NOTIFY: usize = 9;
+const EP_DISK_OUT: usize = 10;
+const EP_DISK_IN: usize = 11;
 /// Endpoint-enable bits (`DALEPENA`).
 const ENABLE_CONTROL: u32 = 0x3;
 const ENABLE_ACM: u32 = 0x3b;
 const ENABLE_NET_NOTIFY: u32 = 1 << EP_NET_NOTIFY;
 const ENABLE_NET_DATA: u32 = 1 << EP_NET_OUT | 1 << EP_NET_IN;
+const ENABLE_DISK: u32 = 1 << EP_DISK_OUT | 1 << EP_DISK_IN;
+/// TX FIFOs in use with every function: one for each IN endpoint number.
+const TX_FIFOS: usize = (EP_DISK_IN >> 1) + 1;
 /// The MAC address the host takes; the phone's own ends in 02. Locally
 /// administered, and the same on every phone: the link has two ends.
 const HOST_MAC: &str = "02424D4C4C01";
@@ -68,6 +87,12 @@ const RX_RING_BYTES: usize = 2048;
 /// zero-length-packet termination on the CDC-ACM IN endpoint.
 const BULK_IN_CHUNK: usize = 511;
 const EVENT_BUDGET: usize = 64;
+/// The longest a write waits for a configured host to make room before the
+/// ring falls back to drop-oldest. A time, not a number of polls: a poll can
+/// take 100 ms when the controller stops answering. After one such wait failed, writes no
+/// longer wait until the host reads again (`TxGate`): a page of log lines
+/// would otherwise hold up the touch interface for seconds.
+const TX_WAIT_US: u64 = 300_000;
 
 // ----------------------------------------------------------- DWC3 registers
 const GCTL: u32 = 0xc110;
@@ -212,6 +237,86 @@ fn spin_delay_us(us: u64) {
     }
 }
 
+/// Where an endpoint's data lies in the pool. There are six small buffers: the
+/// two unused by the serial port (there is no endpoint 2, and nothing is sent
+/// on its notification endpoint) serve the network's data, and the end of the
+/// control IN one its notices.
+const fn buffer_offset(ep: usize) -> usize {
+    match ep {
+        EP_NET_OUT => BUFFER_OFFSET + 2 * EP_BUFFER_SIZE,
+        EP_NET_IN => BUFFER_OFFSET + EP_NOTIFY * EP_BUFFER_SIZE,
+        EP_NET_NOTIFY => BUFFER_OFFSET + EP0_IN * EP_BUFFER_SIZE + EP_BUFFER_SIZE / 2,
+        EP_DISK_OUT => DISK_OUT_AT,
+        EP_DISK_IN => DISK_IN_AT,
+        _ => BUFFER_OFFSET + ep * EP_BUFFER_SIZE,
+    }
+}
+
+/// Every part of the pool as `(offset, length)`, the disk's last.
+const REGIONS: [(usize, usize); 11] = [
+    (EVENT_BUF_OFFSET, EVENT_BUF_SIZE),
+    (TRB_OFFSET, EP_COUNT * TRB_STRIDE),
+    (buffer_offset(EP0_OUT), EP_BUFFER_SIZE),
+    (buffer_offset(EP0_IN), EP_BUFFER_SIZE / 2),
+    (buffer_offset(EP_NET_NOTIFY), EP_BUFFER_SIZE / 2),
+    (buffer_offset(EP_NET_OUT), EP_BUFFER_SIZE),
+    (buffer_offset(EP_NET_IN), EP_BUFFER_SIZE),
+    (buffer_offset(EP_BULK_OUT), EP_BUFFER_SIZE),
+    (buffer_offset(EP_BULK_IN), EP_BUFFER_SIZE),
+    (buffer_offset(EP_DISK_OUT), DISK_BUFFER),
+    (buffer_offset(EP_DISK_IN), DISK_BUFFER),
+];
+
+/// Whether the first `count` regions lie inside `size` bytes and apart.
+const fn apart(count: usize, size: usize) -> bool {
+    let mut i = 0;
+    while i < count {
+        let (at, len) = REGIONS[i];
+        if at + len > size {
+            return false;
+        }
+        let mut j = i + 1;
+        while j < count {
+            let (other, other_len) = REGIONS[j];
+            if at < other + other_len && other < at + len {
+                return false;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    true
+}
+
+const _: () = assert!(apart(REGIONS.len() - 2, DMA_USED_BYTES));
+const _: () = assert!(apart(REGIONS.len(), DMA_DISK_BYTES));
+const _: () = assert!(MAX_REPLY <= EP_BUFFER_SIZE / 2 && SLOT <= EP_BUFFER_SIZE);
+
+/// Why the hardware cannot carry the disk beside the other functions.
+fn disk_shortage(
+    hwparams0: u32,
+    hwparams3: u32,
+    fifo: &[u32; TX_FIFOS],
+    pool: usize,
+) -> Option<&'static str> {
+    let endpoints = (hwparams3 >> 12) & 0x3f;
+    let in_endpoints = (hwparams3 >> 18) & 0x1f;
+    // GHWPARAMS0 has the width of a FIFO word in bits.
+    let word = ((hwparams0 >> 8) & 0xff) / 8;
+    let disk_fifo = (fifo[TX_FIFOS - 1] & 0x7fff) * word;
+    if pool < DMA_DISK_BYTES {
+        Some("the DMA pool is too small")
+    } else if endpoints < EP_COUNT as u32 {
+        Some("fewer than 12 endpoints")
+    } else if in_endpoints < TX_FIFOS as u32 {
+        Some("fewer than 6 TX FIFOs")
+    } else if disk_fifo < 512 {
+        Some("TX FIFO 5 is smaller than one packet")
+    } else {
+        None
+    }
+}
+
 /// Init / command errors with a human-readable reason for the screen console.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UsbError {
@@ -309,6 +414,50 @@ impl Net {
     }
 }
 
+/// The disk function's part of the state.
+pub struct Disk {
+    bot: Bot,
+    medium: Option<Box<dyn BlockDevice + Send>>,
+    /// The OUT and IN endpoints are stalled.
+    halted: [bool; 2],
+    /// Length of the transfer under way.
+    armed: u32,
+}
+
+impl Disk {
+    pub fn new(bot: Bot) -> Self {
+        Self {
+            bot,
+            medium: None,
+            halted: [false; 2],
+            armed: 0,
+        }
+    }
+
+    /// The host started over: no halt and no command is left.
+    fn forget(&mut self) {
+        self.halted = [false; 2];
+        self.bot.bus_reset();
+    }
+}
+
+impl core::fmt::Debug for Disk {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Disk")
+            .field("medium", &self.medium.is_some())
+            .field("halted", &self.halted)
+            .field("idle", &self.bot.between_commands())
+            .finish_non_exhaustive()
+    }
+}
+
+fn as_medium(medium: &mut Option<Box<dyn BlockDevice + Send>>) -> Option<&mut dyn BlockDevice> {
+    match medium {
+        Some(medium) => Some(&mut **medium),
+        None => None,
+    }
+}
+
 /// Polled DWC3 device-mode driver state.
 #[derive(Debug)]
 pub struct Dwc3 {
@@ -324,8 +473,6 @@ pub struct Dwc3 {
     control_in_len: u16,
     control_out_len: u16,
     ep_active: [bool; EP_COUNT],
-    /// The last transfer was ended before it completed.
-    ep_ended: [bool; EP_COUNT],
     ep_resource: [u8; EP_COUNT],
     in_length: u32,
     event_offset: usize,
@@ -349,6 +496,9 @@ pub struct Dwc3 {
     tx_dropped: u64,
     rx_overflow: u64,
     net: Option<Net>,
+    disk: Option<Disk>,
+    /// The host has configured the device, and its speed is not yet printed.
+    speed_news: bool,
 }
 
 /// News of [`Dwc3::care`].
@@ -358,20 +508,21 @@ pub struct Care {
     pub back: bool,
     pub repairs: u32,
     pub fault: Option<UsbError>,
+    /// The host configured the device: the bulk packet size says how fast.
+    pub configured: Option<u16>,
+    /// Anything above but `configured` is news.
+    pub link: bool,
 }
 
 impl Dwc3 {
-    fn new(
+    pub(crate) fn new(
         base: usize,
         dma_base: usize,
         dma_size: usize,
         log: OutLog<'static>,
         net: Option<Net>,
+        disk: Option<Disk>,
     ) -> Self {
-        let mut descriptors = Descriptors::test_device();
-        if net.is_some() {
-            descriptors = descriptors.with_network(HOST_MAC);
-        }
         Self {
             base,
             dma_base,
@@ -379,13 +530,12 @@ impl Dwc3 {
             usb31: false,
             packet_size: 512,
             configured: false,
-            control: ControlPipe::new(descriptors),
+            control: ControlPipe::new(Self::layout(net.is_some(), disk.is_some())),
             ep0_stage: Ep0Stage::Setup,
             control_three_stage: false,
             control_in_len: 0,
             control_out_len: 0,
             ep_active: [false; EP_COUNT],
-            ep_ended: [false; EP_COUNT],
             ep_resource: [0; EP_COUNT],
             in_length: 0,
             event_offset: 0,
@@ -407,7 +557,57 @@ impl Dwc3 {
             tx_dropped: 0,
             rx_overflow: 0,
             net,
+            disk,
+            speed_news: false,
         }
+    }
+
+    fn layout(network: bool, disk: bool) -> Descriptors {
+        let mut descriptors = Descriptors::test_device();
+        if network {
+            descriptors = descriptors.with_network(HOST_MAC);
+        }
+        if disk {
+            descriptors = descriptors.with_storage();
+        }
+        descriptors
+    }
+
+    /// Prints what the hardware has for the layout, and drops the disk if that
+    /// is not enough. Before the controller is first set up.
+    fn check_resources(&mut self) {
+        let hwparams0 = self.read32(GHWPARAMS0);
+        let hwparams3 = self.read32(GHWPARAMS3);
+        let mut fifo = [0u32; TX_FIFOS];
+        for (n, size) in fifo.iter_mut().enumerate() {
+            *size = self.read32(GTXFIFOSIZ0 + 4 * n as u32);
+        }
+        crate::uart::print(format_args!(
+            "BMLLM: usb endpoints={} in={} fifo_word_bits={} GTXFIFOSIZ0..5={:08x?}\n",
+            (hwparams3 >> 12) & 0x3f,
+            (hwparams3 >> 18) & 0x1f,
+            (hwparams0 >> 8) & 0xff,
+            fifo
+        ));
+        if self.disk.is_none() {
+            return;
+        }
+        if let Some(why) = disk_shortage(hwparams0, hwparams3, &fifo, self.dma_size) {
+            crate::uart::print(format_args!("BMLLM: usb-msc: no disk interface: {why}\n"));
+            self.disk = None;
+            self.control = ControlPipe::new(Self::layout(self.net.is_some(), false));
+        }
+    }
+
+    /// One of the disk's buffers.
+    ///
+    /// # Safety
+    /// The pool holds `DMA_DISK_BYTES`, no transfer that uses this buffer is
+    /// under way, and no other reference to the buffer is alive.
+    unsafe fn disk_buffer<'a>(dma_base: usize, offset: usize) -> &'a mut [u8] {
+        // SAFETY: inside the pool, which is mapped Normal-NC (unaligned access
+        // is allowed) and is this driver's alone; the caller keeps the rest.
+        unsafe { core::slice::from_raw_parts_mut((dma_base + offset) as *mut u8, DISK_BUFFER) }
     }
 
     // ------------------------------------------------------------ MMIO / DMA
@@ -416,22 +616,35 @@ impl Dwc3 {
     /// inside the 1 MiB `ssusb@a600000` window mapped Device-nGnRE.
     fn qscratch_read(&self, off: u32) -> u32 {
         assert!(off as usize + 4 <= QSCRATCH_SIZE);
+        #[cfg(test)]
+        if self.base == 0 {
+            return super::sim::read(QSCRATCH_OFFSET as u32 + off);
+        }
         let ptr = (self.base + QSCRATCH_OFFSET + off as usize) as *const u32;
         // SAFETY: `base + QSCRATCH_OFFSET + off` lies inside the wrapper
         // window `[0xa600000, +0x100000)` mapped Device-nGnRE by the stage-2
         // MMU (`usb::DWC3_MMIO_SIZE`); 4-byte aligned register.
-        unsafe { ptr.read_volatile() }
+        unsafe { crate::mmio::read32(ptr as usize) }
     }
 
     fn qscratch_write(&self, off: u32, value: u32) {
         assert!(off as usize + 4 <= QSCRATCH_SIZE);
+        #[cfg(test)]
+        if self.base == 0 {
+            return super::sim::write(QSCRATCH_OFFSET as u32 + off, value);
+        }
         let ptr = (self.base + QSCRATCH_OFFSET + off as usize) as *mut u32;
         // SAFETY: as `qscratch_read`.
-        unsafe { ptr.write_volatile(value) }
+        unsafe { crate::mmio::write32(ptr as usize, value) }
     }
 
     fn read32(&self, off: u32) -> u32 {
         debug_assert!((off as usize) + 4 <= CORE_MMIO_SIZE);
+        // No controller lies at address zero: it is the simulated one.
+        #[cfg(test)]
+        if self.base == 0 {
+            return super::sim::read(off);
+        }
         let ptr = (self.base + off as usize) as *const u32;
         // SAFETY: `base` is the alioth DWC3 core MMIO base (0xa600000),
         // mapped Device-nGnRE by the stage-2 alioth MMU, and every `off` is a
@@ -442,6 +655,10 @@ impl Dwc3 {
 
     fn write32(&self, off: u32, value: u32) {
         debug_assert!((off as usize) + 4 <= CORE_MMIO_SIZE);
+        #[cfg(test)]
+        if self.base == 0 {
+            return super::sim::write(off, value);
+        }
         let ptr = (self.base + off as usize) as *mut u32;
         // SAFETY: as `read32`; writes only documented DWC3 core registers at
         // fixed offsets inside the Device-nGnRE-mapped core window.
@@ -503,23 +720,18 @@ impl Dwc3 {
             self.dma_write_bytes(off, &zeros);
             off += zeros.len();
         }
+        if self.disk.is_some() {
+            for offset in [DISK_OUT_AT, DISK_IN_AT] {
+                // SAFETY: the disk is kept only with a large enough pool, and
+                // the controller is stopped.
+                unsafe { Self::disk_buffer(self.dma_base, offset) }.fill(0);
+            }
+        }
         fence(Ordering::SeqCst);
     }
 
     fn trb_offset(ep: usize) -> usize {
         TRB_OFFSET + ep * TRB_STRIDE
-    }
-
-    fn buffer_offset(ep: usize) -> usize {
-        // Six buffers. The two unused by the serial port (there is no endpoint
-        // 2, and nothing is sent on its notification endpoint) serve the
-        // network's data, and the end of the control IN one its notices.
-        match ep {
-            EP_NET_OUT => BUFFER_OFFSET + 2 * EP_BUFFER_SIZE,
-            EP_NET_IN => BUFFER_OFFSET + EP_NOTIFY * EP_BUFFER_SIZE,
-            EP_NET_NOTIFY => BUFFER_OFFSET + EP0_IN * EP_BUFFER_SIZE + EP_BUFFER_SIZE / 2,
-            _ => BUFFER_OFFSET + ep * EP_BUFFER_SIZE,
-        }
     }
 
     // --------------------------------------------------------- diagnostics
@@ -593,6 +805,7 @@ impl Dwc3 {
                 if phy & suspend != 0 {
                     self.write32(GUSB2PHYCFG0, phy);
                 }
+                note(Kind::UsbCommandFail, (ep as u32) << 8 | cmd_type);
                 return Err(UsbError::CommandTimeout {
                     ep: ep as u8,
                     cmd: cmd_type as u8,
@@ -605,6 +818,7 @@ impl Dwc3 {
         }
         let status = ((result >> 12) & 0xf) as u8;
         if status != 0 {
+            note(Kind::UsbCommandFail, (ep as u32) << 8 | cmd_type);
             return Err(UsbError::CommandStatus {
                 ep: ep as u8,
                 cmd: cmd_type as u8,
@@ -672,20 +886,24 @@ impl Dwc3 {
         }
         let resource = u32::from(self.ep_resource[ep]);
         let cmd = DEPCMD_ENDTRANSFER | DEPCMD_HIPRI_FORCERM | (resource << DEPCMD_PARAM_SHIFT);
-        self.ep_command(ep, cmd, 0, 0, 0)?;
+        let ended = self.ep_command(ep, cmd, 0, 0, 0);
+        // Also on failure: nothing would end it later, and nothing new starts
+        // on an endpoint that counts as busy.
         self.ep_active[ep] = false;
         self.ep_resource[ep] = 0;
-        Ok(())
+        ended.map(|_| ())
     }
 
     fn end_noncontrol(&mut self) -> Result<(), UsbError> {
+        let mut result = Ok(());
+        if self.ep_active[EP_BULK_IN] {
+            self.log.undelivered();
+        }
         for ep in EP_NOTIFY..EP_COUNT {
-            if self.ep_active[ep] {
-                self.end_transfer(ep)?;
-            }
+            result = result.and(self.end_transfer(ep));
         }
         self.in_length = 0;
-        Ok(())
+        result
     }
 
     /// Ends a transfer under way; `pump` starts the next one, with what may not
@@ -694,7 +912,6 @@ impl Dwc3 {
         if ep >= EP_NOTIFY && self.ep_active[ep] {
             let _ = self.end_transfer(ep);
             self.ep_active[ep] = false;
-            self.ep_ended[ep] = true;
             if ep == EP_BULK_IN {
                 self.in_length = 0;
                 self.log.undelivered();
@@ -727,12 +944,7 @@ impl Dwc3 {
         if self.ep_active[EP0_OUT] {
             let _ = self.end_transfer(EP0_OUT);
         }
-        self.start_transfer(
-            EP0_OUT,
-            Self::buffer_offset(EP0_OUT),
-            8,
-            TrbType::ControlSetup,
-        )?;
+        self.start_transfer(EP0_OUT, buffer_offset(EP0_OUT), 8, TrbType::ControlSetup)?;
         self.ep_active[EP0_OUT] = true;
         self.ep0_stage = Ep0Stage::Setup;
         Ok(())
@@ -780,6 +992,7 @@ impl Dwc3 {
         if let Some(net) = &mut self.net {
             net.set(false);
         }
+        self.disk_bus_reset();
         self.write32(DALEPENA, ENABLE_CONTROL);
         let dcfg = self.read32(DCFG) & !DCFG_DEVADDR_MASK;
         self.write32(DCFG, dcfg);
@@ -805,6 +1018,7 @@ impl Dwc3 {
         self.configure_ep(EP_BULK_OUT, TYPE_BULK, pkt, 0, EpAction::Modify)?;
         self.configure_ep(EP_BULK_IN, TYPE_BULK, pkt, 0, EpAction::Modify)?;
         self.configure_net(pkt, EpAction::Modify)?;
+        self.configure_disk(pkt, EpAction::Modify)?;
         self.write32(DALEPENA, ENABLE_CONTROL);
         if !(self.ep0_stage == Ep0Stage::Setup && self.ep_active[EP0_OUT]) {
             self.arm_setup()?;
@@ -843,6 +1057,196 @@ impl Dwc3 {
         Ok(())
     }
 
+    // ---------------------------------------------------------------- disk
+
+    fn configure_disk(&mut self, packet: u32, action: EpAction) -> Result<(), UsbError> {
+        if self.disk.is_some() {
+            self.configure_ep(EP_DISK_OUT, TYPE_BULK, packet, 0, action)?;
+            self.configure_ep(EP_DISK_IN, TYPE_BULK, packet, 0, action)?;
+        }
+        Ok(())
+    }
+
+    /// Stalls what the transport asks for and is not stalled yet.
+    fn disk_stall(&mut self, input: bool, output: bool) -> Result<(), UsbError> {
+        for (wanted, ep) in [(output, EP_DISK_OUT), (input, EP_DISK_IN)] {
+            let side = ep & 1;
+            if !wanted || self.disk.as_ref().is_none_or(|d| d.halted[side]) {
+                continue;
+            }
+            self.ep_command(ep, DEPCMD_SETSTALL, 0, 0, 0)?;
+            if let Some(disk) = &mut self.disk {
+                disk.halted[side] = true;
+            }
+            self.control.disk_halted(side == 1);
+        }
+        Ok(())
+    }
+
+    /// A transfer of the disk failed: the host is made to run its reset
+    /// recovery, so that no data is taken twice or left out.
+    fn disk_fault(&mut self, ep: usize) {
+        self.ep_active[ep] = false;
+        if let Some(disk) = &mut self.disk {
+            disk.bot.reset();
+        }
+        if let Err(err) = self.disk_stall(ep == EP_DISK_IN, ep == EP_DISK_OUT) {
+            self.fault.get_or_insert(err);
+        }
+    }
+
+    fn disk_end(&mut self) {
+        self.end_waiting(EP_DISK_OUT);
+        self.end_waiting(EP_DISK_IN);
+    }
+
+    /// Bulk-Only Mass Storage Reset. Halts and data toggles stay (BOT 3.1).
+    fn disk_reset(&mut self) {
+        self.disk_end();
+        if let Some(disk) = &mut self.disk {
+            disk.bot.reset();
+        }
+    }
+
+    /// Clears a halt, which also restarts the data toggle.
+    fn disk_clear_halt(&mut self, ep: usize) {
+        if self.ep_active[ep] {
+            let mut bytes = [0u8; 16];
+            self.dma_read_bytes(Self::trb_offset(ep), &mut bytes);
+            // A transfer that completed meanwhile is counted, not repeated.
+            if Trb::decode(&bytes).hwo() {
+                self.end_waiting(ep);
+            } else {
+                self.handle_ep_xfer_complete(ep);
+            }
+        }
+        if let Err(err) = self.ep_command(ep, DEPCMD_CLEARSTALL, 0, 0, 0) {
+            self.fault.get_or_insert(err);
+        }
+        if let Some(disk) = &mut self.disk {
+            disk.halted[ep & 1] = false;
+            disk.bot.halt_cleared(ep == EP_DISK_IN);
+        }
+    }
+
+    /// SET_INTERFACE: the transport starts over, with halts and data toggles
+    /// cleared.
+    fn disk_set_interface(&mut self) {
+        self.disk_reset();
+        if self.disk.is_some() {
+            self.disk_clear_halt(EP_DISK_OUT);
+            self.disk_clear_halt(EP_DISK_IN);
+        }
+    }
+
+    /// Bus reset, disconnect or a new configuration.
+    fn disk_bus_reset(&mut self) {
+        self.disk_end();
+        for ep in [EP_DISK_OUT, EP_DISK_IN] {
+            if self.disk.as_ref().is_some_and(|d| d.halted[ep & 1]) {
+                if let Err(err) = self.ep_command(ep, DEPCMD_CLEARSTALL, 0, 0, 0) {
+                    self.fault.get_or_insert(err);
+                }
+            }
+        }
+        if let Some(disk) = &mut self.disk {
+            disk.forget();
+        }
+    }
+
+    /// Starts the transfer the transport asks for. Bulk-only is one transfer
+    /// at a time, so this moves at most one buffer.
+    fn pump_disk(&mut self) -> Result<(), UsbError> {
+        if self.ep_active[EP_DISK_OUT] || self.ep_active[EP_DISK_IN] {
+            return Ok(());
+        }
+        let packet = usize::from(self.packet_size);
+        let dma_base = self.dma_base;
+        let Some(disk) = &mut self.disk else {
+            return Ok(());
+        };
+        // SAFETY: neither disk endpoint has a transfer under way, and the
+        // slice ends with the call to `next`.
+        let buffer = unsafe { Self::disk_buffer(dma_base, DISK_IN_AT) };
+        let (ep, len) = match disk.bot.next(as_medium(&mut disk.medium), buffer) {
+            // OUT transfers are whole packets; a short one ends them early.
+            Action::Receive { len } if !disk.halted[0] => (
+                EP_DISK_OUT,
+                len.clamp(1, DISK_BUFFER).next_multiple_of(packet),
+            ),
+            Action::Send { len } if !disk.halted[1] => (EP_DISK_IN, len.min(DISK_BUFFER)),
+            Action::Stall { input, output } => return self.disk_stall(input, output),
+            _ => return Ok(()),
+        };
+        disk.armed = len as u32;
+        fence(Ordering::SeqCst);
+        // A failed start changes nothing: `next` gives the same again.
+        self.start_transfer(ep, buffer_offset(ep), len as u32, TrbType::Normal)?;
+        self.ep_active[ep] = true;
+        Ok(())
+    }
+
+    fn disk_completed(&mut self, ep: usize, residual: u32, status: u8) {
+        let dma_base = self.dma_base;
+        let Some(disk) = &mut self.disk else {
+            return;
+        };
+        if status != 0 || residual > disk.armed || (ep == EP_DISK_IN && residual != 0) {
+            self.disk_fault(ep);
+            return;
+        }
+        let len = (disk.armed - residual) as usize;
+        let moved = len as u64;
+        if ep == EP_DISK_OUT {
+            RECORDER.usb_moved(moved, 0);
+        } else {
+            RECORDER.usb_moved(0, moved);
+        }
+        fence(Ordering::SeqCst);
+        // SAFETY: the transfer is complete, and no other reference exists.
+        let data = unsafe { &Self::disk_buffer(dma_base, buffer_offset(ep))[..len] };
+        if ep == EP_DISK_OUT {
+            disk.bot.received(as_medium(&mut disk.medium), data);
+        } else {
+            disk.bot.sent();
+        }
+    }
+
+    /// Whether this device has the disk interface.
+    pub fn has_disk(&self) -> bool {
+        self.disk.is_some()
+    }
+
+    /// Takes the medium if the drive is there and empty; else it is left with
+    /// the caller, to drop outside the driver's lock.
+    pub fn disk_attach(&mut self, medium: &mut Option<Box<dyn BlockDevice + Send>>) {
+        if let Some(disk) = self.disk.as_mut().filter(|d| d.medium.is_none()) {
+            disk.medium = medium.take();
+            disk.bot.medium_changed();
+        }
+    }
+
+    /// The medium, unless a command is under way. `force` breaks that command
+    /// off: the computer finds an empty drive after its own reset recovery.
+    pub fn disk_detach(&mut self, force: bool) -> Option<Box<dyn BlockDevice + Send>> {
+        if force {
+            self.disk_reset();
+        }
+        self.disk
+            .as_mut()
+            .filter(|d| d.bot.between_commands())
+            .and_then(|d| d.medium.take())
+    }
+
+    pub fn disk_events(&mut self) -> Events {
+        self.disk
+            .as_mut()
+            .map(|d| d.bot.events())
+            .unwrap_or_default()
+    }
+
+    // ------------------------------------------------------------- network
+
     /// Starts what the network can do now.
     fn pump_net(&mut self) -> Result<(), UsbError> {
         let Some(net) = &mut self.net else {
@@ -855,7 +1259,7 @@ impl Dwc3 {
         let idle = |ep: usize, d: &Self| !d.ep_active[ep];
         if notice && idle(EP_NET_NOTIFY, self) {
             let bytes = link_notice(true);
-            let at = Self::buffer_offset(EP_NET_NOTIFY);
+            let at = buffer_offset(EP_NET_NOTIFY);
             self.dma_write_bytes(at, &bytes);
             fence(Ordering::SeqCst);
             self.start_transfer(EP_NET_NOTIFY, at, bytes.len() as u32, TrbType::Normal)?;
@@ -866,12 +1270,12 @@ impl Dwc3 {
         }
         // With no room the host is made to wait, not its frame dropped.
         if room && idle(EP_NET_OUT, self) {
-            let at = Self::buffer_offset(EP_NET_OUT);
+            let at = buffer_offset(EP_NET_OUT);
             self.start_transfer(EP_NET_OUT, at, SLOT as u32, TrbType::Normal)?;
             self.ep_active[EP_NET_OUT] = true;
         }
         if idle(EP_NET_IN, self) {
-            let at = Self::buffer_offset(EP_NET_IN);
+            let at = buffer_offset(EP_NET_IN);
             let packet = usize::from(self.packet_size);
             // Taken out for the call: `dma_write_bytes` needs the rest of `self`.
             let Some(mut net) = self.net.take() else {
@@ -888,6 +1292,7 @@ impl Dwc3 {
             net.end_packet = len.is_some_and(|n| n != 0 && n.is_multiple_of(packet));
             self.net = Some(net);
             if let Some(len) = len {
+                RECORDER.usb_moved(0, len as u64);
                 fence(Ordering::SeqCst);
                 self.start_transfer(EP_NET_IN, at, len as u32, TrbType::Normal)?;
                 self.ep_active[EP_NET_IN] = true;
@@ -901,7 +1306,7 @@ impl Dwc3 {
         if let Some(mut net) = self.net.take() {
             // An empty transfer is no frame.
             if len != 0 {
-                let at = Self::buffer_offset(EP_NET_OUT);
+                let at = buffer_offset(EP_NET_OUT);
                 net.rx.push_with(len, |to| self.dma_read_bytes(at, to));
             }
             self.net = Some(net);
@@ -916,6 +1321,7 @@ impl Dwc3 {
         if self.configured {
             self.end_noncontrol()?;
         }
+        self.disk_bus_reset();
         if value != 0 {
             let pkt = u32::from(self.packet_size);
             self.configure_ep(EP_NOTIFY, TYPE_INTR, 16, 9, EpAction::Reinit)?;
@@ -924,31 +1330,40 @@ impl Dwc3 {
             if self.net.is_some() {
                 self.configure_ep(EP_NET_NOTIFY, TYPE_INTR, 16, 8, EpAction::Reinit)?;
             }
+            self.configure_disk(pkt, EpAction::Reinit)?;
         }
-        let enable = match (value, &self.net) {
-            (0, _) => ENABLE_CONTROL,
-            (_, None) => ENABLE_ACM,
-            (_, Some(_)) => ENABLE_ACM | ENABLE_NET_NOTIFY,
-        };
+        let mut enable = ENABLE_CONTROL;
+        if value != 0 {
+            enable = ENABLE_ACM;
+            if self.net.is_some() {
+                // The data endpoints follow with the interface's setting.
+                enable |= ENABLE_NET_NOTIFY;
+            }
+            if self.disk.is_some() {
+                enable |= ENABLE_DISK;
+            }
+        }
         self.write32(DALEPENA, enable);
+        note(Kind::UsbConfigured, u32::from(value));
         self.configured = value != 0;
         if let Some(net) = &mut self.net {
             net.set(false);
         }
         self.ep_active[EP_NOTIFY..].fill(false);
         self.in_length = 0;
+        self.speed_news = value != 0;
         Ok(())
     }
 
     fn handle_setup(&mut self) -> Result<(), UsbError> {
         let mut raw = [0u8; 8];
-        self.dma_read_bytes(Self::buffer_offset(EP0_OUT), &mut raw);
+        self.dma_read_bytes(buffer_offset(EP0_OUT), &mut raw);
         match self.control.on_setup(&raw) {
             SetupOutcome::DataIn { len } => {
                 let n = self.control.reply().len().min(len as usize).min(MAX_REPLY);
                 let mut tmp = [0u8; MAX_REPLY];
                 tmp[..n].copy_from_slice(&self.control.reply()[..n]);
-                self.dma_write_bytes(Self::buffer_offset(EP0_IN), &tmp[..n]);
+                self.dma_write_bytes(buffer_offset(EP0_IN), &tmp[..n]);
                 fence(Ordering::SeqCst);
                 self.control_in_len = len;
                 self.control_three_stage = true;
@@ -976,13 +1391,25 @@ impl Dwc3 {
                 self.ep0_stage = Ep0Stage::StatusInWait;
             }
             SetupOutcome::ClearEndpointHalt(addr) => {
-                if let Some(ep) = physical_endpoint(addr) {
+                if let Some(ep @ (EP_DISK_OUT | EP_DISK_IN)) = physical_endpoint(addr) {
+                    self.disk_clear_halt(ep);
+                } else if let Some(ep) = physical_endpoint(addr) {
                     // macOS also does this when the port is closed. The
                     // transfer may never complete after the clear, and the
                     // endpoint would wait for it for ever.
                     self.end_waiting(ep);
                     let _ = self.ep_command(ep, DEPCMD_CLEARSTALL, 0, 0, 0);
                 }
+                self.control_three_stage = false;
+                self.ep0_stage = Ep0Stage::StatusInWait;
+            }
+            SetupOutcome::ResetStorage => {
+                self.disk_reset();
+                self.control_three_stage = false;
+                self.ep0_stage = Ep0Stage::StatusInWait;
+            }
+            SetupOutcome::SetStorageInterface => {
+                self.disk_set_interface();
                 self.control_three_stage = false;
                 self.ep0_stage = Ep0Stage::StatusInWait;
             }
@@ -1003,8 +1430,10 @@ impl Dwc3 {
         let mut bytes = [0u8; 16];
         self.dma_read_bytes(Self::trb_offset(ep), &mut bytes);
         let trb = Trb::decode(&bytes);
-        // A late event of a transfer that was ended, while the next one runs.
-        if core::mem::take(&mut self.ep_ended[ep]) && trb.hwo() {
+        // A transfer is counted only when the controller is done with it: a
+        // late event of one that was ended (by a reset or a new
+        // configuration as well) must not complete the next.
+        if ep >= 2 && trb.hwo() {
             return;
         }
         self.ep_active[ep] = false;
@@ -1053,7 +1482,7 @@ impl Dwc3 {
                         return;
                     }
                     let mut data = [0u8; 64];
-                    self.dma_read_bytes(Self::buffer_offset(EP0_OUT), &mut data[..expected]);
+                    self.dma_read_bytes(buffer_offset(EP0_OUT), &mut data[..expected]);
                     match self.control.data_out(&data[..expected]) {
                         Next::StatusIn => {
                             self.ep0_stage = Ep0Stage::StatusInWait;
@@ -1084,6 +1513,10 @@ impl Dwc3 {
             return;
         }
 
+        if ep >= EP_DISK_OUT {
+            self.disk_completed(ep, residual, trb_status);
+            return;
+        }
         if trb_status != 0 {
             return;
         }
@@ -1097,7 +1530,7 @@ impl Dwc3 {
             let mut off = 0usize;
             while remaining > 0 {
                 let n = remaining.min(chunk.len());
-                self.dma_read_bytes(Self::buffer_offset(EP_BULK_OUT) + off, &mut chunk[..n]);
+                self.dma_read_bytes(buffer_offset(EP_BULK_OUT) + off, &mut chunk[..n]);
                 for &b in &chunk[..n] {
                     match self.filter.push(b) {
                         Received::Byte(b) => {
@@ -1113,10 +1546,12 @@ impl Dwc3 {
                 remaining -= n;
             }
         } else if ep == EP_BULK_IN {
+            RECORDER.usb_moved(0, u64::from(self.in_length));
             self.in_length = 0;
             self.log.delivered();
             self.recovery.progress();
         } else if ep == EP_NET_OUT && residual <= SLOT as u32 {
+            RECORDER.usb_moved(u64::from(SLOT as u32 - residual), 0);
             self.net_received(SLOT - residual as usize);
         }
     }
@@ -1129,9 +1564,15 @@ impl Dwc3 {
         match ev.kind {
             EndpointEventKind::XferComplete => {
                 if ev.status & EP_STATUS_BUS_ERROR != 0 {
+                    note(Kind::UsbBusError, ep as u32);
                     if ep < 2 {
                         self.ep_active[ep] = false;
                         self.ep0_stall_restart();
+                    } else if ep >= EP_DISK_OUT {
+                        // Not for a transfer that was ended meanwhile.
+                        if self.ep_active[ep] {
+                            self.disk_fault(ep);
+                        }
                     } else {
                         self.ep_active[ep] = false;
                         if ep == EP_BULK_IN {
@@ -1152,7 +1593,7 @@ impl Dwc3 {
                         let len = u32::from(self.control_in_len);
                         if let Err(err) = self.start_transfer(
                             EP0_IN,
-                            Self::buffer_offset(EP0_IN),
+                            buffer_offset(EP0_IN),
                             len,
                             TrbType::ControlData,
                         ) {
@@ -1170,7 +1611,7 @@ impl Dwc3 {
                     {
                         if let Err(err) = self.start_transfer(
                             EP0_OUT,
-                            Self::buffer_offset(EP0_OUT),
+                            buffer_offset(EP0_OUT),
                             64,
                             TrbType::ControlData,
                         ) {
@@ -1192,7 +1633,7 @@ impl Dwc3 {
                             TrbType::ControlStatus2
                         };
                         if let Err(err) =
-                            self.start_transfer(EP0_IN, Self::buffer_offset(EP0_IN), 0, trb_type)
+                            self.start_transfer(EP0_IN, buffer_offset(EP0_IN), 0, trb_type)
                         {
                             if self.fault.is_none() {
                                 self.fault = Some(err);
@@ -1208,7 +1649,7 @@ impl Dwc3 {
                     {
                         if let Err(err) = self.start_transfer(
                             EP0_OUT,
-                            Self::buffer_offset(EP0_OUT),
+                            buffer_offset(EP0_OUT),
                             0,
                             TrbType::ControlStatus3,
                         ) {
@@ -1231,8 +1672,17 @@ impl Dwc3 {
     fn handle_event(&mut self, ev: Event) {
         match ev {
             Event::Device(dev) => match dev.kind {
-                kind if self.control.reset_on_event(kind) => self.handle_bus_reset(),
+                kind if self.control.reset_on_event(kind) => {
+                    let what = if kind == DeviceEventKind::Disconnect {
+                        Kind::UsbDisconnect
+                    } else {
+                        Kind::UsbReset
+                    };
+                    note(what, self.endpoints_busy());
+                    self.handle_bus_reset();
+                }
                 DeviceEventKind::ConnectDone => {
+                    note(Kind::UsbConnect, self.read32(DSTS) & DSTS_CONNECTSPD_MASK);
                     if let Err(err) = self.handle_connect_done() {
                         if self.fault.is_none() {
                             self.fault = Some(err);
@@ -1241,6 +1691,7 @@ impl Dwc3 {
                 }
                 DeviceEventKind::Overflow | DeviceEventKind::ErraticError => {
                     self.event_errors = self.event_errors.saturating_add(1);
+                    note(Kind::UsbOverflow, self.event_errors as u32);
                 }
                 _ => {}
             },
@@ -1259,7 +1710,7 @@ impl Dwc3 {
         if !self.ep_active[EP_BULK_OUT] {
             self.start_transfer(
                 EP_BULK_OUT,
-                Self::buffer_offset(EP_BULK_OUT),
+                buffer_offset(EP_BULK_OUT),
                 EP_BUFFER_SIZE as u32,
                 TrbType::Normal,
             )?;
@@ -1269,11 +1720,11 @@ impl Dwc3 {
             let mut chunk = [0u8; BULK_IN_CHUNK];
             let count = self.log.take(&mut chunk);
             if count > 0 {
-                self.dma_write_bytes(Self::buffer_offset(EP_BULK_IN), &chunk[..count]);
+                self.dma_write_bytes(buffer_offset(EP_BULK_IN), &chunk[..count]);
                 fence(Ordering::SeqCst);
                 if let Err(err) = self.start_transfer(
                     EP_BULK_IN,
-                    Self::buffer_offset(EP_BULK_IN),
+                    buffer_offset(EP_BULK_IN),
                     count as u32,
                     TrbType::Normal,
                 ) {
@@ -1284,7 +1735,9 @@ impl Dwc3 {
                 self.in_length = count as u32;
             }
         }
-        self.pump_net()
+        // Last, so that serial and network have had their turn.
+        self.pump_net()?;
+        self.pump_disk()
     }
 
     // ------------------------------------------------------------- public
@@ -1297,19 +1750,21 @@ impl Dwc3 {
         dma_size: usize,
         log: OutLog<'static>,
         net: Option<Net>,
+        disk: Option<Disk>,
     ) -> Result<Self, UsbError> {
         if dma_base == 0 || dma_size < DMA_USED_BYTES || dma_base & 0xfff != 0 {
             return Err(UsbError::InvalidDmaPool);
         }
-        let mut d = Self::new(base, dma_base, dma_size, log, net);
+        let mut d = Self::new(base, dma_base, dma_size, log, net, disk);
         d.log_initial_registers();
+        d.check_resources();
         d.bring_up(false)?;
         Ok(d)
     }
 
     /// Stops and resets the core, and connects as a device. `quiet` prints
     /// nothing, for a driver whose lock is held.
-    fn bring_up(&mut self, quiet: bool) -> Result<(), UsbError> {
+    pub(crate) fn bring_up(&mut self, quiet: bool) -> Result<(), UsbError> {
         let d = self;
 
         let id = d.read32(GSNPSID);
@@ -1324,9 +1779,10 @@ impl Dwc3 {
         let interrupters = (hwparams1 >> 15) & 0x3f;
         let total_eps = (hwparams3 >> 12) & 0x3f;
         let in_eps = (hwparams3 >> 18) & 0x1f;
-        let (eps, ins) = match d.net {
-            Some(_) => (EP_COUNT, 5),
-            None => (EP_COUNT_ACM, 3),
+        let (eps, ins) = match (&d.net, &d.disk) {
+            (_, Some(_)) => (EP_COUNT, TX_FIFOS as u32),
+            (Some(_), None) => (EP_COUNT_NET, 5),
+            (None, None) => (EP_COUNT_ACM, 3),
         };
         if interrupters == 0
             || interrupters > 32
@@ -1458,14 +1914,7 @@ impl Dwc3 {
         d.configure_ep(EP_BULK_OUT, TYPE_BULK, 512, 0, EpAction::Init)?;
         d.configure_ep(EP_BULK_IN, TYPE_BULK, 512, 0, EpAction::Init)?;
         d.configure_net(512, EpAction::Init)?;
-        if d.net.is_some() && !quiet {
-            // The FIFOs of the network's IN endpoints, as the bootloader left them.
-            crate::uart::print(format_args!(
-                "BMLLM: usb-net GTXFIFOSIZ3=0x{:08x} GTXFIFOSIZ4=0x{:08x}\n",
-                d.read32(GTXFIFOSIZ0 + 4 * (EP_NET_IN as u32 >> 1)),
-                d.read32(GTXFIFOSIZ0 + 4 * (EP_NET_NOTIFY as u32 >> 1)),
-            ));
-        }
+        d.configure_disk(512, EpAction::Init)?;
         d.write32(
             DALEPENA,
             if super::no_dma_test() {
@@ -1503,7 +1952,8 @@ impl Dwc3 {
     }
 
     /// Leaves the bus, as if the cable was pulled; [`Self::care`] returns.
-    fn detach(&mut self, ms: u32) {
+    pub fn detach(&mut self, ms: u32) {
+        note(Kind::UsbDetach, self.endpoints_busy());
         // The controller does not stop with transfers under way.
         for ep in 0..EP_COUNT {
             let _ = self.end_transfer(ep);
@@ -1513,10 +1963,15 @@ impl Dwc3 {
         self.control.bus_reset();
         self.configured = false;
         self.ep_active = [false; EP_COUNT];
-        self.ep_ended = [false; EP_COUNT];
         self.in_length = 0;
         self.ep0_stage = Ep0Stage::Setup;
         self.port_closed();
+        if let Some(net) = &mut self.net {
+            net.set(false);
+        }
+        if let Some(disk) = &mut self.disk {
+            disk.forget();
+        }
         self.detached_until = Some(now_ticks() + ticks_for_us(u64::from(ms) * 1000));
     }
 
@@ -1534,10 +1989,14 @@ impl Dwc3 {
         let was_detached = self.detached_until.is_some();
         self.care_now();
         let back = was_detached && self.detached_until.is_none();
-        (back || repairs != self.repairs || faults != self.fault).then_some(Care {
+        let link = back || repairs != self.repairs || faults != self.fault;
+        let configured = core::mem::take(&mut self.speed_news).then_some(self.packet_size);
+        (link || configured.is_some()).then_some(Care {
             back,
             repairs: self.repairs,
             fault: self.fault,
+            configured,
+            link,
         })
     }
 
@@ -1553,7 +2012,10 @@ impl Dwc3 {
                 self.start_errors = 0;
                 // A failure is tried again, in a second.
                 self.detached_until = match self.bring_up(true) {
-                    Ok(()) => None,
+                    Ok(()) => {
+                        note(Kind::UsbAttach, 0);
+                        None
+                    }
                     Err(err) => {
                         self.fault.get_or_insert(err);
                         Some(now + ticks_for_us(1_000_000))
@@ -1583,6 +2045,7 @@ impl Dwc3 {
             Repair::Reattach => self.detach(500),
         }
         self.repairs += 1;
+        note(Kind::UsbRepair, self.repairs);
     }
 
     /// (pending event-ring bytes, DSTS) without consuming anything.
@@ -1595,6 +2058,7 @@ impl Dwc3 {
 
     /// Poll the event ring and re-arm bulk endpoints. Never prints.
     pub fn poll(&mut self) {
+        served(Service::Usb);
         if self.detached_until.is_some() {
             return;
         }
@@ -1626,6 +2090,12 @@ impl Dwc3 {
                 self.fault.get_or_insert(err);
             }
         }
+        // Read only: a sleeping computer or a pulled cable shows here and in
+        // no event.
+        let link = (self.read32(DSTS) >> DSTS_LINK_SHIFT) & 0xf;
+        if RECORDER.usb(self.configured, link, self.endpoints_busy()) {
+            note(Kind::UsbLink, link);
+        }
     }
 
     /// Queue console bytes; the oldest unread ones are lost when full.
@@ -1633,6 +2103,32 @@ impl Dwc3 {
         let over = bytes.len().saturating_sub(self.log.free());
         self.tx_dropped = self.tx_dropped.saturating_add(over as u64);
         self.log.push(bytes);
+    }
+
+    /// Queues console text and sends what it can. While the host has the port
+    /// open, a write that does not fit waits for it to make room, a bounded
+    /// time; else the oldest text is lost. Returns the ticks waited.
+    pub fn write_console(&mut self, bytes: &[u8]) -> u64 {
+        let mut waited = 0;
+        for chunk in bytes.chunks(1024) {
+            let start = now_ticks();
+            let limit = ticks_for_us(TX_WAIT_US);
+            let mut polled = false;
+            while self.configured && self.tx_should_wait(chunk.len()) {
+                self.poll();
+                core::hint::spin_loop();
+                polled = true;
+                if now_ticks().wrapping_sub(start) >= limit {
+                    self.tx_gave_up();
+                }
+            }
+            if polled {
+                waited += now_ticks().wrapping_sub(start);
+            }
+            self.tx_push(chunk);
+            self.poll();
+        }
+        waited
     }
 
     /// Whether a console write of `need` bytes should wait for the host.
@@ -1651,6 +2147,18 @@ impl Dwc3 {
 
     pub fn is_configured(&self) -> bool {
         self.configured
+    }
+
+    /// One bit for each endpoint with a transfer under way.
+    pub fn endpoints_busy(&self) -> u32 {
+        let bit = |(ep, busy): (usize, &bool)| u32::from(*busy) << ep;
+        self.ep_active.iter().enumerate().map(bit).sum()
+    }
+
+    /// Lets the next `care` look at once.
+    #[cfg(test)]
+    pub(crate) fn care_at_once(&mut self) {
+        self.next_care = 0;
     }
 
     pub fn fault(&self) -> Option<UsbError> {
@@ -1688,5 +2196,36 @@ fn physical_endpoint(address: u8) -> Option<usize> {
         Some(ep)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 16 endpoints, 8 of them IN, 64-bit words, FIFOs of 1 KiB.
+    const HW0: u32 = 64 << 8;
+    const HW3: u32 = 16 << 12 | 8 << 18;
+
+    #[test]
+    fn the_disk_needs_endpoints_fifos_and_its_pool() {
+        let fifo = [128u32; TX_FIFOS];
+        assert_eq!(disk_shortage(HW0, HW3, &fifo, DMA_DISK_BYTES), None);
+        assert!(disk_shortage(HW0, HW3, &fifo, DMA_USED_BYTES).is_some());
+        let few = 10 << 12 | 8 << 18;
+        assert!(disk_shortage(HW0, few, &fifo, DMA_DISK_BYTES).is_some());
+        let few = 16 << 12 | 5 << 18;
+        assert!(disk_shortage(HW0, few, &fifo, DMA_DISK_BYTES).is_some());
+        let mut small = fifo;
+        // 63 words of 8 bytes; the start address in the upper half is no depth.
+        small[5] = 0x0400_003f;
+        assert!(disk_shortage(HW0, HW3, &small, DMA_DISK_BYTES).is_some());
+    }
+
+    #[test]
+    fn the_disk_has_endpoint_five_in_both_directions() {
+        assert_eq!(physical_endpoint(0x05), Some(EP_DISK_OUT));
+        assert_eq!(physical_endpoint(0x85), Some(EP_DISK_IN));
+        assert_eq!(physical_endpoint(0x06), None);
     }
 }

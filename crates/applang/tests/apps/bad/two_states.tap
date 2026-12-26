@@ -1,0 +1,6 @@
+# expect: 4 duplicate declared twice
+app "A"
+state a = 1
+state a = 2
+view:
+    gap()

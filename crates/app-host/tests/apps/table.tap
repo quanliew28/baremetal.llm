@@ -1,0 +1,23 @@
+app "Table"
+
+state n = 3
+state result = 0
+
+view:
+    input(n)
+    text(str(result))
+    button("Go", go)
+
+on go():
+    s = 0
+    k = num(n)
+    if k == none:
+        k = 0
+    for i in range(300):
+        s += i % 7
+    result = s + k
+
+test "go":
+    enter(n, "5")
+    tap("Go")
+    expect(result == 902)

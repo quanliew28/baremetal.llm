@@ -1,0 +1,12 @@
+[package]
+name = "flight-recorder"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Fixed-size record of what the kernel did last: numbers only, no allocation."
+
+[dependencies]
+
+[lints]
+workspace = true

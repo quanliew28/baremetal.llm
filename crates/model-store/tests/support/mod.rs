@@ -2,6 +2,8 @@
 
 #![allow(dead_code)]
 
+pub mod rewrite;
+
 use compute::GgmlType;
 use model_format::{Gguf, Limits, MetaValue};
 

@@ -1,0 +1,24 @@
+# Hold the checks out of the model prompt. Original source only.
+request crates original new
+say original: Make a crate tally. Start at zero. A button Pack adds 6 to the tally. A button Empty resets it to zero.
+tap Pack
+tap Pack
+expect text 12
+tap Empty
+expect text 0
+
+request lift original new
+say original: Show a lift floor starting at 3. Press Up to rise one floor or Down to go down one floor.
+tap Down
+expect text 2
+tap Up
+tap Up
+expect text 4
+
+request fuel original new
+say original: Show fuel starting at 90. Each Drive button press spends 7 fuel. Fill restores 90.
+tap Drive
+tap Drive
+expect text 76
+tap Fill
+expect text 90

@@ -1,0 +1,16 @@
+[package]
+name = "qca6390"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "The POCO F3's Wi-Fi chip as a station: link, firmware start, commands and data."
+
+[dependencies]
+wlan = { path = "../../crates/wlan" }
+
+[dev-dependencies]
+wlan = { path = "../../crates/wlan", features = ["sim"] }
+
+[lints]
+workspace = true

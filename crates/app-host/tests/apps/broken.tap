@@ -1,0 +1,19 @@
+app "Sharer"
+uses storage
+
+state n = 0
+
+view:
+    text(str(n))
+    button("Add", add)
+    button("Share", share)
+
+on add():
+    n += 1
+
+on share():
+    n = 100 / n
+
+test "adds":
+    tap("Add")
+    expect(n == 1)

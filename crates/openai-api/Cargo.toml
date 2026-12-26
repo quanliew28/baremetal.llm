@@ -1,0 +1,13 @@
+[package]
+name = "openai-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "The wire format of the OpenAI-compatible chat API"
+
+[dependencies]
+file-share = { path = "../file-share" }
+
+[lints]
+workspace = true

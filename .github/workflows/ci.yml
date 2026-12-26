@@ -46,6 +46,17 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: cargo test --workspace
         run: cargo test --workspace
+      - name: App launcher and idle tuning together
+        run: |
+          cargo test --locked -p tui --features apps,tune --lib app::
+          cargo test --locked -p tui --features apps,tune --test making
+          python3 -B tools/phase39/test_evaluate.py
+      - name: Joyeuse inventory and distributed request scheduling
+        run: |
+          cargo test --locked --manifest-path platform/joyeuse/Cargo.toml
+          cargo clippy --locked --manifest-path platform/joyeuse/Cargo.toml --all-targets -- -D warnings
+          python3 -B tools/phase41/test_pool.py
+          python3 -B tools/phase43/test_pipeline.py
       - name: version consistency
         run: tools/release/check-version.sh
 
@@ -69,6 +80,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Add aarch64-unknown-none target
         run: rustup target add aarch64-unknown-none
+      - name: Check Joyeuse inventory without an operating system
+        run: cargo check --locked --manifest-path platform/joyeuse/Cargo.toml --target aarch64-unknown-none
       - name: Install model conversion dependencies
         run: |
           sudo apt-get update
@@ -226,6 +239,15 @@ jobs:
         run: |
           test -s models/smollm2-135m-instruct-q4_0.gguf
           tools/check-sampled-hash.sh
+      - name: Distribute prompts across two local phone API servers
+        run: |
+          cargo build --locked --release -p platform-hosted --example api_server
+          python3 -B tools/phase41/smoke.py
+      - name: Compare distributed Llama logits and KV prefix reuse against full decode
+        run: |
+          cargo build --locked --release -p platform-hosted --example shard
+          python3 -B tools/phase43/pipeline.py models/smollm2-135m-instruct-q4_0.gguf \
+            --verify --next 1 42 7 --next 1 42 7 --next 5 6
 
   storage-reliability:
     name: storage and reliability

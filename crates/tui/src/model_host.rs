@@ -33,6 +33,10 @@ impl FilesystemKind {
 pub enum ModelSourceKind {
     Disk,
     Embedded,
+    /// A file a computer shared, in memory.
+    Memory,
+    /// A file on the USB disk.
+    UsbDisk,
 }
 
 impl ModelSourceKind {
@@ -40,6 +44,8 @@ impl ModelSourceKind {
         match self {
             Self::Disk => "disk",
             Self::Embedded => "embedded",
+            Self::Memory => "memory",
+            Self::UsbDisk => "usb disk",
         }
     }
 }
@@ -361,6 +367,8 @@ pub struct SelectedModel {
     pub sha256: String,
     pub source: ModelSourceKind,
     pub integrity: Option<IntegrityState>,
+    /// How it was loaded and why, for the models screen.
+    pub note: Option<String>,
     /// Engine, optional benchmark runner and opaque owner kept together as
     /// one indivisible slot; crate-private so a host cannot separate them.
     pub(crate) slot: ModelSlot,
@@ -387,8 +395,14 @@ impl SelectedModel {
             sha256,
             source,
             integrity,
+            note: None,
             slot,
         }
+    }
+
+    pub fn with_note(mut self, note: String) -> Self {
+        self.note = Some(note);
+        self
     }
 }
 
@@ -405,14 +419,72 @@ impl core::fmt::Debug for SelectedModel {
     }
 }
 
+/// Where [`ModelHost::verify_step`] has got to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VerifyStep {
+    /// Bytes read, of all there are.
+    Working {
+        done: u64,
+        total: u64,
+    },
+    Done(IntegrityState),
+}
+
+/// Where [`ModelHost::load_step`] has got to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoadStep {
+    Working {
+        done: u64,
+        total: u64,
+    },
+    /// [`ModelHost::select`] may be called now.
+    Ready,
+}
+
 /// Platform model-catalogue service. Implementations must not panic; every
 /// failure maps to a [`ModelHostError`] with a display-ready message.
 pub trait ModelHost {
     fn list(&mut self) -> Result<ModelListing, ModelHostError>;
     fn inspect(&mut self, id: usize) -> Result<ModelDetails, ModelHostError>;
     fn verify(&mut self, id: usize) -> Result<IntegrityState, ModelHostError>;
+
+    /// One bounded piece of [`Self::verify`], so that the screen and the rest
+    /// of the loop go on; the first call for `id` begins. A host that cannot
+    /// divide the work does all of it here.
+    fn verify_step(&mut self, id: usize) -> Result<VerifyStep, ModelHostError> {
+        self.verify(id).map(VerifyStep::Done)
+    }
+
+    /// Give up what [`Self::verify_step`] began.
+    fn verify_cancel(&mut self) {}
+
+    /// One bounded piece of getting the bytes of `id` ready for
+    /// [`Self::select`], called once a turn until it says `Ready`. A host that
+    /// cannot divide the work does all of it in `select`.
+    fn load_step(
+        &mut self,
+        _id: usize,
+        _config: &SelectConfig,
+    ) -> Result<LoadStep, ModelHostError> {
+        Ok(LoadStep::Ready)
+    }
+
+    /// Give up what [`Self::load_step`] began and release what it took.
+    fn load_cancel(&mut self) {}
+
     fn select(&mut self, id: usize, config: &SelectConfig)
         -> Result<SelectedModel, ModelHostError>;
+
+    /// Whether the models there are differ from the last [`Self::list`].
+    fn changed(&mut self) -> bool {
+        false
+    }
+
+    /// Whether the model before is to be selected again when another one
+    /// could not be loaded.
+    fn restores_previous(&self) -> bool {
+        false
+    }
 
     /// The image encoder that goes with the loaded model.
     fn media_file(&mut self) -> Result<Box<dyn MediaFile>, ModelHostError> {

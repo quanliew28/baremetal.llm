@@ -717,7 +717,7 @@ fn run_inner(
     };
     let config = model.config;
     let session_opts = SessionOptions {
-        kv_type: inference_core::KvType::F32,
+        kv_type: crate::kv_type(config.head_dim),
         context_len: 512,
         max_bytes: 512 * 1024 * 1024,
     };
@@ -812,7 +812,7 @@ fn run_inner(
         let mut toks: Vec<u32> = Vec::new();
         let _ = tokenizer.encode(text, tokenizer.add_bos, 2048, &mut toks);
         let session_opts = SessionOptions {
-            kv_type: inference_core::KvType::F32,
+            kv_type: crate::kv_type(config.head_dim),
             context_len: 2048,
             max_bytes: 512 * 1024 * 1024,
         };

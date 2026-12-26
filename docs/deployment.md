@@ -391,6 +391,11 @@ tools/alioth-run.sh target/alioth/run.img --hold     # leave the kernel holding 
 | `bmllm.failsafe=reset` | panic / unexpected exception: report, 3 s, PSCI SYSTEM_RESET |
 | `bmllm.deadline=<s>` | reset if the run has not reached its final hold in time (infinite loops) |
 | `bmllm.wdt=on` | APSS watchdog, bite 13 s, petted at 100 Hz (IRQ-masked hangs) |
+| `bmllm.kv=f32\|f16\|q8_0` | K/V cache in 32, 16 (default) or 8 bits; see `docs/phase30/KERNELS.md` |
+| `bmllm.gpu_auto=off` | with `bmllm.gpu=infer`: give the model to the GPU even where the CPU is expected to be faster; see `docs/phase32/AUTO-PLACE.md` |
+| `bmllm.idle=on` | the main core rests after 500 ms without work; see `docs/phase35/IDLE-SCREEN-PROFILES.md` |
+| `bmllm.battery=on` | reads the battery every 5 s, never writes to it; see `docs/phase35/BATTERY.md` |
+| `bmllm.prompt=fox\|long\|longer` | the prompt of `bmllm.mode=infer`: 10, 250 or 1,750 tokens |
 
 After a run the kernel holds and accepts `reboot` over serial (PSCI
 SYSTEM_RESET → Android); `reboot bootloader` also lands in Android on this

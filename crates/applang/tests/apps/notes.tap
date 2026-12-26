@@ -1,0 +1,46 @@
+app "Notes"
+uses storage, time
+
+state draft = ""
+state notes = []
+state stamps = {}
+
+fn add(items, note):
+    return append(items, note)
+
+view:
+    title("Notes")
+    input(draft, hint="write here")
+    row:
+        button("Save", save)
+        button("Forget all", forget, color="bad")
+    scroll:
+        list(notes, pick)
+    text(str(len(notes)) + " notes", size="small", color="dim")
+
+on save:
+    if not draft:
+        return
+    notes = add(notes, draft)
+    stamps[draft] = now()
+    draft = ""
+
+on pick(item):
+    index = 0
+    for note in notes:
+        if note == item:
+            notes = remove(notes, index)
+            stamps = remove(stamps, item)
+            break
+        index += 1
+
+on forget():
+    notes = []
+    stamps = {}
+
+test "saves and removes":
+    enter(draft, "milk")
+    tap("Save")
+    expect("milk" in notes)
+    expect(len(keys(stamps)) == 1)
+    expect(draft == "")

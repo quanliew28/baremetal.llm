@@ -25,7 +25,7 @@ const ACV_MASK: u32 = 1 << 3;
 fn request(ddr_mhz: u32) -> Result<(), RpmhError> {
     // SAFETY: the apps RSC DRV-2 window is device MMIO in the default
     // Device-nGnRE low mapping; the version register is read-only.
-    let id = unsafe { (rpmh::ALIOTH_APPS_RSC_DRV2 as *const u32).read_volatile() };
+    let id = unsafe { crate::mmio::read32(rpmh::ALIOTH_APPS_RSC_DRV2) };
     let layout = rpmh::RscLayout::for_version(id)?;
     let bcm = |name| {
         rpmh::cmd_db_bcm(
@@ -60,9 +60,9 @@ fn request(ddr_mhz: u32) -> Result<(), RpmhError> {
         &rpmh::bcm_peak_cmds(votes),
         // SAFETY: TCS registers of the apps RSC (device MMIO); only the first
         // ACTIVE TCS is used and `send_active` refuses it if already in use.
-        |off| unsafe { ((tcs + off) as *const u32).read_volatile() },
+        |off| unsafe { crate::mmio::read32(tcs + off) },
         // SAFETY: same window and single-owner contract (boot core only).
-        |off, v| unsafe { ((tcs + off) as *mut u32).write_volatile(v) },
+        |off, v| unsafe { crate::mmio::write32(tcs + off, v) },
         1_000_000,
     )
 }

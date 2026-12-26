@@ -924,7 +924,9 @@ fn map_gguf_error(e: GgufError) -> PagedError {
         GgufError::BadMagic => PagedError::BadHeader("magic"),
         GgufError::UnsupportedVersion(_) => PagedError::BadHeader("version"),
         GgufError::Truncated => PagedError::BadHeader("truncated"),
-        GgufError::LimitExceeded(k) => PagedError::BadHeader(k),
+        GgufError::LimitExceeded(k) | GgufError::OutOfRange { key: k, .. } => {
+            PagedError::BadHeader(k)
+        }
         GgufError::InvalidUtf8 => PagedError::BadHeader("invalid utf8"),
         GgufError::BadValueType(_) => PagedError::BadHeader("bad value type"),
         GgufError::UnsupportedTensorType { ggml_type } => {

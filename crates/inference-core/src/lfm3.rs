@@ -487,6 +487,10 @@ impl Lfm3State {
         self.memory
     }
 
+    pub(crate) fn kv(&self) -> &KvStorage {
+        &self.kv
+    }
+
     /// `(kv cache, convolution state)` bytes.
     pub(crate) fn state_bytes(&self) -> (u64, u64) {
         (self.kv.bytes(), (self.banks[0].len() * 2 * 4) as u64)

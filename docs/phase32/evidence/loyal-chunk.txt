@@ -1,0 +1,78 @@
+# POCO F3 without Android, 2026-12-25, Loyal 27B, 261-token prompt, 64 tokens, kernel 5449af18. TOKENS lines were equal in all nine runs.
+== loyal1/1-A
+BMLLM: GPU_SPLIT share=80 head_share=100 heap_free=2200578000
+BMLLM: GPU_CHUNK chunk=16 planned=16
+BMLLM: THERMAL ok mode=infer state=Ok reason=StartOk no_sensor_policy=refuse temp=48800
+BMLLM: TIMINGS prefill_tok_s=7.08 decode_tok_s=2.68 prefill_ns=36873546458 decode_ns=23542377969 decode_steps=63
+BMLLM: GPU_TRACE phase=prefill host_observed=1 submissions=6803 total_us=36871280 busy_us=25574855 idle_us=11296424 between_us=8158958 prepare_us=410503 record_us=104916 beside_us=11711985 wait_us=13892453 readback_us=2592462 flight_not_busy_us=134500
+BMLLM: GPU_TRACE phase=decode host_observed=1 submissions=25389 total_us=23541704 busy_us=19097817 idle_us=4443886 between_us=3352218 prepare_us=137858 record_us=137554 beside_us=11622269 wait_us=7633867 readback_us=657935 flight_not_busy_us=295873
+BMLLM: GPU_LEVELS pace=half changes=20 max_mc=Some(63600) l3=14016/0ms l7=18176/0ms
+BMLLM: INFER PASS
+== loyal1/2-B
+BMLLM: GPU_SPLIT share=80 head_share=100 heap_free=2200578000
+BMLLM: GPU_CHUNK chunk=32 planned=32
+BMLLM: THERMAL ok mode=infer state=Ok reason=StartOk no_sensor_policy=refuse temp=54600
+BMLLM: TIMINGS prefill_tok_s=6.32 decode_tok_s=2.50 prefill_ns=41297895261 decode_ns=25183180521 decode_steps=63
+BMLLM: GPU_TRACE phase=prefill host_observed=1 submissions=3603 total_us=41295540 busy_us=31117849 idle_us=10177691 between_us=7150716 prepare_us=366850 record_us=97594 beside_us=9874923 wait_us=21252783 readback_us=2552672 flight_not_busy_us=107452
+BMLLM: GPU_TRACE phase=decode host_observed=1 submissions=25389 total_us=25182507 busy_us=20785343 idle_us=4397164 between_us=3357606 prepare_us=138432 record_us=137105 beside_us=11658055 wait_us=9232830 readback_us=658479 flight_not_busy_us=242646
+BMLLM: GPU_LEVELS pace=half changes=6 max_mc=Some(63600) l3=22720/0ms l7=6272/0ms
+BMLLM: INFER PASS
+== loyal1/3-C
+BMLLM: GPU_SPLIT share=80 head_share=100 heap_free=2200578000
+BMLLM: GPU_CHUNK chunk=64 planned=64
+BMLLM: THERMAL ok mode=infer state=Ok reason=StartOk no_sensor_policy=refuse temp=53500
+BMLLM: TIMINGS prefill_tok_s=7.40 decode_tok_s=2.50 prefill_ns=35262584479 decode_ns=25248496823 decode_steps=63
+BMLLM: GPU_TRACE phase=prefill host_observed=1 submissions=2003 total_us=35257498 busy_us=24247379 idle_us=11010119 between_us=7923230 prepare_us=406040 record_us=58364 beside_us=11044914 wait_us=13208259 readback_us=2616689 flight_not_busy_us=64159
+BMLLM: GPU_TRACE phase=decode host_observed=1 submissions=25389 total_us=25247823 busy_us=20851256 idle_us=4396566 between_us=3358646 prepare_us=137944 record_us=137138 beside_us=11659082 wait_us=9295203 readback_us=659807 flight_not_busy_us=240167
+BMLLM: GPU_LEVELS pace=half changes=10 max_mc=Some(64000) l3=23296/0ms l7=4096/0ms
+BMLLM: INFER PASS
+== loyal1/4-S70
+BMLLM: GPU_SPLIT share=70 head_share=100 heap_free=2850695168
+BMLLM: GPU_CHUNK chunk=16 planned=16
+BMLLM: THERMAL ok mode=infer state=Ok reason=StartOk no_sensor_policy=refuse temp=54300
+BMLLM: TIMINGS prefill_tok_s=7.59 decode_tok_s=2.17 prefill_ns=34375202865 decode_ns=29087649219 decode_steps=63
+BMLLM: GPU_LEVELS pace=half changes=6 max_mc=Some(64300) l3=13504/0ms l7=18688/0ms
+BMLLM: INFER PASS
+== loyal1/5-S65
+BMLLM: GPU_SPLIT share=65 head_share=100 heap_free=3175753728
+BMLLM: GPU_CHUNK chunk=16 planned=16
+BMLLM: THERMAL ok mode=infer state=Ok reason=StartOk no_sensor_policy=refuse temp=56200
+BMLLM: TIMINGS prefill_tok_s=7.17 decode_tok_s=1.95 prefill_ns=36398892031 decode_ns=32288659010 decode_steps=63
+BMLLM: GPU_LEVELS pace=half changes=5 max_mc=Some(63600) l3=2304/0ms l7=29888/0ms
+BMLLM: INFER PASS
+== loyal2/1-C
+BMLLM: GPU_SPLIT share=80 head_share=100 heap_free=2200578000
+BMLLM: GPU_CHUNK chunk=64 planned=64
+BMLLM: THERMAL ok mode=infer state=Ok reason=StartOk no_sensor_policy=refuse temp=53500
+BMLLM: TIMINGS prefill_tok_s=7.54 decode_tok_s=2.49 prefill_ns=34623786198 decode_ns=25275840261 decode_steps=63
+BMLLM: GPU_TRACE phase=prefill host_observed=1 submissions=2003 total_us=34618633 busy_us=23660343 idle_us=10958290 between_us=7877647 prepare_us=403639 record_us=57867 beside_us=10977755 wait_us=12688262 readback_us=2613459 flight_not_busy_us=63543
+BMLLM: GPU_TRACE phase=decode host_observed=1 submissions=25389 total_us=25275165 busy_us=20889079 idle_us=4386086 between_us=3352109 prepare_us=137683 record_us=137209 beside_us=11641961 wait_us=9346666 readback_us=659535 flight_not_busy_us=236758
+BMLLM: GPU_LEVELS pace=half changes=8 max_mc=Some(63600) l3=23232/0ms l7=4160/0ms
+BMLLM: INFER PASS
+== loyal2/2-A
+BMLLM: GPU_SPLIT share=80 head_share=100 heap_free=2200578000
+BMLLM: GPU_CHUNK chunk=16 planned=16
+BMLLM: THERMAL ok mode=infer state=Ok reason=StartOk no_sensor_policy=refuse temp=55000
+BMLLM: TIMINGS prefill_tok_s=7.01 decode_tok_s=2.47 prefill_ns=37219239271 decode_ns=25547314219 decode_steps=63
+BMLLM: GPU_TRACE phase=prefill host_observed=1 submissions=6803 total_us=37218057 busy_us=25938143 idle_us=11279913 between_us=8163340 prepare_us=410952 record_us=105016 beside_us=11652673 wait_us=14304054 readback_us=2582020 flight_not_busy_us=123600
+BMLLM: GPU_TRACE phase=decode host_observed=1 submissions=25389 total_us=25546640 busy_us=21154350 idle_us=4392290 between_us=3360818 prepare_us=138567 record_us=136352 beside_us=11639903 wait_us=9610370 readback_us=660629 flight_not_busy_us=232275
+BMLLM: GPU_LEVELS pace=half changes=6 max_mc=Some(64300) l3=24768/0ms l7=7424/0ms
+BMLLM: INFER PASS
+== loyal2/3-A
+BMLLM: GPU_SPLIT share=80 head_share=100 heap_free=2200578000
+BMLLM: GPU_CHUNK chunk=16 planned=16
+BMLLM: THERMAL ok mode=infer state=Ok reason=StartOk no_sensor_policy=refuse temp=51500
+BMLLM: TIMINGS prefill_tok_s=6.82 decode_tok_s=2.46 prefill_ns=38268930573 decode_ns=25661197240 decode_steps=63
+BMLLM: GPU_TRACE phase=prefill host_observed=1 submissions=6803 total_us=38266271 busy_us=25924445 idle_us=12341826 between_us=9054807 prepare_us=453965 record_us=114141 beside_us=12934029 wait_us=13048975 readback_us=2660351 flight_not_busy_us=172701
+BMLLM: GPU_TRACE phase=decode host_observed=1 submissions=25389 total_us=25660523 busy_us=21262148 idle_us=4398375 between_us=3372080 prepare_us=138468 record_us=135851 beside_us=11671136 wait_us=9683880 readback_us=659106 flight_not_busy_us=228720
+BMLLM: GPU_LEVELS pace=half changes=6 max_mc=Some(63200) l3=25280/0ms l7=6912/0ms
+BMLLM: INFER PASS
+== loyal2/4-C
+BMLLM: GPU_SPLIT share=80 head_share=100 heap_free=2200578000
+BMLLM: GPU_CHUNK chunk=64 planned=64
+BMLLM: THERMAL ok mode=infer state=Ok reason=StartOk no_sensor_policy=refuse temp=57400
+BMLLM: TIMINGS prefill_tok_s=7.37 decode_tok_s=2.47 prefill_ns=35397955365 decode_ns=25537906666 decode_steps=63
+BMLLM: GPU_TRACE phase=prefill host_observed=1 submissions=2003 total_us=35393976 busy_us=24243820 idle_us=11150156 between_us=8047804 prepare_us=412055 record_us=59147 beside_us=11241392 wait_us=13008487 readback_us=2625088 flight_not_busy_us=65207
+BMLLM: GPU_TRACE phase=decode host_observed=1 submissions=25389 total_us=25537233 busy_us=21149828 idle_us=4387405 between_us=3359108 prepare_us=137880 record_us=136634 beside_us=11626247 wait_us=9618061 readback_us=659301 flight_not_busy_us=231114
+BMLLM: GPU_LEVELS pace=half changes=8 max_mc=Some(63600) l3=24832/0ms l7=2560/0ms
+BMLLM: INFER PASS

@@ -19,12 +19,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use compute::Backend;
 use gpu_offload::{
-    load_split, Config, Fault as Lost, Gate, GpuBackend, Lent, Life, Loading, Loads, Parts,
+    load_split_planned, Config, Fault as Lost, Gate, GpuBackend, Lent, Life, Loading, Loads, Parts,
     Profile, Source, Ternary,
 };
 use inference_core::conversation::Conversation;
 use inference_core::{
-    KvType, Model, NoHook, Sampler, SamplerConfig, Session, SessionOptions, BACKEND_LOST,
+    InferenceError, KvType, Model, NoHook, Sampler, SamplerConfig, Session, SessionOptions,
+    StepHook, BACKEND_LOST,
 };
 use model_format::{Gguf, Limits};
 use model_store::load::IntegrityPolicy;
@@ -67,8 +68,14 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static HEAP: Counting = Counting;
 
+/// One for the process: a backend leaked at every load would be counted.
 fn cpu() -> &'static dyn Backend {
-    Box::leak(helpers::cpu())
+    static CPU: OnceLock<&'static backend_aarch64::Aarch64> = OnceLock::new();
+    *CPU.get_or_init(|| {
+        Box::leak(Box::new(backend_aarch64::Aarch64::new(
+            platform_hosted::detect_cpu_features(),
+        )))
+    })
 }
 
 /// Name, file and the share of its `Q3_K` head (the others have none).
@@ -109,6 +116,9 @@ struct Break {
     after_adopt: bool,
     /// The share of a `Q3_K` head.
     head: u8,
+    /// `Loading::plan`, and the bytes of the arena.
+    plan: Option<usize>,
+    room: Option<u64>,
 }
 
 /// How many reads and heap pieces a load asked for.
@@ -162,6 +172,7 @@ fn parts(
         Err(e) => return (Err(e), asked, Stops::default()),
     };
     let sim = device.device();
+    sim.room = broken.room;
     sim.fault = if broken.warm {
         Fault::Warm
     } else if broken.arena > 0 {
@@ -193,7 +204,7 @@ fn parts(
     // counted; `split-load` tests the pipeline on several.
     static WORKERS: OnceLock<ThreadPool> = OnceLock::new();
     let workers = WORKERS.get_or_init(|| ThreadPool::new(1));
-    let parts = load_split(
+    let parts = load_split_planned(
         cpu(),
         device,
         Source {
@@ -226,6 +237,7 @@ fn parts(
             }
             Ok(())
         },
+        broken.plan,
     );
     asked.reads = file.reads;
     asked.pieces = pieces;
@@ -307,12 +319,17 @@ fn reference(bytes: &[u8]) -> Vec<Vec<u32>> {
 
 #[test]
 fn a_load_that_fails_anywhere_gives_everything_back_and_the_next_one_works() {
-    for ((name, bytes, head), pipeline) in models_under_test()
-        .iter()
-        .flat_map(|m| [(m, false), (m, true)])
-    {
+    // Also with the arena planned, whose takes are steps of their own.
+    for ((name, bytes, head), (pipeline, plan)) in models_under_test().iter().flat_map(|m| {
+        [
+            (m, (false, None)),
+            (m, (true, None)),
+            (m, (false, Some(64))),
+        ]
+    }) {
         let how = Break {
             pipeline,
+            plan,
             head: *head,
             ..Break::default()
         };
@@ -501,6 +518,7 @@ fn at(kind: &str, n: u64) -> Fault {
         "fence" => Fault::NoFence(n),
         "hot fence" => Fault::HotNoFence(n),
         "marker" => Fault::NoMarker(n),
+        "reset" => Fault::Reset(n),
         _ => unreachable!(),
     }
 }
@@ -525,12 +543,12 @@ fn a_fault_at_any_submission_gives_no_token_from_missing_rows() {
             // Every submission with a fault of each class; the other ways into
             // the two classes at the ends and at every 17th.
             let sampled = n == 1 || n == count || n % 17 == 0;
-            let rest = ["vote", "sensor", "fence", "hot fence", "marker"];
+            let rest = ["vote", "sensor", "fence", "hot fence", "marker", "reset"];
             let kinds = ["heat", "timeout"]
                 .into_iter()
                 .chain(rest.into_iter().filter(|_| sampled));
             for kind in kinds {
-                let hung = matches!(kind, "timeout" | "fence" | "hot fence" | "marker");
+                let hung = matches!(kind, "timeout" | "fence" | "hot fence" | "marker" | "reset");
                 let what = format!("{name} {kind} at {n}");
                 let l = good(&bytes, head);
                 l.gpu.with_device(|d| {
@@ -705,4 +723,259 @@ fn a_profiled_run_ends_at_a_fault_as_a_plain_one_does() {
             assert!(s.logits().is_empty(), "{name} at {n}");
         }
     }
+}
+
+/// The plan is what the load and every step then take: nothing more is
+/// allocated after it, and an arena one page short is refused with the
+/// numbers before any weight is read.
+#[test]
+fn the_memory_plan_is_what_the_model_takes() {
+    let bytes = models::mixed_llama();
+    let planned = |room, plan| {
+        let how = Break {
+            room: Some(room),
+            plan: Some(plan),
+            ..Break::default()
+        };
+        let mut gate = Gate::new(true);
+        let (parts, asked, _) = parts(&mut gate, &bytes, &how);
+        (parts.map(|p| p.plan.unwrap()), asked)
+    };
+    let roomy = planned(1 << 40, 16).0.unwrap();
+    assert!(roomy.fits() && roomy.chunk == 16);
+    let used_before = (1u64 << 40) - roomy.free;
+    let exact = used_before + roomy.need();
+    let (fits, full_load) = planned(exact, 16);
+    assert_eq!(fits.unwrap().free, roomy.need());
+    let (short, refused) = planned(exact - 4096, 16);
+    let why = short.unwrap_err();
+    assert!(
+        why.contains("too small") && why.contains("short=4096"),
+        "{why}"
+    );
+    assert!(refused.reads < full_load.reads, "weights were read");
+    // A larger chunk that does not fit gives way to the default.
+    let wide = planned(1 << 40, 64).0.unwrap();
+    assert_eq!(wide.chunk, 64);
+    assert!(wide.scratch > roomy.scratch);
+    assert_eq!(planned(exact, 64).0.unwrap().chunk, 16);
+}
+
+#[test]
+fn after_a_planned_load_no_step_allocates() {
+    let bytes = models::mixed_llama();
+    let how = Break {
+        plan: Some(32),
+        ..Break::default()
+    };
+    let loaded = load(&mut Gate::new(true), &bytes, &how).0.unwrap();
+    let before = loaded.gpu.with_device(|d| d.device().allocs);
+    let mut s = session(&loaded.model);
+    let pool = ThreadPool::new(2);
+    let mut done = Vec::new();
+    for k in 0..4 {
+        done.push(step(&mut s, &loaded.gpu, &pool, k, &done).unwrap());
+    }
+    assert_eq!(loaded.gpu.with_device(|d| d.device().allocs), before);
+}
+
+/// A larger prompt chunk changes no bit of the logits, on the CPU's words:
+/// a plain model, and Loyal's kind with its head shared and whole.
+#[test]
+fn a_larger_planned_chunk_gives_the_same_logits() {
+    let prompt: Vec<u32> = (0..40).map(|i| PROMPT[i % PROMPT.len()]).collect();
+    let ternary = tq1_fixture::Tq1Fixture {
+        rotated: true,
+        split: true,
+        f32_output: false,
+    };
+    let models = [
+        (models::mixed_llama(), 0),
+        (ternary.build(), 0),
+        (ternary.build_q3_k_head(), 60),
+        (ternary.build_q3_k_head(), 100),
+    ];
+    for (bytes, head) in models {
+        let run = |backend: &dyn Backend, model: &Model<'_>, chunk| {
+            let opts = SessionOptions {
+                kv_type: KvType::F32,
+                context_len: model.config.max_seq_len.min(64),
+                max_bytes: u64::MAX,
+            };
+            let mut s = Session::new_with_prefill_batch(model, opts, chunk).unwrap();
+            let pool = ThreadPool::new(2);
+            let bits = |s: &Session<'_, '_>| -> Vec<u32> {
+                s.logits().iter().map(|x| x.to_bits()).collect()
+            };
+            s.prefill(&prompt, backend, &pool, &mut NoHook).unwrap();
+            let mut out = vec![bits(&s)];
+            for _ in 0..2 {
+                let token = greedy(s.logits());
+                s.decode(token, backend, &pool, &mut NoHook).unwrap();
+                out.push(bits(&s));
+            }
+            out
+        };
+        let gguf = Gguf::parse(&bytes, &Limits::default()).unwrap();
+        let model = Model::load(&gguf).unwrap();
+        let want = run(cpu(), &model, 16);
+        for chunk in [16, 32, 64] {
+            let how = Break {
+                head,
+                plan: Some(chunk),
+                ..Break::default()
+            };
+            let loaded = load(&mut Gate::new(true), &bytes, &how).0.unwrap();
+            let got = run(&loaded.gpu, &loaded.model, chunk);
+            assert_eq!(got, want, "chunk {chunk}, head {head}");
+            // What the device paces by: 1 for every submission at 16, as
+            // before there was a weight, and more for a longer chunk.
+            let weights = loaded.gpu.with_device(|d| d.device().weights);
+            let most = weights.iter().rposition(|&n| n > 0).unwrap();
+            assert_eq!(most, 40usize.min(chunk).div_ceil(16), "chunk {chunk}");
+            assert!(weights[1] > 0, "a token written");
+        }
+    }
+}
+
+/// Without a plan the buffers for activations, outputs and code are taken as
+/// steps need them. Whichever of those takes fails, during the prompt or
+/// while writing, no token is made, and the model answers right afterwards.
+#[test]
+fn an_allocation_that_fails_during_a_step_gives_no_token() {
+    for (name, bytes, head) in models_under_test() {
+        let want = reference(&bytes);
+        let pool = ThreadPool::new(2);
+        let takes = {
+            let l = good(&bytes, head);
+            let before = l.gpu.with_device(|d| d.device().allocs);
+            let mut s = session(&l.model);
+            for k in 0..=STEPS {
+                step(&mut s, &l.gpu, &pool, k, &want).unwrap();
+            }
+            l.gpu.with_device(|d| d.device().allocs) - before
+        };
+        assert!(takes > 0, "{name}");
+        for n in 1..=takes {
+            let what = format!("{name} take {n}");
+            let l = good(&bytes, head);
+            l.gpu.with_device(|d| {
+                let d = d.device();
+                d.fault = Fault::Alloc(d.allocs + n);
+            });
+            let mut s = session(&l.model);
+            let mut failed = false;
+            for (k, expected) in want.iter().enumerate() {
+                match step(&mut s, &l.gpu, &pool, k, &want) {
+                    Ok(got) => assert_eq!(&got, expected, "{what}, step {k}"),
+                    Err(e) => {
+                        assert_eq!(e, BACKEND_LOST, "{what}");
+                        failed = true;
+                        break;
+                    }
+                }
+            }
+            assert!(failed, "{what}: no step failed");
+            assert!(!l.gpu.fault_now().unwrap().hung, "{what}");
+            // The next prompt recovers by itself.
+            let mut s = session(&l.model);
+            for (k, expected) in want.iter().enumerate() {
+                let got = step(&mut s, &l.gpu, &pool, k, &want).unwrap();
+                assert_eq!(&got, expected, "{what}, new session step {k}");
+            }
+        }
+    }
+}
+
+/// Stops at the `left`-th layer it is asked about.
+struct StopAt {
+    left: u32,
+}
+
+impl StepHook for StopAt {
+    fn between_layers(&mut self, _: usize) -> bool {
+        self.left = self.left.saturating_sub(1);
+        self.left != 0
+    }
+}
+
+/// A step given up in the middle leaves nothing open on the GPU: the same
+/// prompt and token then give the CPU's logits.
+#[test]
+fn a_cancelled_prompt_or_token_leaves_a_split_model_usable() {
+    for (name, bytes, head) in models_under_test() {
+        let want = reference(&bytes);
+        let pool = ThreadPool::new(2);
+        let l = good(&bytes, head);
+        for layer in [1, 2] {
+            // In the prompt.
+            let mut s = session(&l.model);
+            let stopped = s.prefill(&PROMPT, &l.gpu, &pool, &mut StopAt { left: layer });
+            assert_eq!(stopped, Err(InferenceError::Cancelled), "{name}");
+            for k in 0..2 {
+                assert_eq!(step(&mut s, &l.gpu, &pool, k, &want).unwrap(), want[k]);
+            }
+            // While writing.
+            let token = greedy(
+                &want[1]
+                    .iter()
+                    .map(|&b| f32::from_bits(b))
+                    .collect::<Vec<_>>(),
+            );
+            let stopped = s.decode(token, &l.gpu, &pool, &mut StopAt { left: layer });
+            assert_eq!(stopped, Err(InferenceError::Cancelled), "{name}");
+            // A llama keeps its place; a recurrent model starts over.
+            let from = if name == "llama" { 2 } else { 0 };
+            for k in from..=STEPS {
+                let got = step(&mut s, &l.gpu, &pool, k, &want).unwrap();
+                assert_eq!(got, want[k], "{name} step {k} after layer {layer}");
+            }
+        }
+        assert!(!l.gpu.lost() && !l.gpu.is_off(), "{name}");
+    }
+}
+
+/// 200 loads and unloads on one GPU: the arena is empty after each, the heap
+/// does not grow, and the first and last answer the same.
+#[test]
+fn two_hundred_loads_leave_the_arena_empty() {
+    let (_, bytes, head) = models_under_test().swap_remove(0);
+    let want = reference(&bytes);
+    let pool = ThreadPool::new(1);
+    let mut gate = Gate::new(true);
+    let how = Break {
+        head,
+        plan: Some(32),
+        ..Break::default()
+    };
+    let mut live = 0;
+    for round in 0..200 {
+        {
+            let (loaded, _, stops) = parts(&mut gate, &bytes, &how);
+            // SAFETY: `_kept` is bound first, so it is dropped last.
+            let mut pin = |b: &[u8]| unsafe { std::slice::from_raw_parts(b.as_ptr(), b.len()) };
+            let (_kept, gguf, gpu, _) = loaded.unwrap().keep(&mut pin).unwrap();
+            gate.finish(Ok(()));
+            if round == 0 || round == 199 {
+                let model = Model::load(&gguf).unwrap();
+                let mut s = session(&model);
+                for (k, expected) in want.iter().enumerate() {
+                    let got = step(&mut s, &gpu, &pool, k, &want).unwrap();
+                    assert_eq!(&got, expected, "round {round} step {k}");
+                }
+            }
+            assert!(stops.lock().unwrap().is_empty());
+        }
+        gate.unloaded();
+        assert_eq!(gate.life(), Life::Running, "round {round}");
+        assert_eq!(gate.idle(|d| d.contents().len()), Some(0), "round {round}");
+        if round == 1 {
+            live = LIVE.get();
+        }
+    }
+    assert!(
+        LIVE.get() - live <= 64,
+        "{} heap bytes kept",
+        LIVE.get() - live
+    );
 }

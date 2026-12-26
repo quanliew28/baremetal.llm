@@ -372,7 +372,11 @@ pub fn render(app: &mut App, canvas: &mut Canvas, layout: &Layout, body: Rect) {
         };
         let armed =
             matches!(action, HitAction::ModelSelect) && app.confirm.is_armed_for(rect, app.now_ns);
-        let shown = if armed { "OK?" } else { *label };
+        let shown = match action {
+            _ if armed => "OK?",
+            HitAction::ModelVerify if app.verifying.is_some() || app.is_loading() => "Cancel",
+            _ => *label,
+        };
         let enabled = match action {
             HitAction::ModelBack => app.model_detail.is_some(),
             HitAction::ModelInspect | HitAction::ModelVerify | HitAction::ModelSelect => app

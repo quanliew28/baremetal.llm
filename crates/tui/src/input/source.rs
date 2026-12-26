@@ -18,6 +18,7 @@ use crate::transfer::TransferCommand;
 use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::vec::Vec;
+use zeroize::{Zeroize, Zeroizing};
 
 use platform_api::{InputEvent, InputSource, Key, Rect, TouchPhase};
 
@@ -33,6 +34,8 @@ pub enum SystemRequest {
     Reboot,
     /// Reset, asking the boot ROM to stay in the bootloader.
     RebootBootloader,
+    /// PSCI SYSTEM_OFF; only offered with `bmllm.poweroff=on`.
+    PowerOff,
 }
 
 /// One unit of input produced by a backend.
@@ -173,7 +176,8 @@ pub enum SerialCommand {
         x2: u32,
         y2: u32,
     },
-    Key(String),
+    /// May be a password: wiped when dropped.
+    Key(Zeroizing<String>),
     Enter,
     Backspace,
     Cancel,
@@ -181,6 +185,11 @@ pub enum SerialCommand {
     ScrollUp,
     ScrollDown,
     Status,
+    /// The voice conversation's two buttons: `talk` as volume up, `hush` as
+    /// volume down. Not inputs of the app.
+    Talk,
+    Hush,
+    Camera(UiAction),
     /// Saved chats to or from a computer; not an input.
     Chats(TransferCommand),
     Reboot,
@@ -246,7 +255,7 @@ pub fn parse_line(line: &str, width: u32, height: u32) -> Result<SerialCommand, 
             if text.is_empty() || !text.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
                 return Err(ParseError::BadArguments);
             }
-            Ok(SerialCommand::Key(String::from(text)))
+            Ok(SerialCommand::Key(Zeroizing::new(String::from(text))))
         }
         "enter" => no_args(SerialCommand::Enter),
         "backspace" => no_args(SerialCommand::Backspace),
@@ -255,6 +264,14 @@ pub fn parse_line(line: &str, width: u32, height: u32) -> Result<SerialCommand, 
         "up" => no_args(SerialCommand::ScrollUp),
         "down" => no_args(SerialCommand::ScrollDown),
         "status" => no_args(SerialCommand::Status),
+        "talk" => no_args(SerialCommand::Talk),
+        "hush" => no_args(SerialCommand::Hush),
+        "camera" => match rest.trim() {
+            "open" => Ok(SerialCommand::Camera(UiAction::CameraOpen)),
+            "take" => Ok(SerialCommand::Camera(UiAction::CameraTake)),
+            "close" => Ok(SerialCommand::Camera(UiAction::CameraClose)),
+            _ => Err(ParseError::BadArguments),
+        },
         word @ ("chat" | "chats") => TransferCommand::parse(word, rest)
             .map(SerialCommand::Chats)
             .ok_or(ParseError::BadArguments),
@@ -318,6 +335,10 @@ pub fn expand(cmd: &SerialCommand, start_ns: u64, out: &mut Vec<InputItem>) -> u
             }
             start_ns
         }
+        SerialCommand::Camera(action) => {
+            out.push(InputItem::Action(*action));
+            start_ns
+        }
         SerialCommand::Enter => {
             for pressed in [true, false] {
                 out.push(InputItem::Event(InputEvent::Key {
@@ -354,7 +375,10 @@ pub fn expand(cmd: &SerialCommand, start_ns: u64, out: &mut Vec<InputItem>) -> u
             out.push(InputItem::Action(UiAction::ScrollDown));
             start_ns
         }
-        SerialCommand::Status | SerialCommand::Chats(_) => start_ns,
+        SerialCommand::Status
+        | SerialCommand::Chats(_)
+        | SerialCommand::Talk
+        | SerialCommand::Hush => start_ns,
         SerialCommand::Reboot => {
             out.push(InputItem::System(SystemRequest::Reboot));
             start_ns
@@ -388,6 +412,8 @@ pub struct SerialInput<B: ByteSource> {
     accepted: u32,
     rejected: u32,
     status_requested: bool,
+    /// `talk` (true) and `hush` lines not yet taken.
+    voice: VecDeque<bool>,
     transfers: VecDeque<TransferCommand>,
     last_error: Option<(String, ParseError)>,
 }
@@ -407,6 +433,7 @@ impl<B: ByteSource> SerialInput<B> {
             accepted: 0,
             rejected: 0,
             status_requested: false,
+            voice: VecDeque::new(),
             transfers: VecDeque::new(),
             last_error: None,
         }
@@ -430,6 +457,11 @@ impl<B: ByteSource> SerialInput<B> {
         core::mem::take(&mut self.status_requested)
     }
 
+    /// The next `talk` (true) or `hush`, in order.
+    pub fn take_voice(&mut self) -> Option<bool> {
+        self.voice.pop_front()
+    }
+
     /// The next command about saved chats, in order.
     pub fn take_transfer(&mut self) -> Option<TransferCommand> {
         self.transfers.pop_front()
@@ -443,7 +475,7 @@ impl<B: ByteSource> SerialInput<B> {
     fn take_byte(&mut self, b: u8) {
         if b == CANCEL_LINE {
             // The cable was pulled in the middle of it.
-            self.line.clear();
+            self.line.zeroize();
             self.overflow = false;
             return;
         }
@@ -477,7 +509,12 @@ impl<B: ByteSource> SerialInput<B> {
         }
         let mut words = core::str::from_utf8(&self.line).ok()?.split_whitespace();
         let command = words.next()?;
-        if command.eq_ignore_ascii_case("cancel") && words.next().is_none() {
+        // `hush` stops a step as `cancel` does, and is handled after it.
+        if ["cancel", "hush"]
+            .iter()
+            .any(|word| command.eq_ignore_ascii_case(word))
+            && words.next().is_none()
+        {
             return Some(EarlyLine::Cancel);
         }
         if !command.eq_ignore_ascii_case("tap") {
@@ -490,8 +527,9 @@ impl<B: ByteSource> SerialInput<B> {
 
     fn finish_line(&mut self, now_ns: u64) {
         let overflow = core::mem::take(&mut self.overflow);
-        let text = String::from_utf8_lossy(&self.line).into_owned();
-        self.line.clear();
+        let text = Zeroizing::new(String::from_utf8_lossy(&self.line).into_owned());
+        // Wipes the whole of the buffer, which never grows.
+        self.line.zeroize();
         let result = if overflow {
             Err(ParseError::TooLong)
         } else {
@@ -501,6 +539,13 @@ impl<B: ByteSource> SerialInput<B> {
             Ok(SerialCommand::Status) => {
                 self.accepted += 1;
                 self.status_requested = true;
+            }
+            Ok(command @ (SerialCommand::Talk | SerialCommand::Hush)) => {
+                self.accepted += 1;
+                // A few at most: nobody presses faster.
+                if self.voice.len() < 8 {
+                    self.voice.push_back(command == SerialCommand::Talk);
+                }
             }
             Ok(SerialCommand::Chats(command)) => {
                 self.accepted += 1;
@@ -517,6 +562,12 @@ impl<B: ByteSource> SerialInput<B> {
             Err(ParseError::Empty) => {}
             Err(e) => {
                 self.rejected += 1;
+                // What `key` types may be a password: it is not repeated.
+                let typed = text.trim_start().get(..3);
+                let text = match typed.is_some_and(|w| w.eq_ignore_ascii_case("key")) {
+                    true => String::from("key <hidden>"),
+                    false => String::from(text.as_str()),
+                };
                 self.last_error = Some((text, e));
             }
         }
@@ -628,6 +679,29 @@ pub struct InputRouter {
     dispatched: u64,
     taps: u64,
     last_tap_ns: u64,
+    /// While a guest is open: its input, oldest first.
+    diverted: Option<Vec<InputEvent>>,
+}
+
+/// Events kept for a guest between two of its turns.
+const MAX_DIVERTED: usize = 256;
+
+/// The key press that means `action` to a guest.
+fn key_for(action: UiAction) -> Option<Key> {
+    Some(match action {
+        UiAction::Insert(c) => Key::Char(c),
+        UiAction::Backspace => Key::Backspace,
+        UiAction::Delete => Key::Delete,
+        UiAction::CursorLeft => Key::Left,
+        UiAction::CursorRight => Key::Right,
+        UiAction::CursorHome => Key::Home,
+        UiAction::CursorEnd => Key::End,
+        UiAction::Submit => Key::Enter,
+        UiAction::ScrollUp => Key::PageUp,
+        UiAction::ScrollDown => Key::PageDown,
+        UiAction::Back | UiAction::Cancel => Key::Escape,
+        _ => return None,
+    })
 }
 
 impl InputRouter {
@@ -643,6 +717,68 @@ impl InputRouter {
             second: GestureRecognizer::new(cfg),
             ..Self::default()
         }
+    }
+
+    /// From now on input is kept for [`Self::take_diverted`] (`true`), or goes
+    /// to the app again. Gestures under way are forgotten.
+    pub fn divert(&mut self, on: bool) {
+        let (recognizer, second) = (self.recognizer.config(), self.second.config());
+        self.recognizer = GestureRecognizer::new(recognizer);
+        self.second = GestureRecognizer::new(second);
+        self.serial_recognizer = GestureRecognizer::default();
+        self.on_keys = [false; 2];
+        self.diverted = on.then(Vec::new);
+    }
+
+    pub fn is_diverted(&self) -> bool {
+        self.diverted.is_some()
+    }
+
+    /// The input kept since the last call.
+    pub fn take_diverted(&mut self) -> Vec<InputEvent> {
+        self.diverted
+            .as_mut()
+            .map(core::mem::take)
+            .unwrap_or_default()
+    }
+
+    fn keep(&mut self, item: InputItem, now_ns: u64) -> Option<SystemRequest> {
+        let events = self.diverted.as_mut()?;
+        let mut push = |event| {
+            // A flood of moves must not push out the release that ends it.
+            if events.len() >= MAX_DIVERTED {
+                let is_move = |e: &InputEvent| {
+                    matches!(
+                        e,
+                        InputEvent::Touch {
+                            phase: TouchPhase::Move,
+                            ..
+                        }
+                    )
+                };
+                let at = events.iter().position(is_move).unwrap_or(0);
+                events.remove(at);
+            }
+            if events.try_reserve(1).is_ok() {
+                events.push(event);
+            }
+        };
+        match item {
+            InputItem::Event(event) => push(event),
+            InputItem::Action(action) => {
+                if let Some(key) = key_for(action) {
+                    for pressed in [true, false] {
+                        push(InputEvent::Key {
+                            key,
+                            pressed,
+                            t_ns: now_ns,
+                        });
+                    }
+                }
+            }
+            InputItem::System(request) => return Some(request),
+        }
+        None
     }
 
     /// Items dispatched so far (for loop instrumentation).
@@ -669,6 +805,10 @@ impl InputRouter {
         rect: Rect,
         events: impl IntoIterator<Item = InputEvent>,
     ) -> Option<u64> {
+        // The app's controls are not on the screen.
+        if self.is_diverted() {
+            return None;
+        }
         let mut recognizers = [self.recognizer.clone(), self.second.clone()];
         events.into_iter().find_map(|event| {
             let InputEvent::Touch { slot, t_ns, .. } = event else {
@@ -691,6 +831,18 @@ impl InputRouter {
         now_ns: u64,
     ) -> Option<SystemRequest> {
         self.dispatched += 1;
+        match &item {
+            // A touch that only wakes the screen reaches nothing.
+            InputItem::Event(InputEvent::Touch { slot, phase, .. }) => {
+                if !app.touch_passes(*slot, *phase, now_ns) {
+                    return None;
+                }
+            }
+            _ => app.wake_screen(now_ns),
+        }
+        if self.is_diverted() {
+            return self.keep(item, now_ns);
+        }
         match item {
             InputItem::Event(event @ InputEvent::Touch { .. }) => {
                 if origin == InputOrigin::SerialDiagnostic {
@@ -839,6 +991,46 @@ mod tests {
     use super::*;
     use alloc::vec;
 
+    #[test]
+    fn diverted_input_is_kept_in_order_and_bounded() {
+        let mut router = InputRouter::new();
+        assert_eq!(router.keep(InputItem::Action(UiAction::Submit), 1), None);
+        assert!(
+            router.take_diverted().is_empty(),
+            "nothing is kept by default"
+        );
+        router.divert(true);
+        let touch = |phase, x| {
+            InputItem::Event(InputEvent::Touch {
+                slot: 0,
+                phase,
+                x,
+                y: 0,
+                t_ns: 0,
+            })
+        };
+        router.keep(touch(TouchPhase::Down, 0), 0);
+        for x in 1..2 * MAX_DIVERTED as u32 {
+            router.keep(touch(TouchPhase::Move, x), 0);
+        }
+        router.keep(touch(TouchPhase::Up, 9), 0);
+        let reboot = InputItem::System(SystemRequest::Reboot);
+        assert_eq!(router.keep(reboot, 0), Some(SystemRequest::Reboot));
+        let kept = router.take_diverted();
+        assert_eq!(kept.len(), MAX_DIVERTED);
+        let phase = |e: &InputEvent| match e {
+            InputEvent::Touch { phase, .. } => Some(*phase),
+            _ => None,
+        };
+        assert_eq!(phase(&kept[0]), Some(TouchPhase::Down));
+        assert_eq!(kept.last().and_then(phase), Some(TouchPhase::Up));
+        let key = InputItem::Action(UiAction::Insert('a'));
+        router.keep(key, 0);
+        assert_eq!(router.take_diverted().len(), 2, "press and release");
+        router.divert(false);
+        assert!(!router.is_diverted());
+    }
+
     struct Bytes(VecDeque<u8>);
     impl Bytes {
         fn new(s: &str) -> Self {
@@ -900,10 +1092,13 @@ mod tests {
         );
         assert_eq!(
             p("key hello world"),
-            Ok(SerialCommand::Key("hello world".into()))
+            Ok(SerialCommand::Key(Zeroizing::new("hello world".into())))
         );
         assert_eq!(p("ENTER"), Ok(SerialCommand::Enter));
         assert_eq!(p("cancel"), Ok(SerialCommand::Cancel));
+        assert_eq!(p("talk"), Ok(SerialCommand::Talk));
+        assert_eq!(p("hush"), Ok(SerialCommand::Hush));
+        assert_eq!(p("talk now"), Err(ParseError::BadArguments));
         assert_eq!(p("backspace"), Ok(SerialCommand::Backspace));
         assert_eq!(p("back"), Ok(SerialCommand::Back));
         assert_eq!(p("up"), Ok(SerialCommand::ScrollUp));
@@ -941,6 +1136,14 @@ mod tests {
 
     #[test]
     fn tap_expands_to_down_up_inside_tap_window() {
+        let mut voice = SerialInput::new(Bytes::new("talk\nhush\n"), 1080, 2400);
+        let mut inputs = 0;
+        voice.poll(0, &mut |_| inputs += 1);
+        assert_eq!(
+            (voice.take_voice(), voice.take_voice(), voice.take_voice()),
+            (Some(true), Some(false), None)
+        );
+        assert_eq!(inputs, 0, "not inputs of the app");
         let mut s = SerialInput::new(Bytes::new("tap 100 200\n"), 1080, 2400);
         let items = drain(&mut s, 1_000);
         assert_eq!(

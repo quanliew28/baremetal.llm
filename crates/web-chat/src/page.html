@@ -41,15 +41,40 @@ dialog::backdrop { background:rgb(0 0 0 / .45) }
 dialog p { margin:.25rem 0 1rem }
 dialog form { display:flex; gap:.5rem }
 dialog input { flex:1; min-width:0; letter-spacing:.2em; font-variant-numeric:tabular-nums; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:.4rem .6rem }
-@media (max-width: 44rem) { body { grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr) } #new { white-space:nowrap; flex:none } aside { flex-direction:row; border-right:0; border-bottom:1px solid var(--line); padding:.5rem 1rem } #chats { flex-direction:row; min-width:0 } #chats button { max-width:10rem } #facts { display:none } }
+#files[aria-current=true] { background:var(--line) }
+#disk header { flex-wrap:wrap }
+#crumbs { display:flex; flex-wrap:wrap; align-items:center; gap:.15rem; min-width:0; overflow-wrap:anywhere }
+#crumbs button { border:0; padding:.2rem .4rem }
+#space { margin-left:auto; color:var(--dim); font-size:.875rem; font-variant-numeric:tabular-nums }
+.narrow { max-width:46rem; width:100%; margin:0 auto; padding:0 1rem }
+#fileState { color:var(--dim); font-size:.875rem }
+#fileError { color:var(--bad); overflow-wrap:anywhere }
+#list { flex:1; overflow:auto; padding:.5rem 1rem }
+.row { max-width:44rem; margin:0 auto; display:flex; flex-wrap:wrap; align-items:center; gap:.25rem .5rem; padding:.25rem 0; border-bottom:1px solid var(--line) }
+.row .name { flex:1; min-width:10rem; text-align:left; overflow-wrap:anywhere; border:0; padding:.25rem 0 }
+.row .size, .row .mark { color:var(--dim); font-size:.875rem; font-variant-numeric:tabular-nums }
+.row .act { padding:.15rem .5rem; font-size:.875rem }
+#moves { flex:none; max-height:35vh; overflow:auto; padding:0 1rem; border-top:1px solid var(--line) }
+#moves:empty { display:none }
+#moves progress { width:8rem; accent-color:var(--accent) }
+#disk.over { outline:2px dashed var(--accent); outline-offset:-6px }
+dialog input.plain { letter-spacing:normal }
+dialog form.lines { flex-direction:column }
+dialog form.lines input { width:100% }
+#net progress { width:8rem; accent-color:var(--accent) }
+@media (max-width: 44rem) { body { grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr) } #new { white-space:nowrap; flex:none } aside { overflow-x:auto; flex-direction:row; border-right:0; border-bottom:1px solid var(--line); padding:.5rem 1rem } #chats { flex-direction:row; min-width:0 } #chats button { max-width:10rem } #facts { display:none } }
 </style>
 </head>
 <body>
 <aside>
   <button id="new">New chat</button>
+  <button id="files">Files</button>
   <nav id="chats" aria-label="Saved chats"></nav>
+  <button id="rename" disabled>Rename chat</button>
+  <button id="export" disabled>Export chat</button>
+  <button id="api" hidden>API key</button>
 </aside>
-<main>
+<main id="talk">
   <header>
     <select id="model" aria-label="Model" disabled></select>
     <span id="facts"></span>
@@ -65,6 +90,40 @@ dialog input { flex:1; min-width:0; letter-spacing:.2em; font-variant-numeric:ta
     <button id="go" class="main">Send</button>
   </form>
 </main>
+<main id="disk" aria-label="Files" hidden>
+  <header>
+    <nav id="crumbs" aria-label="Folder"></nav>
+    <span id="space"></span>
+    <button id="mkdir" type="button">New folder</button>
+    <button id="fetch" type="button">Download a model</button>
+    <button id="pick" type="button" class="main">Upload</button>
+    <input id="upload" type="file" multiple hidden>
+  </header>
+  <div class="narrow row" id="usb" hidden></div>
+  <div class="narrow row" id="net" role="status" hidden></div>
+  <div class="narrow"><div id="fileState" role="status"></div><div id="fileError" role="alert"></div></div>
+  <div id="list"></div>
+  <div id="moves" aria-label="Uploads"></div>
+</main>
+<dialog id="name" aria-labelledby="namehead">
+  <strong id="namehead"></strong>
+  <p id="namewhy"></p>
+  <form method="dialog">
+    <input id="newname" class="plain" autocomplete="off" aria-labelledby="namehead">
+    <button class="main" value="ok">OK</button>
+    <button value="" formnovalidate>Cancel</button>
+  </form>
+</dialog>
+<dialog id="from" aria-labelledby="fromhead">
+  <strong id="fromhead">Download a model to the phone</strong>
+  <p>The phone gets it by itself, over its own connection. It asks the server for the size first. The file is kept in the phone's memory until a restart, so it must fit there.</p>
+  <form method="dialog" class="lines">
+    <label>Address of a .gguf file, or owner/repository/file.gguf on Hugging Face <input id="url" class="plain" autocomplete="off" spellcheck="false"></label>
+    <label>SHA-256, if you have it from somewhere you trust <input id="sum" class="plain" autocomplete="off" spellcheck="false"></label>
+    <label>Access token, only for a model that wants a login. It is not kept, but goes to the phone over the cable unencrypted. <input id="token" class="plain" type="password" autocomplete="off"></label>
+    <span><button class="main" value="ok">Ask the server</button> <button value="">Cancel</button></span>
+  </form>
+</dialog>
 <dialog id="ask" aria-labelledby="askhead">
   <strong id="askhead">Enter the code from the phone</strong>
   <p id="askwhy">It is on the phone's System page.</p>
@@ -72,6 +131,13 @@ dialog input { flex:1; min-width:0; letter-spacing:.2em; font-variant-numeric:ta
     <input id="code" inputmode="numeric" autocomplete="off" maxlength="6" aria-label="Code">
     <button class="main">Open</button>
   </form>
+</dialog>
+<dialog id="apikey" aria-labelledby="apihead">
+  <strong id="apihead">API key for other programs</strong>
+  <p id="apiwhy"></p>
+  <input id="apitext" class="plain" readonly aria-label="The new key" hidden>
+  <p><button id="apinew" type="button">Make a new key</button> <button id="apioff" type="button">Revoke</button></p>
+  <form method="dialog"><button class="main">Close</button></form>
 </dialog>
 <script>
 'use strict';
@@ -125,7 +191,7 @@ function show(s) {
   const ended = busy && !s.busy, other = loading && s.ready;
   chat = s; busy = s.busy;
   if (other) loading = '';
-  $('go').textContent = busy ? 'Stop' : 'Send';
+  label();
   $('go').disabled = !s.ready;
   $('model').disabled = busy;
   $('new').disabled = busy;
@@ -136,12 +202,37 @@ function show(s) {
   if (s.lines.some(l => l.role === 'user')) { $('voice').children[1].pause(); $('voice').children[1].hidden = true; }
   replied = s.from === 0 ? s.lines.some(l => l.role === 'reply' && l.text) : replied || s.lines.some(l => l.role === 'reply' && l.text);
   $('voice').hidden = !s.sees || !replied;
-  $('speak').disabled = busy;
+  if (aloud && ended && s.more) act(call('speak', ''));
+  if (!s.talk && part.talk) hush();
+  if (aloud && s.samples && (s.talk !== part.talk || s.samples > part.got)) act(piece(s.talk));
+  $('speak').disabled = s.speaking || aloud && (busy || s.more);
   // One made before this page was opened is not played.
-  if (s.said && played !== null && s.said !== played) act(hear());
+  if (s.said && played !== null && s.said !== played) act(hear(!aloud));
   played = s.said;
+  if (s.said) aloud = false;
   if (ended || other) lists();
 }
+
+let opened;   // the saved chat that is open, if it is one
+
+$('rename').onclick = () => act((async () => {
+  const { id, title } = opened;
+  const name = await prompted('Rename chat', 'Leave it empty for its own title.', title);
+  if (name === null || name === title) return;
+  await call('rename?id=' + id, name);
+  await lists();
+})());
+
+$('export').onclick = () => act((async () => {
+  const { id, title } = opened;
+  const r = await fetch('/api/export?id=' + id, { headers: { 'X-Code': code }, cache: 'no-store' });
+  if (r.status === 401 || r.status === 429) { askCode(''); throw 'code'; }
+  if (!r.ok) throw (await r.json().catch(() => ({}))).error || 'The chat could not be exported.';
+  const href = URL.createObjectURL(await r.blob());
+  const name = (title.replace(/[\\\/:*?"<>|]/g, ' ').trim() || 'chat-' + id) + '.txt';
+  make('a', '', { href, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(href), 60000);
+})());
 
 function lists() {
   return act((async () => {
@@ -152,11 +243,13 @@ function lists() {
       return o;
     }));
     const chats = await call('chats');
+    opened = chats.find(c => c.open);
+    $('rename').disabled = $('export').disabled = !opened;
     $('chats').replaceChildren(...chats.map(c => {
       const b = document.createElement('button');
       b.textContent = c.title || 'Untitled'; b.title = b.textContent;
       b.setAttribute('aria-current', c.open);
-      b.onclick = () => act(call('open', String(c.id)).then(lists));
+      b.onclick = () => { view(false); act(call('open', String(c.id)).then(lists)); };
       return b;
     }));
   })());
@@ -167,6 +260,7 @@ async function start() {
   running = true;
   chat = { v: '0', have: 0, keep: '0' };
   let lost = false;
+  act((async () => { $('api').hidden = !(await call('key')).allowed; })());
   await lists();
   while (running) {
     try {
@@ -182,7 +276,7 @@ async function start() {
   }
 }
 
-$('new').onclick = () => act(call('new', '').then(lists));
+$('new').onclick = () => { view(false); act(call('new', '').then(lists)); };
 $('model').onchange = e => {
   loading = 'Loading ' + e.target.selectedOptions[0].text + '. This takes up to a minute.';
   say(loading);
@@ -190,18 +284,65 @@ $('model').onchange = e => {
 };
 $('text').oninput = e => { e.target.style.height = 'auto'; e.target.style.height = e.target.scrollHeight + 2 + 'px'; };
 $('text').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } };
-document.querySelector('form.write').onsubmit = e => { e.preventDefault(); busy ? act(call('stop', '')) : send(); };
+document.querySelector('form.write').onsubmit = e => { e.preventDefault(); if (playing.size) { aloud = false; const p = part; hush(); part = p; if (!busy) return; } busy ? act(call('stop', '')) : send(); };
 
-async function hear() {
+// Speech is played as it is made, from a press of the button on; the player
+// below gets the whole of it at the end.
+let aloud = false, sound = null, until = 0, part = { talk: 0, got: 0 }, taking = false;
+const playing = new Set();
+function label() { $('go').textContent = busy || playing.size ? 'Stop' : 'Send'; }
+function hush() {
+  for (const p of playing) p.stop();
+  playing.clear();
+  label();
+  part = { talk: 0, got: 0 }; until = 0;
+}
+async function piece(talk) {
+  if (taking) return;
+  taking = true;
+  try {
+    const r = await fetch('/api/said', { headers: { 'X-Code': code } });
+    if (!r.ok) throw 'The sound could not be fetched.';
+    const bytes = await r.arrayBuffer();
+    if (talk !== chat.talk) return;
+    if (talk !== part.talk) { hush(); part.talk = talk; }
+    // 16-bit samples of 24 kHz after a head of 44 bytes.
+    const all = new Int16Array(bytes, 44, (bytes.byteLength - 44) >> 1), more = all.subarray(part.got);
+    if (!more.length) return;
+    part.got = all.length;
+    const b = sound.createBuffer(1, more.length, 24000), to = b.getChannelData(0);
+    more.forEach((v, i) => { to[i] = v / 32768; });
+    const p = sound.createBufferSource();
+    p.buffer = b;
+    p.connect(sound.destination);
+    p.onended = () => { playing.delete(p); label(); };
+    playing.add(p);
+    label();
+    until = Math.max(until, sound.currentTime + 0.05);
+    p.start(until);
+    until += b.duration;
+  } finally { taking = false; }
+  // More was made while this came.
+  if (chat.talk === part.talk && chat.samples > part.got) await piece(chat.talk);
+}
+async function hear(play) {
   const r = await fetch('/api/said', { headers: { 'X-Code': code } });
   if (!r.ok) throw 'The sound could not be fetched.';
   const a = $('voice').children[1];
   URL.revokeObjectURL(a.src);
   a.src = URL.createObjectURL(await r.blob());
   a.hidden = false;
-  a.play().catch(() => {});
+  if (play) a.play().catch(() => {});
 }
-$('speak').onclick = () => act(call('speak', ''));
+$('speak').onclick = () => {
+  // A browser starts sound only from a press.
+  sound = sound || new AudioContext();
+  sound.resume().catch(() => {});
+  // What was made before the press is not played again.
+  if (part.talk !== chat.talk) part = { talk: chat.talk, got: chat.samples };
+  aloud = true;
+  act(call('speak', '').catch(e => { aloud = false; throw e; }));
+};
 
 function drop() { shot = null; $('shot').hidden = true; $('file').value = ''; }
 $('unshot').onclick = drop;
@@ -277,6 +418,535 @@ async function send() {
     $('text').oninput({ target: $('text') });
   })());
 }
+
+// Files. A file is never whole in memory: it goes up in pieces, and comes down
+// as the browser's own download.
+const CHUNK = 4 << 20, STALL_MS = 20000;
+let folder = '', writable = false;
+let jobs = [], strays = [], sending = false;   // uploads of this page, and of others
+let moving = [];                                // moves that the phone has not answered
+
+const q = encodeURIComponent;
+const join = (dir, name) => dir ? dir + '/' + name : name;
+const last = path => path.slice(path.lastIndexOf('/') + 1);
+
+function bytes(n) {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  while (n >= 1000 && i < 4) { n /= 1000; i++; }
+  return (i ? n.toFixed(1) : n) + ' ' + units[i];
+}
+
+function make(tag, text, set) {
+  const e = document.createElement(tag);
+  e.textContent = text || '';
+  return Object.assign(e, set);
+}
+
+function refused(status, data) {
+  if (status === 401 || status === 429) { askCode(status === 429 ? 'Too many wrong codes. Wait a minute.' : ''); return 'code'; }
+  return { code: data.code || '', text: data.error || 'The phone refused that (' + status + ').' };
+}
+
+// The data, or an error with the phone's word for it.
+async function api(method, path, body) {
+  const r = await fetch('/api/' + path, { method, body: body && JSON.stringify(body), headers: { 'X-Code': code }, cache: 'no-store' });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw refused(r.status, data);
+  return data;
+}
+
+const why = e => e && e.text || (typeof e === 'string' ? e : 'The phone cannot be reached.');
+function fileAct(work) {
+  $('fileError').textContent = '';
+  return work().catch(e => { if (e !== 'code') $('fileError').textContent = why(e); });
+}
+
+function view(files) {
+  $('disk').hidden = !files;
+  $('talk').hidden = files;
+  $('files').setAttribute('aria-current', files);
+  if (files) { fileAct(refresh); fileAct(() => net()); }
+}
+
+function crumbs() {
+  const go = (label, path) => make('button', label, { type: 'button', onclick: () => { folder = path; fileAct(refresh); } });
+  const all = [go('Files', '')];
+  let path = '';
+  for (const part of folder ? folder.split('/') : []) {
+    path = join(path, part);
+    all.push(make('span', '/'), go(part, path));
+  }
+  $('crumbs').replaceChildren(...all);
+}
+
+function may(yes) {
+  writable = yes;
+  $('mkdir').disabled = $('pick').disabled = !yes;
+}
+
+let asked = 0;   // a late answer for a folder that was left is dropped
+async function refresh() {
+  const mine = ++asked;
+  crumbs();
+  try {
+    const at = folder;
+    await usb();
+    const storage = await api('GET', 'storage?path=' + q(at));
+    const page = await api('GET', 'files?path=' + q(at));
+    const transfers = (await api('GET', 'transfers')).transfers;
+    if (mine !== asked) return;
+    may(storage.state === 'read_write');
+    $('space').textContent = bytes(storage.free) + ' free of ' + bytes(storage.total) + ' · ' + storage.label;
+    $('fileState').textContent = storage.state === 'read_write' ? '' : storage.state === 'recovery' ? 'Read-only: the disk did not pass its check.' : 'Read-only.';
+    strays = transfers.filter(t => !jobs.some(j => j.id === t.id));
+    $('list').replaceChildren(...page.entries.map(row));
+    if (!page.entries.length) $('list').append(make('p', 'This folder is empty.', { className: 'row' }));
+    more(at, page.next);
+    showMoves();
+  } catch (e) {
+    if (mine !== asked) return;
+    may(false);
+    $('list').replaceChildren();
+    $('space').textContent = '';
+    if (e && e.code === 'not_found' && folder) { folder = ''; return refresh(); }
+    throw e;
+  }
+}
+
+// The USB disk: one side has it at a time.
+const USB = {
+  computer: ['The computer has the USB disk. Eject it there, or take it back.', ['take', 'Take back']],
+  phone: ['The phone has the USB disk.', ['give', 'Give to the computer'], ['reformat', 'Empty it']],
+  read_only: ['The USB disk is read-only here.', ['repair', 'Repair on the computer'], ['reformat', 'Empty it']],
+  recovery: ['The USB disk did not pass its check.', ['accept', 'Read what is there'], ['repair', 'Repair on the computer'], ['reformat', 'Empty it']],
+  busy: ['The USB disk is changing hands.'],
+};
+const SURE = {
+  take: 'Take the USB disk back? If the computer is still writing to it, files on it can be damaged. Eject it on the computer first.',
+  force: 'Take the USB disk now, in the middle of what the computer does? Files on it can be damaged.',
+  reformat: 'Delete everything on the USB disk?',
+};
+async function usb() {
+  const d = await call('disk'), shown = USB[d.state];
+  $('usb').hidden = !shown;
+  if (!shown) return;
+  const [text, ...can] = shown;
+  $('usb').replaceChildren(make('span', text + (d.why ? ' (' + d.why + ')' : ''), { className: 'name' }), ...can.map(([wish, label]) =>
+    make('button', label, { type: 'button', className: 'act', onclick: () => fileAct(() => hand(wish)) })));
+}
+async function hand(wish) {
+  if (SURE[wish] && !confirm(SURE[wish])) return;
+  try { await call('disk', wish); }
+  catch (e) {
+    if (wish !== 'take' || e === 'code') throw e;
+    if (confirm(e + ' ' + SURE.force)) await call('disk', 'force');
+  }
+  await refresh();
+}
+
+// A download by the phone itself. One at a time; it goes on without the page.
+const NET = {
+  disabled: 'The network is off.', link_down: 'The cable has no network.', configuring: 'The phone waits for an address.',
+  local_ready: 'The phone was started without a way to the internet.', degraded: 'The network is there, but not all of it works.', failed: 'The phone got no address from the network.',
+};
+const MATCH = { user: 'It is the file with the SHA-256 you gave.', catalogue: 'It is the known file.', server: 'It arrived as the server sent it.' };
+let netTimer = 0, netWas = '';
+async function net(order) {
+  clearTimeout(netTimer);
+  const d = await call('download', order);
+  const act = (word, label) => make('button', label, { type: 'button', className: 'act', onclick: () => fileAct(() => net(word)) });
+  const size = d.total === null ? '' : ' of ' + bytes(d.total);
+  const show = {
+    asking: () => ['Asking ' + d.host + ' about ' + d.name + '…', act('cancel', 'Cancel')],
+    ready: () => [d.name + ' from ' + d.host + ': ' + bytes(d.total) + '.', act('go', 'Download'), act('cancel', 'Cancel')],
+    loading: () => [d.name + ': ' + bytes(d.bytes) + size + (d.rate ? ', ' + bytes(d.rate) + '/s' : '') + (d.left_s ? ', ' + Math.ceil(d.left_s / 60) + ' min left' : ''),
+      make('progress', '', { max: d.total || 1, value: d.bytes, ariaLabel: 'Downloaded' }), act('pause', 'Pause'), act('cancel', 'Cancel')],
+    paused: () => [d.name + ': paused at ' + bytes(d.bytes) + size + (d.cannot_run ? '. ' + d.cannot_run : ''), act('resume', d.cannot_run ? 'Load it anyway' : 'Go on'), act('cancel', d.cannot_run ? 'Throw away' : 'Cancel')],
+    checking: () => [d.name + ': checking what is there', act('cancel', 'Cancel')],
+    done: () => [d.name + ' is here. ' + (MATCH[d.matched] || 'There was no SHA-256 to compare with.'), act('cancel', 'OK')],
+    failed: () => [d.name + ': ' + d.why + (d.bytes ? ' ' + bytes(d.bytes) + ' are here.' : ''), act('retry', 'Try again'), act('cancel', d.bytes ? 'Throw away' : 'OK')],
+  }[d.state];
+  $('net').hidden = !show;
+  if (show) {
+    const [text, ...rest] = show();
+    const over = d.started_over ? ' Started over: ' + d.started_over + '.' : '';
+    $('net').replaceChildren(make('span', text + over + (d.note ? ' ' + d.note : '') + (NET[d.network] && d.state !== 'done' ? ' ' + NET[d.network] : ''), { className: 'name' }), ...rest);
+  }
+  if (d.state !== netWas) {
+    const news = netWas && d.state === 'done';
+    netWas = d.state;
+    if (news) await refresh();
+  }
+  if (['asking', 'loading', 'checking'].includes(d.state)) netTimer = setTimeout(() => { if (!$('disk').hidden) fileAct(() => net()); }, 1000);
+}
+$('fetch').onclick = () => { for (const id of ['url', 'sum', 'token']) $(id).value = ''; $('from').returnValue = ''; $('from').showModal(); $('url').focus(); };
+$('from').onclose = () => {
+  const lines = ['url', 'sum', 'token'].map(id => $(id).value.trim());
+  $('token').value = '';
+  if ($('from').returnValue !== 'ok' || !lines[0]) return;
+  fileAct(async () => {
+    // Certificates have dates, and the phone has no clock of its own.
+    await call('time', String(Math.floor(Date.now() / 1000)));
+    await net(['start', ...lines].join('\n'));
+  });
+};
+
+function more(at, next) {
+  if (next === null) return;
+  const b = make('button', 'Show more', { type: 'button' });
+  b.onclick = () => fileAct(async () => {
+    const page = await api('GET', 'files?path=' + q(at) + '&after=' + q(next));
+    if (at !== folder || !b.isConnected) return;
+    b.remove();
+    $('list').append(...page.entries.map(row));
+    more(at, page.next);
+  });
+  $('list').append(b);
+}
+
+function row(e) {
+  const path = join(folder, e.name);
+  const line = make('div', '', { className: 'row' });
+  const open = e.directory ? () => { folder = path; fileAct(refresh); } : () => fileAct(() => download(path));
+  line.append(make('button', e.directory ? e.name + '/' : e.name, { type: 'button', className: 'name', onclick: open, title: e.directory ? 'Open' : 'Download' }));
+  if (e.busy) line.append(make('span', 'in use', { className: 'mark' }));
+  if (!e.directory) line.append(make('span', bytes(e.size), { className: 'size' }));
+  for (const [label, work] of [['Rename', rename], ['Move', move], ['Delete', remove]])
+    line.append(make('button', label, { type: 'button', className: 'act', disabled: !writable || e.busy || path === 'USB disk', onclick: () => fileAct(() => work(path, e)) }));
+  return line;
+}
+
+async function download(path) {
+  const { ticket } = await api('POST', 'files/ticket?path=' + q(path));
+  make('a', '', { href: '/api/files/download?path=' + q(path) + '&ticket=' + ticket, download: last(path) }).click();
+}
+
+// A line of text from a dialog; null if it was cancelled.
+function prompted(head, explain, value) {
+  const d = $('name');
+  $('namehead').textContent = head;
+  $('namewhy').textContent = explain;
+  $('newname').value = value;
+  d.returnValue = '';
+  d.showModal();
+  $('newname').select();
+  return new Promise(done => d.addEventListener('close', () => done(d.returnValue === 'ok' ? $('newname').value : null), { once: true }));
+}
+
+async function rename(path, e) {
+  const name = await prompted('Rename', e.name, e.name);
+  if (!name || name === e.name) return;
+  await api('POST', 'files/rename', { path, name });
+  await refresh();
+}
+
+async function move(path, e) {
+  const to = await prompted('Move ' + e.name, 'To which folder? Leave it empty for the top one.', folder);
+  if (to === null) return;
+  // Across to the USB disk or back, the phone copies: that can take long.
+  const going = { path, to: join(to.replace(/^\/+|\/+$/g, ''), e.name) };
+  moving.push(going);
+  showMoves();
+  try { await api('POST', 'files/move', going); }
+  finally { moving = moving.filter(m => m !== going); showMoves(); }
+  await refresh();
+}
+
+async function remove(path, e) {
+  if (!confirm(e.directory ? 'Delete the folder ' + e.name + ' and all that is in it?' : 'Delete ' + e.name + '?')) return;
+  await api('DELETE', 'files?path=' + q(path) + (e.directory ? '&recursive=1' : ''));
+  await refresh();
+}
+
+$('files').onclick = () => view(true);
+$('mkdir').onclick = () => fileAct(async () => {
+  const name = await prompted('New folder', 'Its name:', '');
+  if (!name) return;
+  await api('POST', 'files/mkdir', { path: join(folder, name) });
+  await refresh();
+});
+$('pick').onclick = () => $('upload').click();
+$('upload').onchange = () => { add([...$('upload').files]); $('upload').value = ''; };
+
+// SHA-256 piece by piece: crypto.subtle is not there on plain http, and takes
+// only whole buffers.
+const K = Int32Array.of(
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2);
+
+class Sha256 {
+  h = Int32Array.of(0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19);
+  w = new Int32Array(64);
+  rest = new Uint8Array(64);
+  held = 0;
+  length = 0;
+
+  block(data, at) {
+    const w = this.w, h = this.h;
+    for (let i = 0; i < 16; i++, at += 4) w[i] = data[at] << 24 | data[at + 1] << 16 | data[at + 2] << 8 | data[at + 3];
+    for (let i = 16; i < 64; i++) {
+      const x = w[i - 15], y = w[i - 2];
+      w[i] = w[i - 16] + w[i - 7] + ((x >>> 7 | x << 25) ^ (x >>> 18 | x << 14) ^ (x >>> 3)) + ((y >>> 17 | y << 15) ^ (y >>> 19 | y << 13) ^ (y >>> 10));
+    }
+    // One by one: taking them apart as a list is far slower.
+    let a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], x = h[7];
+    for (let i = 0; i < 64; i++) {
+      const t1 = x + ((e >>> 6 | e << 26) ^ (e >>> 11 | e << 21) ^ (e >>> 25 | e << 7)) + (e & f ^ ~e & g) + K[i] + w[i] | 0;
+      const t2 = ((a >>> 2 | a << 30) ^ (a >>> 13 | a << 19) ^ (a >>> 22 | a << 10)) + (a & b ^ a & c ^ b & c) | 0;
+      x = g; g = f; f = e; e = d + t1 | 0; d = c; c = b; b = a; a = t1 + t2 | 0;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += x;
+  }
+
+  update(d) {
+    let at = 0;
+    this.length += d.length;
+    if (this.held) {
+      at = Math.min(64 - this.held, d.length);
+      this.rest.set(d.subarray(0, at), this.held);
+      this.held += at;
+      if (this.held < 64) return;
+      this.block(this.rest, 0);
+    }
+    for (; at + 64 <= d.length; at += 64) this.block(d, at);
+    this.held = d.length - at;
+    this.rest.set(d.subarray(at));
+  }
+
+  // Only once: it changes the state.
+  hex() {
+    const n = this.length, pad = new Uint8Array((this.held < 56 ? 64 : 128) - this.held);
+    const v = new DataView(pad.buffer);
+    pad[0] = 0x80;
+    v.setUint32(pad.length - 8, Math.floor(n / 0x20000000));
+    v.setUint32(pad.length - 4, (n % 0x20000000) * 8);
+    this.update(pad);
+    return [...this.h].map(x => (x >>> 0).toString(16).padStart(8, '0')).join('');
+  }
+}
+
+function add(files) {
+  if (!writable) return;
+  for (const file of files) {
+    const path = join(folder, file.name);
+    if (jobs.some(j => j.path === path && !j.over)) continue;
+    jobs = jobs.filter(j => j.path !== path);
+    jobs.push({ file, path, id: null, at: 0, note: 'Waiting', over: false });
+  }
+  strays = strays.filter(t => !jobs.some(j => j.path === t.path && j.file.size === t.size));
+  showMoves();
+  pump();
+}
+
+// One file at a time, which leaves the other connections to the chat.
+async function pump() {
+  if (sending) return;
+  sending = true;
+  let job;
+  while ((job = jobs.find(j => !j.over))) {
+    await deliver(job);
+    job.over = true;
+    showMoves();
+    if (!$('disk').hidden) await fileAct(refresh);
+  }
+  sending = false;
+}
+
+// Goes on after anything that can pass: the cable out, the disk away.
+async function deliver(job) {
+  while (!job.stopped) {
+    try {
+      await attempt(job);
+      job.note = job.stopped ? 'Cancelled' : 'Done';
+      job.done = !job.stopped;
+      return;
+    } catch (e) {
+      if (job.stopped) break;
+      if (e === 'code') { job.note = 'Waiting for the code'; showMoves(); await wait(2000); continue; }
+      if (e && e.text && !['bad_offset', 'busy', 'too_many', 'away', 'no_storage', 'not_found'].includes(e.code)) {
+        await discard(job.id);
+        job.note = e.text;
+        job.failed = true;
+        return;
+      }
+      job.note = why(e) + ' Trying again…';
+      showMoves();
+      await wait(2000);
+    }
+  }
+  await discard(job.id);
+  job.note = 'Cancelled';
+}
+
+async function discard(id) {
+  if (id !== null) await api('POST', 'files/upload/cancel', { id }).catch(() => {});
+}
+
+// Ask the phone how far it is, and send the rest.
+async function attempt(job) {
+  const file = job.file;
+  const all = (await api('GET', 'transfers')).transfers;
+  const there = all.find(t => job.id === null ? t.path === job.path && t.size === file.size : t.id === job.id && t.path === job.path);
+  if (there) {
+    job.id = there.id;
+    job.at = there.written;
+  } else {
+    // The answer to the commit may be what was lost. A file that was to be
+    // replaced may have the same size as the new one: then it is sent again.
+    if (job.committing) {
+      const e = await api('GET', 'files/stat?path=' + q(job.path)).catch(() => null);
+      if (e && e.size === file.size && !job.replace) return;
+      job.committing = false;
+    }
+    job.id = null;
+    job.at = 0;
+    const want = { path: job.path, size: file.size, replace: !!job.replace };
+    try { job.id = (await api('POST', 'files/upload/init', want)).id; }
+    catch (e) {
+      if (e.code !== 'exists') throw e;
+      if (!confirm(job.path + ' is already there. Replace it?')) { job.stopped = true; return; }
+      job.replace = true;
+      job.id = (await api('POST', 'files/upload/init', { ...want, replace: true })).id;
+    }
+  }
+  if (!job.hash) { job.hash = new Sha256(); job.hashed = 0; }
+  job.samples = [];
+  while (job.at < file.size && !job.stopped) {
+    await hashTo(job, job.at);
+    const piece = new Uint8Array(await file.slice(job.at, job.at + CHUNK).arrayBuffer());
+    const end = job.at + piece.length;
+    if (job.hashed < end) { job.hash.update(piece.subarray(job.hashed - job.at)); job.hashed = end; }
+    job.at = await put(job, piece);
+  }
+  if (job.stopped) return;
+  await hashTo(job, file.size);
+  job.sum = job.sum || job.hash.hex();
+  job.note = 'Checking…';
+  showMoves();
+  job.committing = true;
+  await api('POST', 'files/upload/commit', { id: job.id, sha256: job.sum });
+}
+
+// Hash what was sent before this page or this try began.
+async function hashTo(job, end) {
+  while (job.hashed < end && !job.stopped) {
+    job.note = 'Reading what was already sent…';
+    showMoves();
+    const piece = new Uint8Array(await job.file.slice(job.hashed, Math.min(end, job.hashed + CHUNK)).arrayBuffer());
+    job.hash.update(piece);
+    job.hashed += piece.length;
+  }
+}
+
+// fetch tells nothing of what has been sent, so this is an XMLHttpRequest.
+function put(job, piece) {
+  const from = job.at;
+  return new Promise((done, fail) => {
+    const x = job.xhr = new XMLHttpRequest();
+    let watch;
+    const alive = () => { clearTimeout(watch); watch = setTimeout(() => x.abort(), STALL_MS); };
+    x.open('PUT', '/api/files/upload/chunk?id=' + job.id + '&at=' + from);
+    x.setRequestHeader('X-Code', code);
+    x.upload.onprogress = e => { alive(); progress(job, from + e.loaded); };
+    x.onloadend = () => {
+      clearTimeout(watch);
+      job.xhr = null;
+      let data = {};
+      try { data = JSON.parse(x.responseText); } catch {}
+      if (x.status === 200) done(data.written);
+      else fail(x.status ? refused(x.status, data) : null);
+    };
+    alive();
+    x.send(piece);
+  });
+}
+
+function progress(job, sent) {
+  const now = performance.now(), s = job.samples;
+  s.push([now, sent]);
+  while (s.length > 2 && now - s[0][0] > 5000) s.shift();
+  const rate = s.length > 1 && now > s[0][0] ? (sent - s[0][1]) / (now - s[0][0]) * 1000 : 0;
+  job.shown = sent;
+  job.note = bytes(sent) + ' of ' + bytes(job.file.size) + (rate ? ' · ' + bytes(Math.round(rate)) + '/s' : '');
+  if (job.bar) { job.bar.value = sent; job.words.textContent = job.note; }
+}
+
+function showMoves() {
+  const mine = jobs.map(job => {
+    const line = make('div', '', { className: 'row' });
+    job.bar = make('progress', '', { max: job.file.size || 1, value: job.done ? job.file.size || 1 : job.shown || job.at });
+    job.words = make('span', job.note, { className: job.failed ? 'mark bad' : 'mark' });
+    const cancel = () => {
+      job.stopped = true;
+      if (job.xhr) job.xhr.abort();
+      if (!sending || job.over) { jobs = jobs.filter(j => j !== job); showMoves(); }
+    };
+    line.append(make('span', job.path, { className: 'name' }), job.bar, job.words,
+      make('button', job.over ? 'Clear' : 'Cancel', { type: 'button', className: 'act', onclick: cancel }));
+    return line;
+  });
+  const others = strays.map(t => {
+    const line = make('div', '', { className: 'row' });
+    const pick = make('input', '', { type: 'file', hidden: true });
+    pick.onchange = () => {
+      const file = pick.files[0];
+      if (!file || file.size !== t.size) { $('fileError').textContent = 'That is not the same file: its size differs.'; return; }
+      strays = strays.filter(s => s !== t);
+      jobs.push({ file, path: t.path, id: t.id, at: t.written, note: 'Waiting', over: false });
+      showMoves();
+      pump();
+    };
+    line.append(make('span', t.path, { className: 'name' }),
+      make('span', 'Unfinished: ' + bytes(t.written) + (t.size === null ? '' : ' of ' + bytes(t.size)), { className: 'mark' }));
+    if (t.size !== null) line.append(make('button', 'Choose the file to go on', { type: 'button', className: 'act', onclick: () => pick.click() }), pick);
+    line.append(make('button', 'Discard', { type: 'button', className: 'act', onclick: () => fileAct(async () => { await discard(t.id); await refresh(); }) }));
+    return line;
+  });
+  const going = moving.map(m => {
+    const line = make('div', '', { className: 'row' });
+    // No value: the bar only says that it runs.
+    line.append(make('span', m.path + ' → ' + m.to, { className: 'name' }), make('progress', ''), make('span', 'Moving…', { className: 'mark' }));
+    return line;
+  });
+  $('moves').replaceChildren(...going, ...mine, ...others);
+}
+
+const carriesFiles = e => e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+// A file dropped beside the list would replace the page, and end its uploads.
+for (const type of ['dragover', 'drop'])
+  addEventListener(type, e => { if (carriesFiles(e) && (sending || !$('disk').hidden)) e.preventDefault(); });
+$('disk').ondragover = e => { if (carriesFiles(e)) { e.preventDefault(); $('disk').classList.add('over'); } };
+$('disk').ondragleave = e => { if (!$('disk').contains(e.relatedTarget)) $('disk').classList.remove('over'); };
+$('disk').ondrop = e => {
+  e.preventDefault();
+  $('disk').classList.remove('over');
+  const items = [...e.dataTransfer.items].filter(i => i.kind === 'file');
+  const folders = items.filter(i => i.webkitGetAsEntry && i.webkitGetAsEntry()?.isDirectory);
+  add(items.filter(i => !folders.includes(i)).map(i => i.getAsFile()));
+  if (folders.length) $('fileError').textContent = 'Folders are not uploaded. Make the folder here, then drop its files.';
+};
+addEventListener('beforeunload', e => { if (sending || moving.length) e.preventDefault(); });
+
+// A key for the OpenAI-compatible API. The phone keeps only its hash, so it is
+// shown here once and gone when the dialog closes.
+function apiShows(made, key) {
+  $('apitext').hidden = !key;
+  $('apitext').value = key || '';
+  $('apioff').disabled = !made;
+  $('apiwhy').textContent = key ? 'Copy it now: it is not shown again. It goes over the cable unencrypted.'
+    : made ? 'A key is in use. A new one replaces it.' : 'No key: no program can use the model.';
+}
+$('api').onclick = () => act((async () => { apiShows((await call('key')).made); $('apikey').showModal(); })());
+$('apinew').onclick = () => act((async () => { apiShows(true, (await call('key', 'new')).key); $('apitext').select(); })());
+$('apioff').onclick = () => act((async () => apiShows((await call('key', 'revoke')).made))());
+$('apikey').onclose = () => apiShows(false);
 
 code ? start() : askCode();
 </script>

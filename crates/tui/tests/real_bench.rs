@@ -393,6 +393,23 @@ fn drive_to_finish(runner: &mut RealBenchRunner) -> (usize, bool, bool, tui::eng
 }
 
 #[test]
+fn the_benchmark_runs_with_the_kv_type_it_is_given() {
+    use inference_core::KvType;
+    for (kv, name) in [(KvType::F32, "f32"), (KvType::F16, "f16")] {
+        let mut runner =
+            runner_with(BootEnvironment::MacosHosted, 64 * 1024 * 1024).with_kv_type(kv);
+        runner.start(&request()).expect("start");
+        let (.., result) = drive_to_finish(&mut runner);
+        let want = format!("\"kv_type\":\"{name}\"");
+        assert!(
+            result.record_json.contains(&want),
+            "{want} not in {}",
+            result.record_json
+        );
+    }
+}
+
+#[test]
 fn real_bench_runner_completes_through_trait_and_parses_as_current_schema() {
     let mut runner = runner_with(BootEnvironment::MacosHosted, 64 * 1024 * 1024);
     runner.start(&request()).expect("start valid request");

@@ -203,26 +203,27 @@ impl KernelPlatform {
         }
     }
 
+    /// Lets the last line drain to the host before the end.
+    fn drain_console(&self) {
+        let start = crate::timer::counter_value();
+        while crate::timer::counter_value().wrapping_sub(start) < crate::board::TIMER_FREQ_HZ / 5 {
+            crate::usb::poll();
+        }
+    }
+
     fn reboot(&self, bootloader: bool) -> ! {
-        const IMEM_RESTART_REASON: usize = 0x146b_f65c;
-        const REASON_BOOTLOADER: u32 = 0x7766_5500;
+        crate::audio::quiesce();
+        crate::camera::quiesce();
+        crate::wifi::quiesce();
+        crate::adsp::quiesce();
         crate::uart::print(format_args!(
             "BMLLM: rebooting{} via PSCI SYSTEM_RESET\n",
             if bootloader { " to bootloader" } else { "" }
         ));
         if bootloader {
-            // SAFETY: 0x146bf65c is the `qcom,msm-imem-restart_reason` cell of
-            // the alioth DT (`qcom,msm-imem@146bf000` + 0x65c), in the default
-            // Device-nGnRE map; one aligned 32-bit write consumed by the boot
-            // chain on the next boot.
-            unsafe { (IMEM_RESTART_REASON as *mut u32).write_volatile(REASON_BOOTLOADER) };
-            core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+            crate::failsafe::restart_into_bootloader();
         }
-        // Let the last line drain to the host before the reset.
-        let start = crate::timer::counter_value();
-        while crate::timer::counter_value().wrapping_sub(start) < crate::board::TIMER_FREQ_HZ / 5 {
-            crate::usb::poll();
-        }
+        self.drain_console();
         let ret = self.psci.system_reset();
         crate::uart::print(format_args!("BMLLM: PSCI SYSTEM_RESET returned {}\n", ret));
         self.hold_without_usb()
@@ -235,13 +236,14 @@ impl KernelPlatform {
         }
     }
 
+    /// PSCI SYSTEM_OFF, never yet tried on alioth: reached only with
+    /// `bmllm.poweroff=on`. If the firmware gives it back, restart instead.
     pub fn power_off(&self) -> ! {
-        let _ = self.psci.system_off();
-        loop {
-            // SAFETY: WFI is safe to execute with interrupts masked and simply
-            // parks the core if PSCI SYSTEM_OFF is unavailable.
-            unsafe { core::arch::asm!("wfi", options(nomem, nostack)) };
-        }
+        crate::uart::print(format_args!("BMLLM: PSCI SYSTEM_OFF\n"));
+        self.drain_console();
+        let ret = self.psci.system_off();
+        crate::uart::print(format_args!("BMLLM: PSCI SYSTEM_OFF returned {}\n", ret));
+        self.reboot(false)
     }
 
     #[allow(clippy::too_many_arguments, dead_code)]
@@ -284,5 +286,53 @@ impl KernelPlatform {
     #[allow(dead_code)]
     pub(crate) fn boot_env() -> BootEnvironment {
         BootEnvironment::PhysicalBareMetal
+    }
+}
+
+/// Counter bit whose rising edge is an event: 2^16 ticks of 19.2 MHz apart,
+/// 3.4 ms. The highest that CNTKCTL_EL1 can choose.
+const EVENT_BIT: u64 = 15;
+
+/// CNTKCTL_EL1 with the event stream on (EVNTEN, bit 2) at a rising edge
+/// (EVNTDIR, bit 3, clear) of [`EVENT_BIT`] (EVNTI, bits 7:4). The other bits,
+/// EL0's access to the counters, stay.
+const fn event_stream(cntkctl: u64) -> u64 {
+    (cntkctl & !0xFC) | 1 << 2 | EVENT_BIT << 4
+}
+
+/// Turns on this core's event stream, without which [`wait_briefly`] may wait
+/// for ever. On the core that will wait: the register is each core's own.
+pub fn enable_brief_waits() {
+    // SAFETY: reads and writes this core's CNTKCTL_EL1, which only chooses the
+    // event stream and what EL0 may read; nothing runs at EL0.
+    unsafe {
+        let old: u64;
+        core::arch::asm!("mrs {}, cntkctl_el1", out(reg) old, options(nomem, nostack));
+        core::arch::asm!("msr cntkctl_el1, {}", "isb", in(reg) event_stream(old),
+            options(nomem, nostack));
+    }
+}
+
+/// Stops this core until an event, at the latest the next of its event stream
+/// (3.4 ms, see [`enable_brief_waits`]). Not WFI: the main program runs on
+/// core 7, and the timer interrupt goes to core 0 alone, so nothing would end
+/// a WFI there.
+pub fn wait_briefly() {
+    // The locks of the loop turn leave an event behind, which ends a single WFE
+    // at once (seen on the phone: 34 ns a wait). SEVL and the first WFE use it
+    // up; the second waits. An event lost that way costs one wait at most.
+    // SAFETY: SEVL and WFE only set and wait for this core's event.
+    unsafe { core::arch::asm!("sevl", "wfe", "wfe", options(nostack)) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::event_stream;
+
+    #[test]
+    fn the_event_stream_keeps_the_other_bits() {
+        assert_eq!(event_stream(0), 0xF4);
+        // EL0's bits (0, 1, 8, 9) stay; an old choice of edge and bit goes.
+        assert_eq!(event_stream(0x303 | 0x5C), 0x303 | 0xF4);
     }
 }

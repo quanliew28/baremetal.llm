@@ -31,8 +31,10 @@ pub const CONFIG_LEN: usize = 75;
 /// 5 union + 13 Ethernet + 7 notify endpoint + 9 + 9 data interface without and
 /// with endpoints + 7 bulk OUT + 7 bulk IN.
 pub const NET_LEN: usize = 79;
+/// What the disk adds: one interface and its two bulk endpoints.
+pub const DISK_LEN: usize = 23;
 /// The longest configuration descriptor.
-pub const CONFIG_MAX: usize = CONFIG_LEN + NET_LEN;
+pub const CONFIG_MAX: usize = CONFIG_LEN + NET_LEN + DISK_LEN;
 
 /// The network function's interfaces and endpoints.
 pub const NET_COMM_INTERFACE: u8 = 2;
@@ -40,6 +42,10 @@ pub const NET_DATA_INTERFACE: u8 = 3;
 pub const NET_NOTIFY: u8 = 0x84;
 pub const NET_OUT: u8 = 0x03;
 pub const NET_IN: u8 = 0x83;
+/// The disk's endpoints. Its interface number depends on the layout:
+/// [`Descriptors::storage_interface`].
+pub const DISK_OUT: u8 = 0x05;
+pub const DISK_IN: u8 = 0x85;
 /// The longest Ethernet frame, without its checksum.
 pub const NET_FRAME: usize = 1514;
 /// String index of the MAC address the host is to use.
@@ -64,6 +70,8 @@ pub struct Descriptors {
     pub manufacturer: &'static str,
     pub product: &'static str,
     pub serial: &'static str,
+    /// Also be a disk (mass storage, bulk-only, SCSI).
+    pub storage: bool,
     /// The host's MAC address as 12 hexadecimal digits: also be a CDC-ECM
     /// network device.
     pub network: Option<&'static str>,
@@ -87,22 +95,46 @@ impl Descriptors {
             product,
             serial,
             network: None,
+            storage: false,
         }
     }
 
-    /// The same device with a network function beside the serial port. Its
-    /// release number differs, for a host that remembers the interfaces.
+    /// The same device with a network function beside the serial port.
     pub const fn with_network(mut self, host_mac: &'static str) -> Self {
         self.network = Some(host_mac);
-        self.bcd_device = 0x0200;
+        self.released()
+    }
+
+    /// The same device with a disk after its other functions.
+    pub const fn with_storage(mut self) -> Self {
+        self.storage = true;
+        self.released()
+    }
+
+    /// Each layout has its own release number, for a host that remembers the
+    /// interfaces.
+    const fn released(mut self) -> Self {
+        self.bcd_device = match (self.network.is_some(), self.storage) {
+            (false, false) => 0x0100,
+            (true, false) => 0x0200,
+            (false, true) => 0x0300,
+            (true, true) => 0x0400,
+        };
         self
     }
 
     /// Interfaces of the configuration.
     pub const fn interfaces(&self) -> u8 {
-        match self.network {
-            Some(_) => 4,
-            None => 2,
+        let other = if self.network.is_some() { 4 } else { 2 };
+        other + self.storage as u8
+    }
+
+    /// The disk's interface number: the last one.
+    pub const fn storage_interface(&self) -> Option<u8> {
+        if self.storage {
+            Some(self.interfaces() - 1)
+        } else {
+            None
         }
     }
 
@@ -252,7 +284,13 @@ impl Descriptors {
         debug_assert_eq!(o, CONFIG_LEN);
         if self.network.is_some() {
             o = network(&mut d, o, max_packet);
-            debug_assert_eq!(o, CONFIG_MAX);
+        }
+        if let Some(number) = self.storage_interface() {
+            // Mass storage (8), SCSI (6), bulk-only (0x50).
+            d[o..o + 9].copy_from_slice(&[9, DT_INTERFACE, number, 0, 2, 8, 6, 0x50, 0]);
+            o += 9;
+            o = endpoint(&mut d, o, DISK_OUT, 2, max_packet, 0);
+            o = endpoint(&mut d, o, DISK_IN, 2, max_packet, 0);
         }
         put_u16(&mut d, 2, o as u16);
         (d, o)
@@ -375,6 +413,92 @@ mod tests {
     use super::*;
     use std::vec::Vec;
 
+    // What main sends with no disk, taken from its builder. A host remembers
+    // interfaces, so not a byte may change.
+    const SERIAL_DEVICE: [u8; 18] = [
+        0x12, 0x01, 0x00, 0x02, 0xef, 0x02, 0x01, 0x40, 0x09, 0x12, 0x01, 0x00, 0x00, 0x01, 0x01,
+        0x02, 0x03, 0x01,
+    ];
+    const SERIAL_CONFIG: [u8; 75] = [
+        0x09, 0x02, 0x4b, 0x00, 0x02, 0x01, 0x00, 0x80, 0x32, 0x08, 0x0b, 0x00, 0x02, 0x02, 0x02,
+        0x01, 0x00, 0x09, 0x04, 0x00, 0x00, 0x01, 0x02, 0x02, 0x01, 0x00, 0x05, 0x24, 0x00, 0x10,
+        0x01, 0x05, 0x24, 0x01, 0x00, 0x01, 0x04, 0x24, 0x02, 0x02, 0x05, 0x24, 0x06, 0x00, 0x01,
+        0x07, 0x05, 0x81, 0x03, 0x10, 0x00, 0x0a, 0x09, 0x04, 0x01, 0x00, 0x02, 0x0a, 0x00, 0x00,
+        0x00, 0x07, 0x05, 0x02, 0x02, 0x00, 0x02, 0x00, 0x07, 0x05, 0x82, 0x02, 0x00, 0x02, 0x00,
+    ];
+    const NETWORK_DEVICE: [u8; 18] = [
+        0x12, 0x01, 0x00, 0x02, 0xef, 0x02, 0x01, 0x40, 0x09, 0x12, 0x01, 0x00, 0x00, 0x02, 0x01,
+        0x02, 0x03, 0x01,
+    ];
+    const NETWORK_CONFIG: [u8; 154] = [
+        0x09, 0x02, 0x9a, 0x00, 0x04, 0x01, 0x00, 0x80, 0x32, 0x08, 0x0b, 0x00, 0x02, 0x02, 0x02,
+        0x01, 0x00, 0x09, 0x04, 0x00, 0x00, 0x01, 0x02, 0x02, 0x01, 0x00, 0x05, 0x24, 0x00, 0x10,
+        0x01, 0x05, 0x24, 0x01, 0x00, 0x01, 0x04, 0x24, 0x02, 0x02, 0x05, 0x24, 0x06, 0x00, 0x01,
+        0x07, 0x05, 0x81, 0x03, 0x10, 0x00, 0x0a, 0x09, 0x04, 0x01, 0x00, 0x02, 0x0a, 0x00, 0x00,
+        0x00, 0x07, 0x05, 0x02, 0x02, 0x00, 0x02, 0x00, 0x07, 0x05, 0x82, 0x02, 0x00, 0x02, 0x00,
+        0x08, 0x0b, 0x02, 0x02, 0x02, 0x06, 0x00, 0x00, 0x09, 0x04, 0x02, 0x00, 0x01, 0x02, 0x06,
+        0x00, 0x00, 0x05, 0x24, 0x00, 0x20, 0x01, 0x05, 0x24, 0x06, 0x02, 0x03, 0x0d, 0x24, 0x0f,
+        0x04, 0x00, 0x00, 0x00, 0x00, 0xea, 0x05, 0x00, 0x00, 0x00, 0x07, 0x05, 0x84, 0x03, 0x10,
+        0x00, 0x09, 0x09, 0x04, 0x03, 0x00, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x09, 0x04, 0x03, 0x01,
+        0x02, 0x0a, 0x00, 0x00, 0x00, 0x07, 0x05, 0x03, 0x02, 0x00, 0x02, 0x00, 0x07, 0x05, 0x83,
+        0x02, 0x00, 0x02, 0x00,
+    ];
+
+    #[test]
+    fn layouts_without_a_disk_are_as_on_main_byte_for_byte() {
+        let serial = Descriptors::test_device();
+        let network = serial.with_network("02424D4C4C01");
+        for (desc, device, config) in [
+            (serial, SERIAL_DEVICE, &SERIAL_CONFIG[..]),
+            (network, NETWORK_DEVICE, &NETWORK_CONFIG[..]),
+        ] {
+            assert_eq!(desc.device(), device);
+            let (d, len) = desc.config(Speed::High);
+            assert_eq!(&d[..len], config);
+        }
+    }
+
+    #[test]
+    fn disk_follows_the_other_functions() {
+        let serial = Descriptors::test_device();
+        let network = serial.with_network("02424D4C4C01");
+        let all = [
+            serial,
+            network,
+            serial.with_storage(),
+            network.with_storage(),
+        ];
+        assert_eq!(
+            all.map(|d| (d.bcd_device, d.interfaces(), d.storage_interface())),
+            [
+                (0x0100, 2, None),
+                (0x0200, 4, None),
+                (0x0300, 3, Some(2)),
+                (0x0400, 5, Some(4)),
+            ]
+        );
+        assert_eq!(serial.with_storage().with_network("02424D4C4C01"), all[3]);
+        for (plain, disk, number) in [(serial, all[2], 2), (network, all[3], 4)] {
+            for (speed, lo, hi) in [(Speed::High, 0, 2), (Speed::Full, 64, 0)] {
+                let (a, a_len) = plain.config(speed);
+                let (b, b_len) = disk.config(speed);
+                assert_eq!(b_len, a_len + DISK_LEN);
+                assert_eq!(u16::from_le_bytes([b[2], b[3]]), b_len as u16);
+                assert_eq!(b[4], number + 1);
+                // What was there stays as it was.
+                assert_eq!(a[5..a_len], b[5..a_len]);
+                assert_eq!(
+                    b[a_len..b_len],
+                    [
+                        9, 4, number, 0, 2, 8, 6, 0x50, 0, // interface
+                        7, 5, 0x05, 2, lo, hi, 0, // OUT
+                        7, 5, 0x85, 2, lo, hi, 0, // IN
+                    ]
+                );
+            }
+        }
+    }
+
     #[test]
     fn device_descriptor_fields() {
         let desc = Descriptors::test_device();
@@ -491,7 +615,7 @@ mod tests {
         for (speed, packet) in [(Speed::High, 512), (Speed::Full, 64)] {
             let (a, a_len) = plain.config(speed);
             let (b, b_len) = net.config(speed);
-            assert_eq!((a_len, b_len), (CONFIG_LEN, CONFIG_MAX));
+            assert_eq!((a_len, b_len), (CONFIG_LEN, CONFIG_LEN + NET_LEN));
             // The serial port is as before, but for the length and the count.
             assert_eq!(a[5..a_len], b[5..a_len]);
             assert_eq!((a[4], b[4]), (2, 4));

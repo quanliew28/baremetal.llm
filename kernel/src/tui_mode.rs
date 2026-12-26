@@ -28,7 +28,7 @@ use fb_drivers::Ramfb;
 #[cfg(feature = "alioth")]
 use fb_drivers::{noop_cache_clean, SimpleFb};
 use inference_core::sampler::SamplerConfig;
-use inference_core::{Model, Session, SessionOptions};
+use inference_core::{Model, SessionOptions};
 #[cfg(not(feature = "alioth"))]
 use input_drivers::fdt::find_virtio_mmio;
 #[cfg(not(feature = "alioth"))]
@@ -39,6 +39,7 @@ use model_store::{
     Integrity as StoreIntegrity, LoadedShards, MemoryBudget, ModelCatalog, ModelError,
     ModelIdentity, ModelInfo, ModelSource, RuntimeConfig,
 };
+use persist::SlotStore;
 use platform_api::{Clock, CpuFrequency, PlatformInfo, ThermalSensor, WorkerPool};
 #[cfg(not(feature = "alioth"))]
 use platform_api::{FramebufferInfo, InputEvent, PixelFormat};
@@ -62,16 +63,28 @@ use tui::input::{InputBackend, InputRouter, SystemRequest};
 #[cfg(feature = "alioth")]
 use tui::input::{SerialInput, SourceBackend, UnavailableTouch};
 use tui::midstep::MidStep;
+#[cfg(feature = "alioth")]
+use tui::model_host::VerifyStep;
 use tui::model_host::{
     FilesystemKind, IntegrityState, MemoryEstimateView, ModelDetails, ModelEntry as TuiModelEntry,
     ModelErrorKind, ModelHost, ModelHostError, ModelListing, ModelSlot, ModelSourceKind,
     SelectConfig, SelectedModel,
 };
+use tui::power::{EndStep, Ending, HeatTracker, IdleGate};
 use tui::storage::StoreHost;
 
 use crate::bench_mode::detect_quantization;
 use crate::result_sink;
 
+#[cfg(feature = "alioth")]
+mod files_page;
+#[cfg(feature = "alioth")]
+mod shared_models;
+#[cfg(feature = "alioth")]
+mod staging;
+
+#[cfg(not(feature = "alioth"))]
+mod load_split_test;
 #[cfg(not(feature = "alioth"))]
 const DEFAULT_FB_WIDTH: u32 = 1024;
 #[cfg(not(feature = "alioth"))]
@@ -145,9 +158,15 @@ impl PerfStats {
             Some(v) => format!("{}", v),
             None => String::from("null"),
         };
-        let avg_call = self.render_ns_total.checked_div(self.render_calls).unwrap_or(0);
+        let avg_call = self
+            .render_ns_total
+            .checked_div(self.render_calls)
+            .unwrap_or(0);
         let per_token = self.gen_render_ns.checked_div(self.gen_tokens).unwrap_or(0);
-        let input_avg = self.input_render_total_ns.checked_div(self.input_render_samples).unwrap_or(0);
+        let input_avg = self
+            .input_render_total_ns
+            .checked_div(self.input_render_samples)
+            .unwrap_or(0);
         println!(
             "BMLLM: TUI PERF {{\"reason\":\"{}\",\"tokens\":{},\"ctx_used\":{},\"input_to_render_ns_max\":{},\"input_to_render_ns_avg\":{},\"input_to_render_samples\":{},\"event_queue_depth_max\":{},\"prefill_max_ui_gap_ns\":{},\"decode_max_ui_gap_ns\":{},\"stop_request_latency_ns\":{},\"render_calls\":{},\"present_calls\":{},\"render_ns_total\":{},\"render_ns_per_call_avg\":{},\"gen_render_calls\":{},\"gen_render_ns\":{},\"gen_render_ns_max\":{},\"gen_render_ns_per_token\":{}}}",
             reason,
@@ -266,11 +285,10 @@ fn with_disk<R>(
 ) -> Result<(bool, R), String> {
     #[cfg(not(feature = "alioth"))]
     {
-        crate::disk_mode::with_store_kind_dtb(dtb, |store| {
-            let read_only = store.kind() == fs_mount::FsKind::ExFat;
-            f(store as &mut dyn FileStore, read_only)
+        crate::disk_mode::with_store_write(dtb, |store, _kind, read_only| {
+            (read_only, f(store, read_only))
         })
-        .map(|(kind, result)| (kind == fs_mount::FsKind::ExFat, result))
+        .map(|(_kind, result)| result)
         .map_err(|error| error.to_string())
     }
     #[cfg(feature = "alioth")]
@@ -423,7 +441,7 @@ impl KernelStoreHost {
     fn note_read_only(&mut self, read_only: bool) {
         if read_only && !self.reported_read_only {
             self.reported_read_only = true;
-            println!("BMLLM: TUI STORAGE read_only=true (persistence keeps FAT32-only writes)");
+            println!("BMLLM: TUI STORAGE read_only=true (nothing is saved)");
         }
     }
     fn note_unavailable(&mut self, reason: String) {
@@ -436,7 +454,7 @@ impl KernelStoreHost {
 
 impl StoreHost for KernelStoreHost {
     fn with_store(&mut self, f: &mut dyn FnMut(&mut dyn FileStore)) -> bool {
-        match with_disk(self.dtb, |store, _read_only| f(store)) {
+        match with_disk(self.dtb, |store, _read_only| f(&mut SlotStore::new(store))) {
             Ok((read_only, ())) => {
                 self.note_read_only(read_only);
                 true
@@ -450,8 +468,9 @@ impl StoreHost for KernelStoreHost {
 
     fn with_store_persist(&mut self, f: &mut dyn FnMut(&mut dyn FileStore)) -> bool {
         match with_disk(self.dtb, |store, read_only| {
+            let mut slots = SlotStore::new(store);
             let mut cheap = CheapInfoStore {
-                inner: store,
+                inner: &mut slots,
                 read_only,
             };
             f(&mut cheap)
@@ -465,6 +484,22 @@ impl StoreHost for KernelStoreHost {
                 false
             }
         }
+    }
+}
+
+/// The disk as it is, for records that are kept twice already.
+#[cfg(feature = "apps")]
+struct RawStoreHost {
+    dtb: &'static [u8],
+}
+
+#[cfg(feature = "apps")]
+impl StoreHost for RawStoreHost {
+    fn with_store(&mut self, f: &mut dyn FnMut(&mut dyn FileStore)) -> bool {
+        with_disk(self.dtb, |inner, read_only| {
+            f(&mut CheapInfoStore { inner, read_only });
+        })
+        .is_ok()
     }
 }
 
@@ -500,6 +535,12 @@ struct KernelModelHost {
     /// What loading the GPU model took: a later selection reuses it.
     #[cfg(feature = "alioth-gpu-infer")]
     gpu_load_ns: Option<u64>,
+    /// A selected model's bytes on their way in, a piece a turn.
+    #[cfg(feature = "alioth")]
+    stage: Option<staging::Stage>,
+    /// The models in the shared files; `None` when this boot has none.
+    #[cfg(feature = "alioth")]
+    shared: Option<shared_models::Shelf>,
 }
 
 /// A loaded model and what the engine and benchmark need beside it.
@@ -731,6 +772,9 @@ fn detail_from_inspect(
 enum ModelBytes {
     Embedded(&'static [u8]),
     Owned(LoadedShards),
+    /// Shared files used where they lie; unchangeable while these live.
+    #[cfg(feature = "alioth")]
+    Pinned(Vec<file_share::ram::Pin>),
 }
 
 /// Self-referential owner for a loaded model: keeps the backing bytes and the
@@ -758,6 +802,8 @@ impl PinnedModel {
         let count = match &self.bytes {
             ModelBytes::Embedded(_) => 1,
             ModelBytes::Owned(shards) => shards.shards().len(),
+            #[cfg(feature = "alioth")]
+            ModelBytes::Pinned(pins) => pins.len(),
         };
         let mut out: Vec<&'static [u8]> = Vec::new();
         out.try_reserve(count).map_err(|_| {
@@ -766,17 +812,20 @@ impl PinnedModel {
                 "out of memory reserving shard slice table",
             )
         })?;
+        let keep = |bytes: &[u8]| -> &'static [u8] {
+            // SAFETY: `bytes` points into a Vec<u8> this pinned owner holds,
+            // directly or through a `Pin`; neither is resized, written by
+            // another or freed until the owner is dropped after all model
+            // references.
+            unsafe { core::slice::from_raw_parts(bytes.as_ptr(), bytes.len()) }
+        };
         match &self.bytes {
             ModelBytes::Embedded(bytes) => out.push(*bytes),
             ModelBytes::Owned(shards) => {
-                for shard in shards.shards() {
-                    let bytes = shard.bytes();
-                    // SAFETY: `shard.bytes()` points into a Vec<u8> owned by
-                    // this pinned owner; it is never resized or freed until
-                    // the owner is dropped after all model references.
-                    out.push(unsafe { core::slice::from_raw_parts(bytes.as_ptr(), bytes.len()) });
-                }
+                out.extend(shards.shards().iter().map(|shard| keep(shard.bytes())))
             }
+            #[cfg(feature = "alioth")]
+            ModelBytes::Pinned(pins) => out.extend(pins.iter().map(|pin| keep(pin))),
         }
         Ok(out)
     }
@@ -820,6 +869,14 @@ fn shard_allocation_sizes(
     Ok(sizes)
 }
 
+/// The longest context a model on the CPU is given.
+fn longest_context(arch: &str) -> usize {
+    match arch {
+        "lfm3" => LFM3_CONTEXT,
+        _ => 512,
+    }
+}
+
 impl KernelModelHost {
     fn build_catalog(&self) -> ModelCatalog {
         let mut catalog = ModelCatalog::new();
@@ -844,7 +901,16 @@ impl KernelModelHost {
             None => 2048,
         }
         .max(1);
-        let runtime = RuntimeConfig::new(context_len, TUI_INFERENCE_RESERVE);
+        self.estimate_at(info, context_len)
+    }
+
+    fn estimate_at(
+        &self,
+        info: &ModelInfo,
+        context_len: usize,
+    ) -> Result<MemoryEstimateView, String> {
+        let runtime = RuntimeConfig::new(context_len, TUI_INFERENCE_RESERVE)
+            .with_kv(crate::estimate_kv(info));
         let available = self.memory_budget().available;
         let batch = crate::prefill_batch(
             info.file_size,
@@ -912,6 +978,9 @@ impl KernelModelHost {
         // in place (`sha256` above was taken from the file bytes before this).
         let proofs = match &mut bytes {
             ModelBytes::Embedded(_) => None,
+            // Others can read these files: they are not rewritten.
+            #[cfg(feature = "alioth")]
+            ModelBytes::Pinned(_) => None,
             ModelBytes::Owned(shards) => {
                 let mut views: Vec<&mut [u8]> = Vec::new();
                 views
@@ -981,10 +1050,7 @@ impl KernelModelHost {
                 "model owner missing",
             ));
         };
-        let longest = match model_arch.as_str() {
-            "lfm3" => LFM3_CONTEXT,
-            _ => 512,
-        };
+        let longest = longest_context(&model_arch);
         let parts = ModelParts {
             model,
             tokenizer,
@@ -994,16 +1060,15 @@ impl KernelModelHost {
             quant_label: quant_label.clone(),
             model_load_ns,
         };
-        let (engine, bench) =
-            self.engine_and_bench(
-                entry,
-                parts,
-                self.backend,
-                sha256.clone(),
-                config,
-                longest,
-                false,
-            )?;
+        let (engine, bench) = self.engine_and_bench(
+            entry,
+            parts,
+            self.backend,
+            sha256.clone(),
+            config,
+            longest,
+            false,
+        )?;
         // SAFETY: `CoreEngine` and `RealBenchRunner` hold references into the
         // `Model` stored in the heap-pinned `Box<PinnedModel>` (`owner`). Its
         // bytes are never resized/reallocated while the slot lives, and
@@ -1013,7 +1078,7 @@ impl KernelModelHost {
         Ok(SelectedModel::new(
             model_id_for(entry),
             entry.name.clone(),
-            quant_label.to_ascii_uppercase(),
+            crate::quant_facts(&quant_label, model.config.head_dim),
             sha256,
             source_kind(&entry.source),
             Some(integrity),
@@ -1053,7 +1118,7 @@ impl KernelModelHost {
             .max(1);
         let max_new_tokens = config.max_new_tokens.clamp(1, context_len);
         let session_opts = SessionOptions {
-            kv_type: inference_core::KvType::F32,
+            kv_type: crate::kv_type(model.config.head_dim),
             context_len,
             max_bytes: 512 * 1024 * 1024,
         };
@@ -1062,8 +1127,12 @@ impl KernelModelHost {
         // against the heap's largest free block and the memory budget before
         // the engine allocates any session state.
         let planned = if accelerated {
-            // An accelerator takes the default chunk of 16.
-            Session::plan(model, &session_opts).map(|plan| (16, plan))
+            #[cfg(feature = "alioth-gpu-infer")]
+            let planned = crate::gpu_mode::session_plan(model, &session_opts);
+            #[cfg(not(feature = "alioth-gpu-infer"))]
+            let planned =
+                inference_core::Session::plan(model, &session_opts).map(|plan| (16, plan));
+            planned
         } else {
             crate::session_plan(
                 model,
@@ -1166,7 +1235,8 @@ impl KernelModelHost {
         let mut bench = RealBenchRunner::new(self.info, self.bench_clock, self.pool)
             .with_memory_budget(512 * 1024 * 1024)
             .with_free_blocks_fn(free_blocks_beside_chat)
-            .with_thermal_policy(self.thermal_policy);
+            .with_thermal_policy(self.thermal_policy)
+            .with_kv_type(session_opts.kv_type);
         if let Some(sensor) = self.thermal {
             bench = bench.with_thermal(sensor);
         }
@@ -1271,7 +1341,7 @@ impl KernelModelHost {
             SelectedModel::new(
                 model_id_for(&entry),
                 entry.name.clone(),
-                quant_label.to_ascii_uppercase(),
+                crate::quant_facts(&quant_label, gpu.model.config.head_dim),
                 gpu.sha256.clone(),
                 source_kind(&entry.source),
                 // The load refuses a file whose sidecar does not match.
@@ -1297,7 +1367,21 @@ impl KernelModelHost {
     /// failure: the answer is then the GPU's reason, not the CPU.
     #[cfg(feature = "alioth-gpu-infer")]
     fn is_gpu_model(&self, entry: &CatalogEntry) -> bool {
-        crate::gpu_mode::asked() && self.is_boot_model(entry)
+        if !crate::gpu_mode::asked() || !self.is_boot_model(entry) {
+            return false;
+        }
+        // One that is loaded there stays; one that was not read has its error
+        // told by the load.
+        let info = self.inspect_cache.iter().find(|c| c.entry.id == entry.id);
+        let Some(Ok(info)) = info.map(|c| &c.result) else {
+            return true;
+        };
+        crate::gpu_mode::loaded().is_some()
+            || crate::gpu_mode::split_is_faster(
+                self.bootargs.as_deref(),
+                &info.quant,
+                info.embedding,
+            )
     }
 }
 
@@ -1368,7 +1452,15 @@ impl ModelHost for KernelModelHost {
             }
         }
         self.inspect_cache = cache;
-        let note = if disk_available {
+        #[cfg(feature = "alioth")]
+        let before = entries.len();
+        #[cfg(feature = "alioth")]
+        self.list_shared(&mut entries);
+        #[cfg(feature = "alioth")]
+        let shared = entries.len() > before;
+        #[cfg(not(feature = "alioth"))]
+        let shared = false;
+        let note = if disk_available || shared {
             None
         } else if entries.is_empty() {
             Some(String::from(
@@ -1388,6 +1480,10 @@ impl ModelHost for KernelModelHost {
     }
 
     fn inspect(&mut self, id: usize) -> Result<ModelDetails, ModelHostError> {
+        #[cfg(feature = "alioth")]
+        if shared_models::is_shared(id) {
+            return self.inspect_shared(id);
+        }
         // Fast path: detail view for a catalogue entry already inspected by
         // the last `list()` call. Re-reading the header here made the tap
         // handler block the event loop for several seconds on QEMU/FAT.
@@ -1471,6 +1567,10 @@ impl ModelHost for KernelModelHost {
     fn verify(&mut self, id: usize) -> Result<IntegrityState, ModelHostError> {
         // Hashing a whole model is loading too.
         let _loading = crate::thermal::loading();
+        #[cfg(feature = "alioth")]
+        if shared_models::is_shared(id) {
+            return self.verify_shared(id);
+        }
         let mut catalog = self.build_catalog();
         let mut outcome: Option<Result<IntegrityState, ModelHostError>> = None;
         let mounted = with_model_disk(self.dtb, |store, _fs| {
@@ -1509,11 +1609,30 @@ impl ModelHost for KernelModelHost {
         }
     }
 
+    #[cfg(feature = "alioth")]
+    fn verify_step(&mut self, id: usize) -> Result<VerifyStep, ModelHostError> {
+        // A model in the shared files is hashed a piece a turn.
+        if shared_models::is_shared(id) {
+            let _loading = crate::thermal::loading();
+            return self.verify_shared_step(id);
+        }
+        self.verify(id).map(VerifyStep::Done)
+    }
+
+    #[cfg(feature = "alioth")]
+    fn verify_cancel(&mut self) {
+        self.shared_verify_cancel();
+    }
+
     fn select(
         &mut self,
         id: usize,
         config: &SelectConfig,
     ) -> Result<SelectedModel, ModelHostError> {
+        #[cfg(feature = "alioth")]
+        if let Some(done) = self.select_staged(id, config) {
+            return done;
+        }
         let first = self.select_once(id, config);
         // The GPU's model stays loaded beside a small one, so that going back
         // to it is quick; one that does not fit beside it takes its place.
@@ -1527,6 +1646,30 @@ impl ModelHost for KernelModelHost {
             }
         }
         first
+    }
+
+    #[cfg(feature = "alioth")]
+    fn changed(&mut self) -> bool {
+        self.shared_changed()
+    }
+
+    #[cfg(feature = "alioth")]
+    fn restores_previous(&self) -> bool {
+        self.shared.is_some()
+    }
+
+    #[cfg(feature = "alioth")]
+    fn load_step(
+        &mut self,
+        id: usize,
+        config: &SelectConfig,
+    ) -> Result<tui::model_host::LoadStep, ModelHostError> {
+        self.step_load(id, config)
+    }
+
+    #[cfg(feature = "alioth")]
+    fn load_cancel(&mut self) {
+        self.stage = None;
     }
 
     fn media_file(&mut self) -> Result<Box<dyn tui::engine::MediaFile>, ModelHostError> {
@@ -1552,10 +1695,9 @@ impl ModelHost for KernelModelHost {
         };
         let limits = Limits::default();
         let repacked =
-            inference_core::repack_q4_0x4(&mut [file.bytes_mut()], &limits, &mut || true)
-                .map_err(|e| {
-                    ModelHostError::new(ModelErrorKind::Corrupt, format!("repack {e:?}"))
-                })?;
+            inference_core::repack_q4_0x4(&mut [file.bytes_mut()], &limits, &mut || true).map_err(
+                |e| ModelHostError::new(ModelErrorKind::Corrupt, format!("repack {e:?}")),
+            )?;
         let loaded = LoadedMediaFile { file, repacked };
         println!(
             "BMLLM: TUI PICTURES encoder={} bytes={} load_ms={}",
@@ -1601,6 +1743,10 @@ impl KernelModelHost {
             }
             return outcome;
         }
+        #[cfg(feature = "alioth")]
+        if shared_models::is_shared(id) {
+            return self.select_shared(id, config, start_ns);
+        }
         let budget = self.memory_budget();
         let mut loaded_disk = false;
         let mut loaded_bytes = 0u64;
@@ -1630,6 +1776,12 @@ impl KernelModelHost {
                     return;
                 }
             };
+            // A model the engine cannot run is refused in those words, before
+            // the estimate says something else about it.
+            if let Some(why) = model_store::shared::refusal(&info) {
+                outcome = Err(ModelHostError::new(ModelErrorKind::Unsupported, why));
+                return;
+            }
             match self.estimate_view(&info) {
                 Ok(view) if !view.fits => {
                     outcome = Err(ModelHostError::new(
@@ -1894,7 +2046,11 @@ fn kernel_heap_free(memory: &QemuMemorySource) -> Option<u64> {
 /// bytes return exactly to baseline (plus bounded free-list drift), proving
 /// the owned model slot drops previous bytes, Model norms and session/KV on
 /// every switch.
-fn run_model_switch_selftest(host: &mut KernelModelHost, iterations: usize) -> bool {
+///
+/// `refuse` names, comma separated, the models whose selection must fail
+/// (`bmllm.tui_model_switch_refuse=`): the heap must come back after those too.
+fn run_model_switch_selftest(host: &mut KernelModelHost, iterations: usize, refuse: &str) -> bool {
+    let refused = |name: &str| refuse.split(',').any(|wanted| wanted == name);
     let listing = match host.list() {
         Ok(listing) => listing,
         Err(error) => {
@@ -1916,7 +2072,7 @@ fn run_model_switch_selftest(host: &mut KernelModelHost, iterations: usize) -> b
             entry.arch.as_deref().unwrap_or("-"),
             entry.supported
         );
-        if entry.supported {
+        if entry.supported || refused(&entry.name) {
             loadable.push(entry);
         }
     }
@@ -1954,9 +2110,27 @@ fn run_model_switch_selftest(host: &mut KernelModelHost, iterations: usize) -> b
     let mut ok = true;
     for i in 0..iterations {
         let entry = loadable[i % loadable.len()];
-        match host.select(entry.id, &config) {
+        let outcome = match host.select(entry.id, &config) {
             Ok(selected) => {
                 drop(selected);
+                match refused(&entry.name) {
+                    false => Ok(()),
+                    true => Err(String::from("loaded, though it must be refused")),
+                }
+            }
+            Err(error) if refused(&entry.name) => {
+                println!(
+                    "BMLLM: TUI MODEL_SWITCH_TEST refused iter={} model={} reason={}",
+                    i + 1,
+                    entry.name,
+                    error.ui_message()
+                );
+                Ok(())
+            }
+            Err(error) => Err(error.ui_message()),
+        };
+        match outcome {
+            Ok(()) => {
                 let Some(free) = kernel_heap_free(&host.memory) else {
                     println!(
                         "BMLLM: TUI MODEL_SWITCH_TEST FAIL iter={} no heap stats",
@@ -2001,9 +2175,10 @@ fn run_model_switch_selftest(host: &mut KernelModelHost, iterations: usize) -> b
             }
             Err(error) => {
                 println!(
-                    "BMLLM: TUI MODEL_SWITCH_TEST FAIL iter={} error={}",
+                    "BMLLM: TUI MODEL_SWITCH_TEST FAIL iter={} model={} error={}",
                     i + 1,
-                    error.ui_message()
+                    entry.name,
+                    error
                 );
                 return false;
             }
@@ -2093,6 +2268,24 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
         crate::board::FB_STRIDE_BYTES as usize,
         crate::board::FB_HEIGHT as usize,
     );
+    #[cfg(feature = "alioth")]
+    crate::random::check(platform.bootargs());
+    #[cfg(feature = "alioth")]
+    {
+        use platform_alioth::failsafe::turned;
+        // From here a step that hangs ends in a reset within a minute or so,
+        // not at the deadline.
+        turned();
+        crate::adsp::check(dtb, platform.bootargs());
+        turned();
+        crate::audio::boot(dtb, platform.bootargs());
+        turned();
+        crate::camera::boot(platform.bootargs());
+        crate::wifi::boot(platform.bootargs());
+        turned();
+    }
+    #[cfg(feature = "alioth")]
+    let files = crate::files::Files::new(platform.bootargs());
     let persisted_selection = tui::storage::load_model_selection_with(store_host.as_mut());
     let mut model_host = KernelModelHost {
         dtb,
@@ -2111,10 +2304,14 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
         admission_refusals: 0,
         profiler: Profiler::new(crate::infer::profiling_enabled(platform)),
         inspect_cache: Vec::new(),
+        #[cfg(feature = "alioth")]
+        stage: None,
         #[cfg(feature = "alioth-gpu-infer")]
         bootargs: platform.bootargs().map(String::from),
         #[cfg(feature = "alioth-gpu-infer")]
         gpu_load_ns: None,
+        #[cfg(feature = "alioth")]
+        shared: files.clone().map(shared_models::Shelf::new),
     };
     if let Some(iterations) = platform
         .bootargs()
@@ -2124,12 +2321,26 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
         })
         .and_then(|value| value.parse::<usize>().ok())
     {
-        let ok = run_model_switch_selftest(&mut model_host, iterations);
+        let refuse = platform.bootargs().and_then(|args| {
+            args.split_whitespace()
+                .find_map(|arg| arg.strip_prefix("bmllm.tui_model_switch_refuse="))
+        });
+        let ok = run_model_switch_selftest(&mut model_host, iterations, refuse.unwrap_or(""));
         println!(
             "BMLLM: TUI MODEL_SWITCH_TEST {}",
             if ok { "PASS" } else { "FAIL" }
         );
         return ok;
+    }
+    #[cfg(not(feature = "alioth"))]
+    if let (true, Some(bytes)) = (
+        platform.bootargs().is_some_and(|args| {
+            args.split_whitespace()
+                .any(|a| a == "bmllm.load_split_test=1")
+        }),
+        embedded.and_then(|store| store.bytes(0)),
+    ) {
+        return load_split_test::run(bytes, &clock);
     }
     let (context_len, max_new_tokens) = (512, 64);
     // The split model leaves room for a longer conversation.
@@ -2168,6 +2379,7 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
     let mut selected: Option<SelectedModel> = None;
     let mut selection_via = "fallback";
     let mut boot_failure: Option<String> = None;
+    let mut changed_model: Option<String> = None;
     let listing = match model_host.list() {
         Ok(listing) => Some(listing),
         Err(error) => {
@@ -2175,6 +2387,7 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
             None
         }
     };
+    crate::model_store::report_catalogue(store_host.as_mut());
     if let Some(listing) = listing.as_ref() {
         if let Some(arg) = bootarg_model.as_deref() {
             println!("BMLLM: TUI MODEL bootarg={}", arg);
@@ -2211,10 +2424,21 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
                 .find(|entry| entry.model_id == selection.model_id);
             if let Some(entry) = entry {
                 match model_host.select(entry.id, &boot_cfg) {
-                    Ok(model) => {
-                        selected = Some(model);
-                        selection_via = "restored";
-                    }
+                    Ok(model) => match crate::model_store::changed_since_saved(
+                        store_host.as_mut(),
+                        selection,
+                        &model.sha256,
+                    ) {
+                        None => {
+                            selected = Some(model);
+                            selection_via = "restored";
+                        }
+                        Some(reason) => {
+                            println!("BMLLM: TUI MODEL {}; trying embedded", reason);
+                            changed_model = Some(format!("boot: {reason}"));
+                            boot_failure = Some(reason);
+                        }
+                    },
                     Err(error) => {
                         let reason = error.ui_message();
                         println!(
@@ -2284,6 +2508,10 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
         app_cfg.fail_model_load(reason);
     }
     app_cfg.allow_reboot = cfg!(feature = "alioth");
+    app_cfg.allow_poweroff = cfg!(feature = "alioth")
+        && platform
+            .bootargs()
+            .is_some_and(|args| args.split_whitespace().any(|a| a == "bmllm.poweroff=on"));
     app_cfg.result_sink = Some(result_sink::for_boot_env(info.boot_env));
     app_cfg.worker_pool = Some(pool);
     app_cfg.cpu_frequency = frequency;
@@ -2296,6 +2524,10 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
     app_cfg.engine_version = String::from("inference-core/bmllm-kernel");
     app_cfg.model_host = Some(Box::new(model_host));
     app_cfg.store_host = Some(store_host);
+    #[cfg(feature = "alioth")]
+    if let Some(files) = &files {
+        app_cfg.files_host = Some(Box::new(files_page::KernelFilesHost(files.clone())));
+    }
     app_cfg.memory_map.push(format!(
         "RAM {} MiB",
         platform
@@ -2315,7 +2547,11 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
     app_cfg
         .initial_log
         .push(String::from("boot: TUI mode on QEMU virt"));
+    app_cfg.initial_log.extend(changed_model.clone());
     let mut app = App::new(app_cfg);
+    if let Some(warning) = &changed_model {
+        app.warn(warning);
+    }
     println!("BMLLM: TUI RESTORE {}", app.debug_restore_status());
 
     #[cfg(feature = "alioth")]
@@ -2569,7 +2805,10 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
             .is_some_and(|a| a.split_whitespace().any(|t| t == "bmllm.midstep=off")),
         (fb_width / 16).clamp(24, 80),
     );
-    println!("BMLLM: TUI midstep={}", if mid.enabled { "on" } else { "off" });
+    println!(
+        "BMLLM: TUI midstep={}",
+        if mid.enabled { "on" } else { "off" }
+    );
     // Touch events still in the ring that had their feedback inside a step.
     #[cfg(feature = "alioth")]
     let mut ring_seen = 0usize;
@@ -2598,19 +2837,169 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
     #[cfg(feature = "alioth")]
     let mut last_render_ns = 0u64;
     #[cfg(feature = "alioth")]
-    let mut web = crate::web::Web::new(platform.bootargs(), &mut app);
+    let free_before_web = crate::board::heap::stats().free_bytes;
+    #[cfg(feature = "alioth")]
+    if let Some(camera) = crate::camera::for_chat(platform.bootargs()) {
+        app.set_camera(camera);
+    }
+    #[cfg(feature = "alioth")]
+    let mut web = crate::web::Web::new(platform.bootargs(), &mut app, files.clone());
+    #[cfg(feature = "alioth")]
+    let mut voice = crate::voice::Voice::new(dtb, platform.bootargs());
+    #[cfg(feature = "alioth")]
+    let mut station =
+        crate::wifi_station::Station::new(platform.bootargs(), &mut app, web.as_mut());
+    #[cfg(feature = "alioth")]
+    let web_buffers = web
+        .is_some()
+        .then(|| free_before_web.saturating_sub(crate::board::heap::stats().free_bytes));
+    #[cfg(feature = "alioth")]
+    let report = |app: &App| {
+        if let Some(files) = &files {
+            if let Ok(mut files) = files.try_borrow_mut() {
+                files.measure();
+            }
+            let mut given = crate::memory_report::Given {
+                ram: platform.info.ram_total_bytes,
+                platform: Default::default(),
+                weights: app.stats().weight_bytes,
+                kv_cache: app.stats().kv_cache_bytes,
+                scratch: app.stats().scratch_bytes,
+                web_buffers,
+            };
+            MemorySource::fill_memory(&memory, &mut given.platform);
+            crate::memory_report::print(platform.bootargs(), files, &given);
+        }
+    };
+    #[cfg(feature = "alioth")]
+    report(&app);
     #[cfg(feature = "alioth")]
     let mut prompt_lines = 0u32;
     #[cfg(feature = "alioth")]
     let mut idle_loop = IdleLoop::default();
+    #[cfg(feature = "alioth")]
+    let mut sample_due_ns = 0u64;
+    let has_bootarg = |arg: &str| {
+        platform
+            .bootargs()
+            .is_some_and(|args| args.split_whitespace().any(|a| a == arg))
+    };
+    let asked = |arg: &str| cfg!(feature = "alioth") && has_bootarg(arg);
+    let mut load_gaps: Option<Box<flight_recorder::Recorder>> = None;
+    let mut heat = HeatTracker::default();
+    // The longest turn since the health answer was last made, and when that is
+    // next due.
+    #[cfg(feature = "alioth")]
+    let (mut turn_max_ns, mut last_turn_ns, mut health_due_ns) = (0u64, None::<u64>, 0u64);
+    let mut idle = IdleGate::new(asked("bmllm.idle=on"));
+    #[cfg(feature = "alioth")]
+    if idle.enabled() {
+        platform_alioth::platform::enable_brief_waits();
+    }
+    #[cfg(feature = "alioth")]
+    let mut usb_events_seen = 0u64;
+    let mut ending: Option<(SystemRequest, Ending)> = None;
+    let mut screen_level = app.screen_level();
+    #[cfg(feature = "apps")]
+    let apps =
+        has_bootarg("bmllm.apps=on").then(|| crate::apps::launcher(Box::new(RawStoreHost { dtb })));
+    #[cfg(not(feature = "apps"))]
+    let apps = None;
+    let mut guest = crate::guest::Host::new(&mut app, apps, has_bootarg("bmllm.apps_trace=on"));
+    println!(
+        "BMLLM: TUI POWER idle={}",
+        if idle.enabled() { "on" } else { "off" }
+    );
+    #[cfg(feature = "tune")]
+    let mut tune =
+        crate::tune::Tune::new(platform.bootargs(), info, &mut app, platform.clock.now_ns());
     loop {
         let now = platform.clock.now_ns();
+        #[cfg(feature = "alioth")]
+        {
+            platform_alioth::failsafe::served(flight_recorder::Service::MainLoop);
+            platform_alioth::failsafe::turned();
+            if now >= sample_due_ns {
+                sample_due_ns = now + 1_000_000_000;
+                record_sample(platform);
+                platform_alioth::spmi::poll();
+            }
+            platform_alioth::spmi::buttons::poll(&mut |button| {
+                use platform_alioth::spmi::buttons::Button;
+                app.wake_screen(now);
+                if let Some(voice) = voice.as_mut().filter(|_| button != Button::Power) {
+                    voice.press(&mut app, button == Button::VolumeUp);
+                }
+                if button == Button::VolumeDown {
+                    app.on_action(UiAction::Cancel);
+                }
+            });
+        }
         #[cfg(feature = "alioth")]
         idle_loop.turn(
             now,
             app.is_generating() || last_bench_status.starts_with("running"),
         );
+        match (&load_gaps, app.is_loading()) {
+            (None, true) => {
+                let gaps = Box::new(flight_recorder::Recorder::new());
+                gaps.start();
+                gaps.served(flight_recorder::Service::MainLoop, now / 1_000);
+                load_gaps = Some(gaps);
+            }
+            (Some(gaps), loading) => {
+                gaps.served(flight_recorder::Service::MainLoop, now / 1_000);
+                if !loading {
+                    let longest = gaps
+                        .gap_us(flight_recorder::Service::MainLoop, now / 1_000)
+                        .map_or(0, |(longest, _)| longest);
+                    println!("BMLLM: TUI MODEL load_longest_turn_ms={}", longest / 1_000);
+                    load_gaps = None;
+                }
+            }
+            (None, false) => {}
+        }
+        // A benchmark's turn may be a whole run.
+        #[cfg(feature = "alioth")]
+        let _long = last_bench_status
+            .starts_with("running")
+            .then(platform_alioth::failsafe::long_step);
         guard.prepare(&mut app, now);
+        if let Some(state) = heat.update(guard.temp_mc, guard.guard.policy().max_millicelsius) {
+            println!(
+                "BMLLM: TUI HEAT state=\"{}\" temp_mc={:?}",
+                state.name(),
+                guard.temp_mc
+            );
+            app.set_heat(state);
+            #[cfg(feature = "alioth")]
+            platform_alioth::failsafe::note(flight_recorder::Kind::Heat, state as u32);
+        }
+        #[cfg(feature = "alioth")]
+        {
+            if let Some(last) = last_turn_ns.replace(now) {
+                turn_max_ns = turn_max_ns.max(now.saturating_sub(last));
+            }
+            if let Some(web) = web.as_mut().filter(|_| now >= health_due_ns) {
+                health_due_ns = now + 1_000_000_000;
+                let temp = guard
+                    .temp_mc
+                    .map_or_else(|| String::from("null"), |t| format!("{t}"));
+                let stats = app.stats();
+                let rate = stats
+                    .decode_tok_s
+                    .map_or_else(|| String::from("null"), |r| format!("{r:.2}"));
+                web.set_health(format!(
+                    "{{\"up_ms\":{},\"temp_mc\":{temp},\"heat\":\"{}\",\"turn_max_ms\":{},\"generating\":{},\"tokens\":{},\"decode_tok_s\":{rate}}}",
+                    now / 1_000_000,
+                    heat.state().name(),
+                    turn_max_ns / 1_000_000,
+                    app.is_generating(),
+                    stats.generated_tokens
+                ));
+                turn_max_ns = 0;
+            }
+        }
         // Poll every backend once per loop iteration: one engine step (one
         // decode token, or one 32-token prefill chunk) runs between polls, so
         // Cancel is seen within a step, never after a whole turn.
@@ -2624,7 +3013,11 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
         #[cfg(feature = "alioth")]
         {
             // A tap is two events.
-            inp.marked = if core::mem::take(&mut serial_seen) { 2 } else { 0 };
+            inp.marked = if core::mem::take(&mut serial_seen) {
+                2
+            } else {
+                0
+            };
             inp.pump(&mut serial, &mut router, &mut app, now);
             // Drain what the tick sampled. Redraw between taps, so that each
             // one meets the controls that are on the screen after the last.
@@ -2642,6 +3035,11 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
             }
             touch_log.print(now, router.taps());
             let mut say = |line: &str| println!("BMLLM: TUI {line}");
+            while let Some(talk) = serial.take_voice() {
+                if let Some(voice) = voice.as_mut() {
+                    voice.press(&mut app, talk);
+                }
+            }
             while let Some(command) = serial.take_transfer() {
                 transfer.handle(command, &mut app, &mut say);
             }
@@ -2650,6 +3048,12 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
             if counts != last_serial_counts {
                 last_serial_counts = counts;
                 if let Some((line, why)) = serial.take_error() {
+                    // A password half typed must not come back to the console.
+                    let line = if app.typing_secret() {
+                        "<hidden>".into()
+                    } else {
+                        line
+                    };
                     println!(
                         "BMLLM: TUI serial-input REJECT reason={} line={:?}",
                         why.as_str(),
@@ -2676,9 +3080,33 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
                 pending_input_ns = Some(t);
             }
         }
-        if let Some(req) = inp.system.or_else(|| app.take_system_request()) {
-            app.on_action(UiAction::Cancel);
-            handle_system_request(platform, req);
+        // A restart: stop, save, give files on their way a moment, and go. A
+        // second request does not wait.
+        let asked_now = inp.system.or_else(|| app.take_system_request());
+        if let Some(req) = asked_now.filter(|_| ending.is_none()) {
+            app.prepare_end();
+            ending = Some((req, Ending::new(now)));
+        }
+        if let Some((req, end)) = ending {
+            #[cfg(feature = "alioth")]
+            if let Some(voice) = voice.as_mut() {
+                voice.shutdown(&mut app);
+            }
+            #[cfg(feature = "alioth")]
+            let moving = transfer.is_sending() || web.as_ref().is_some_and(|w| w.transferring());
+            #[cfg(not(feature = "alioth"))]
+            let moving = false;
+            let again = asked_now.is_some() && !end.began_at(now);
+            if end.step(now, moving, again) == EndStep::Finish {
+                #[cfg(feature = "alioth")]
+                if let Some(station) = &mut station {
+                    station.off();
+                }
+                render_marked(&mut app, &mut fb, &mut mid, now);
+                handle_system_request(platform, req);
+                ending = None;
+                app.end_failed("restart is not available here");
+            }
         }
         router.tick(&mut app, now);
         if gen_before_input && !app.is_generating() {
@@ -2751,6 +3179,9 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
                 if !guard.between_layers() {
                     return StepSignal::Abort;
                 }
+                // A long step that moves is not a stalled loop.
+                #[cfg(feature = "alioth")]
+                platform_alioth::failsafe::turned();
                 let start = clock.now_ns();
                 if mid.due(start) {
                     // A short turn for input: read, mark, leave for the loop.
@@ -2790,6 +3221,9 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
                             web.poll(start);
                             early_stop |= web.stop_asked();
                         }
+                        if let Some(station) = &mut station {
+                            station.poll(start);
+                        }
                     }
                     #[cfg(not(feature = "alioth"))]
                     {
@@ -2819,6 +3253,19 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
                         }
                     }
                     mid.polled(start, clock.now_ns());
+                }
+                #[cfg(feature = "alioth")]
+                if let Some(voice) = voice.as_mut() {
+                    voice.between();
+                    // Otherwise the presses are the main loop's, as always.
+                    if voice.busy() {
+                        platform_alioth::spmi::buttons::poll(&mut |button| {
+                            use platform_alioth::spmi::buttons::Button;
+                            if button != Button::Power {
+                                early_stop |= voice.interrupt(button == Button::VolumeUp);
+                            }
+                        });
+                    }
                 }
                 if early_stop {
                     return StepSignal::Stop;
@@ -2876,15 +3323,33 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
         }
         guard.after_step(&mut app, platform.clock.now_ns());
         #[cfg(feature = "alioth")]
+        if let Some(files) = &files {
+            files.borrow_mut().poll(clock.now_ns() / 1_000_000);
+        }
+        #[cfg(feature = "alioth")]
         if let Some(web) = &mut web {
             web.serve(&mut app, &|| clock.now_ns());
+        }
+        #[cfg(feature = "alioth")]
+        if let Some(station) = &mut station {
+            station.turn(&mut app, web.as_mut(), clock.now_ns());
+        }
+        #[cfg(feature = "alioth")]
+        if let Some(voice) = voice.as_mut() {
+            voice.turn(&mut app);
         }
         // A step the GPU failed ends the reply; the loop, and input, go on.
         #[cfg(feature = "alioth-gpu-infer")]
         if was_computing && !app.is_generating() {
+            #[cfg(feature = "alioth-gpu-infer")]
+            crate::gpu_mode::print_trace();
             // Not by the backend's name: a GPU that is off gives the CPU's.
             if let Some(why) = crate::gpu_mode::fault_in_use() {
-                println!("BMLLM: TUI GPU fault hung={} why={}", crate::gpu_mode::hung(), why);
+                println!(
+                    "BMLLM: TUI GPU fault hung={} why={}",
+                    crate::gpu_mode::hung(),
+                    why
+                );
                 app.note_reply_end(if crate::gpu_mode::hung() {
                     "(the GPU hung; the phone is resetting)"
                 } else {
@@ -2919,7 +3384,21 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
         }
         last_ui_ns = Some(ui_ns);
         let render_start = platform.clock.now_ns();
+        #[cfg(feature = "tune")]
+        if let Some(tune) = &mut tune {
+            tune.command(&mut app);
+        }
+        guest.turn(
+            &mut app,
+            &mut router,
+            &mut mid,
+            &mut fb,
+            render_start,
+            guard.temp_mc,
+        );
         render_marked(&mut app, &mut fb, &mut mid, render_start);
+        #[cfg(feature = "alioth")]
+        platform_alioth::failsafe::served(flight_recorder::Service::Display);
         let render_end = platform.clock.now_ns();
         let render_ns = render_end.saturating_sub(render_start);
         #[cfg(feature = "alioth")]
@@ -2931,6 +3410,8 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
         let presents = app.last_present_count();
         #[cfg(feature = "alioth")]
         if serial.take_status_request() {
+            record_sample(platform);
+            platform_alioth::failsafe::report();
             println!(
                 "BMLLM: TUI STATUS screen={} width={} height={} model={:?}",
                 app.screen().as_str(),
@@ -2962,6 +3443,17 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
             if let Some(web) = &web {
                 web.print_address();
             }
+            #[cfg(feature = "alioth")]
+            report(&app);
+            let (waits, waited_ns) = idle.totals();
+            println!(
+                "BMLLM: TUI POWER idle={} waits={} waited_ms={} up_ms={} screen={}",
+                if idle.enabled() { "on" } else { "off" },
+                waits,
+                waited_ns / 1_000_000,
+                now / 1_000_000,
+                app.screen_level().as_str()
+            );
             println!("BMLLM: TUI STATUS END");
         }
         perf.present_calls += presents as u64;
@@ -3074,7 +3566,63 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
             println!("BMLLM: TUI STORAGE {}", app.storage_debug_status());
             last_storage_epoch = storage_epoch;
         }
-        core::hint::spin_loop();
+        if app.screen_level() != screen_level {
+            screen_level = app.screen_level();
+            println!("BMLLM: TUI POWER screen={}", screen_level.as_str());
+        }
+        // Nothing computes, moves or has come in: wait a few milliseconds. The
+        // timer tick on core 0 serves the watchdog, USB and touch as before.
+        #[cfg(feature = "alioth")]
+        let traffic = {
+            // Also what the tick itself took from the computer.
+            let events = crate::board::usb::stats().map_or(0, |s| s.0);
+            let moved = core::mem::replace(&mut usb_events_seen, events) != events;
+            moved
+                || crate::board::touch::pending()
+                || transfer.is_sending()
+                || web.as_ref().is_some_and(|w| w.transferring())
+        };
+        #[cfg(not(feature = "alioth"))]
+        let traffic = false;
+        let busy =
+            traffic || inp.items > 0 || ending.is_some() || app.is_working() || guest.is_busy();
+        #[cfg(feature = "tune")]
+        if let Some(tune) = &mut tune {
+            // Not every USB event: the console's own lines are some too.
+            let now_ns = platform.clock.now_ns();
+            #[cfg(feature = "alioth")]
+            let traffic = {
+                let events = crate::board::usb::stats().map_or(0, |s| s.0);
+                tune.flows(now_ns, events)
+                    || crate::board::touch::pending()
+                    || transfer.is_sending()
+                    || web.as_ref().is_some_and(|w| w.transferring())
+            };
+            let busy =
+                traffic || inp.items > 0 || ending.is_some() || app.is_working() || guest.is_busy();
+            #[cfg(feature = "alioth")]
+            let busy = busy || voice.as_ref().is_some_and(|v| v.busy());
+            let turn = crate::tune::Turn {
+                now_ns,
+                busy,
+                downloading: traffic,
+                temp_mc: guard.temp_mc,
+                stop_mc: guard.guard.policy().max_millicelsius,
+            };
+            tune.turn(&mut app, &turn, &platform.clock);
+        }
+        if idle.turn(platform.clock.now_ns(), busy) {
+            #[cfg(feature = "alioth")]
+            {
+                let from = platform.clock.now_ns();
+                platform_alioth::platform::wait_briefly();
+                let waited = platform.clock.now_ns().saturating_sub(from);
+                idle.waited(waited);
+                flight_recorder::RECORDER.idled(waited / 1_000);
+            }
+        } else {
+            core::hint::spin_loop();
+        }
     }
 }
 
@@ -3087,6 +3635,21 @@ impl ByteSource for UsbBytes {
     fn read_byte(&mut self) -> Option<u8> {
         crate::board::read_byte()
     }
+}
+
+/// The temperature and the heap, for the flight record.
+#[cfg(feature = "alioth")]
+fn record_sample(platform: &KernelPlatform) {
+    use flight_recorder::RECORDER;
+    if let Some(mc) = platform.thermal.and_then(|t| t.read_millicelsius()) {
+        platform_alioth::failsafe::served(flight_recorder::Service::Thermal);
+        RECORDER.temperature_mc(mc);
+    }
+    let heap = crate::board::heap::stats();
+    RECORDER.heap(
+        heap.total_bytes.saturating_sub(heap.free_bytes) as u64,
+        heap.largest_free_block as u64,
+    );
 }
 
 /// Says in the log when the interface is slow while nothing is computed, and
@@ -3185,10 +3748,7 @@ impl InputBackend for VirtioBackend {
 
 /// Where and when `item` is a finger coming down or a key press. A key has no
 /// place: it is marked at the bottom of the screen.
-fn press_of(
-    item: tui::input::InputItem,
-    origin: InputOrigin,
-) -> Option<(u32, u32, Option<u64>)> {
+fn press_of(item: tui::input::InputItem, origin: InputOrigin) -> Option<(u32, u32, Option<u64>)> {
     match item {
         tui::input::InputItem::Event(platform_api::InputEvent::Touch {
             phase: platform_api::TouchPhase::Down,
@@ -3205,7 +3765,15 @@ fn press_of(
 }
 
 /// Renders, with the marks of input read inside a step kept on top.
-fn render_marked(app: &mut App, fb: &mut dyn platform_api::Framebuffer, mid: &mut MidStep, now: u64) {
+fn render_marked(
+    app: &mut App,
+    fb: &mut dyn platform_api::Framebuffer,
+    mid: &mut MidStep,
+    now: u64,
+) {
+    if mid.is_covered() {
+        return;
+    }
     if mid.marks.is_empty() {
         app.render(fb);
     } else {
@@ -3267,10 +3835,14 @@ fn handle_system_request(platform: &KernelPlatform, req: SystemRequest) {
     let name = match req {
         SystemRequest::Reboot => "reboot",
         SystemRequest::RebootBootloader => "reboot bootloader",
+        SystemRequest::PowerOff => "power off",
     };
     println!("BMLLM: TUI system request: {}", name);
     #[cfg(feature = "alioth")]
     {
+        if req == SystemRequest::PowerOff {
+            platform.power_off();
+        }
         let _ = platform.serial_command(name);
     }
     #[cfg(not(feature = "alioth"))]
@@ -3320,7 +3892,14 @@ impl GenGuard {
 
     fn sample(&self) -> Result<i32, SensorError> {
         match self.sensor.and_then(ThermalSensor::read_millicelsius) {
-            Some(t) => Ok(t),
+            Some(t) => {
+                #[cfg(feature = "alioth")]
+                {
+                    platform_alioth::failsafe::served(flight_recorder::Service::Thermal);
+                    flight_recorder::RECORDER.temperature_mc(t);
+                }
+                Ok(t)
+            }
             None => Err(SensorError::Unavailable),
         }
     }

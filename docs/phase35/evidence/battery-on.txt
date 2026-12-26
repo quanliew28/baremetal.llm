@@ -1,0 +1,13 @@
+# bmllm.battery=on, image e2, cable in, battery full
+BMLLM: battery percent=100 uv=4401111 ua=2441 charger=Done usb=true dc=false full_mah=n/a(NotSet) cycles=n/a(NotSet) left_min=n/a(Missing)
+BMLLM: battery percent=100 uv=4401111 ua=3417 charger=Done usb=true dc=false full_mah=n/a(NotSet) cycles=n/a(NotSet) left_min=n/a(Missing)
+BMLLM: battery percent=100 uv=4401600 ua=-976 charger=Done usb=true dc=false full_mah=n/a(NotSet) cycles=n/a(NotSet) left_min=n/a(Missing)
+BMLLM: battery percent=100 uv=4401600 ua=1464 charger=Done usb=true dc=false full_mah=n/a(NotSet) cycles=n/a(NotSet) left_min=n/a(Missing)
+BMLLM: battery percent=100 uv=4401600 ua=1953 charger=Done usb=true dc=false full_mah=n/a(NotSet) cycles=n/a(NotSet) left_min=n/a(Missing)
+BMLLM: battery percent=100 uv=4401600 ua=2441 charger=Done usb=true dc=false full_mah=n/a(NotSet) cycles=n/a(NotSet) left_min=n/a(Missing)
+BMLLM: battery percent=100 uv=4401600 ua=3417 charger=Done usb=true dc=false full_mah=n/a(NotSet) cycles=n/a(NotSet) left_min=n/a(Missing)
+BMLLM: battery percent=100 uv=4401600 ua=3906 charger=Done usb=true dc=false full_mah=n/a(NotSet) cycles=n/a(NotSet) left_min=n/a(Missing)
+BMLLM: battery percent=100 uv=4401844 ua=1464 charger=Done usb=true dc=false full_mah=n/a(NotSet) cycles=n/a(NotSet) left_min=n/a(Missing)
+BMLLM: battery percent=100 uv=4401844 ua=2441 charger=Done usb=true dc=false full_mah=n/a(NotSet) cycles=n/a(NotSet) left_min=n/a(Missing)
+BMLLM: battery percent=100 uv=4402088 ua=2441 charger=Done usb=true dc=false full_mah=n/a(NotSet) cycles=n/a(NotSet) left_min=n/a(Missing)
+BMLLM: battery percent=100 uv=4402332 ua=2441 charger=Done usb=true dc=false full_mah=n/a(NotSet) cycles=n/a(NotSet) left_min=n/a(Missing)

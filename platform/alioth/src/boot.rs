@@ -297,7 +297,7 @@ pub fn boot(
         build_free_regions(&fdt.memory[..fdt.memory_count], &exclusions[..excl_count])?;
     let dma_pool = carve_dma_pool(
         &free_before[..free_before_count],
-        crate::usb::DMA_POOL_SIZE,
+        crate::usb::dma_pool_size(ufs_args),
         crate::usb::DMA_POOL_ALIGN,
     );
     if let Some(pool) = dma_pool {
@@ -427,6 +427,7 @@ pub fn boot(
                 pool.base,
                 pool.size,
                 crate::usb::net_requested(bootargs),
+                crate::usb::msc_mode(bootargs),
             ) {
                 Ok(()) => uart::print(format_args!(
                     "BMLLM: usb-acm: INIT OK (DWC3 device mode; reusing ABL clock/PHY state; test VID:PID 1209:0001)\n"
@@ -497,7 +498,7 @@ pub fn boot(
     } else {
         uart::print(format_args!(
             "BMLLM: alioth stage2 WARNING: no 0x{:x}-byte DMA pool available (USB disabled)\n",
-            crate::usb::DMA_POOL_SIZE
+            crate::usb::dma_pool_size(ufs_args)
         ));
     }
     for region in &free_regions[..free_count] {
@@ -622,6 +623,9 @@ pub fn boot(
     if let Some(name) = crate::ufs_dump::requested(fdt.bootargs.as_ref().map(|a| a.as_str())) {
         crate::ufs_dump::run(name);
     }
+    // Opt-in read-only battery telemetry (`bmllm.battery=probe|on`).
+    crate::spmi::configure(fdt.bootargs.as_ref().map(|a| a.as_str()));
+    crate::spmi::buttons::configure(fdt.bootargs.as_ref().map(|a| a.as_str()));
     // Opt-in GPU without Android (`bmllm.gpu=probe|start`).
     crate::gpu::configure(
         fdt.bootargs.as_ref().map(|a| a.as_str()),
@@ -630,7 +634,7 @@ pub fn boot(
     );
 
     let info = PlatformInfo {
-        device: "xiaomi-alioth",
+        device: platform_api::board::Board::Alioth.device_label(),
         boot_env: BootEnvironment::PhysicalBareMetal,
         cpu_features: features,
         cpu_count: online,

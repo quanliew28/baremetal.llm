@@ -28,15 +28,38 @@ static DIST_BASE: AtomicUsize = AtomicUsize::new(0);
 static REDIST_BASE: AtomicUsize = AtomicUsize::new(0);
 
 fn read32(addr: usize) -> u32 {
-    // SAFETY: `addr` is a GIC MMIO register address from the device tree,
-    // mapped as Device-nGnRE; volatile 32-bit access is required for MMIO.
-    unsafe { (addr as *const u32).read_volatile() }
+    #[cfg(target_arch = "aarch64")]
+    {
+        let value: u32;
+        // SAFETY: `addr` is a GIC MMIO register address from the device tree,
+        // mapped as Device-nGnRE. A plain load, as a hypervisor that traps the
+        // GIC cannot complete one with write-back.
+        unsafe {
+            core::arch::asm!("ldr {v:w}, [{a}]", v = out(reg) value, a = in(reg) addr,
+                options(nostack, preserves_flags));
+        }
+        value
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    // SAFETY: as above.
+    unsafe {
+        (addr as *const u32).read_volatile()
+    }
 }
 
 fn write32(addr: usize, value: u32) {
+    #[cfg(target_arch = "aarch64")]
     // SAFETY: as `read32`; writing a GIC MMIO register has the documented
     // side effect of configuring that register.
-    unsafe { (addr as *mut u32).write_volatile(value) };
+    unsafe {
+        core::arch::asm!("str {v:w}, [{a}]", v = in(reg) value, a = in(reg) addr,
+            options(nostack, preserves_flags));
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    // SAFETY: as above.
+    unsafe {
+        (addr as *mut u32).write_volatile(value)
+    };
 }
 
 fn write8(addr: usize, value: u8) {

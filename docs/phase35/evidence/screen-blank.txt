@@ -1,0 +1,8 @@
+== settings and screen 11:25:35
+rows at first 0 to 16
+rows after a swipe 1 to 17
+set    TUI POWER idle=on waits=10263 waited_ms=34721 up_ms=591626 screen=normal
+66 s   TUI POWER idle=on waits=23038 waited_ms=78033 up_ms=658883 screen=dim
+128 s  TUI POWER idle=on waits=47855 waited_ms=162302 up_ms=788140 screen=blank
+touch  TUI POWER idle=on waits=48121 waited_ms=163202 up_ms=790281 screen=normal
+off    TUI POWER idle=on waits=48926 waited_ms=165934 up_ms=796440 screen=normal

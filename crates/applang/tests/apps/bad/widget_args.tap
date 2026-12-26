@@ -1,0 +1,4 @@
+# expect: 4 wrong-arguments an argument of `button` is missing
+app "A"
+view:
+    button("C")

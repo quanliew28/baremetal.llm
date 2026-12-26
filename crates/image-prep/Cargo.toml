@@ -1,0 +1,12 @@
+[package]
+name = "image-prep"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Pictures on their way to a model: colours, orientation, cropping, sizes"
+
+[dependencies]
+
+[lints]
+workspace = true

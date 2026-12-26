@@ -133,7 +133,14 @@ fn cuts_workers_cancel_and_model_switches_give_the_same_scores() {
         max_bytes: u64::MAX,
         kv_type,
     };
-    for kv in [KvType::F32, KvType::F16] {
+    // The register kernel is a second rounding of f16 K/V: the same promise
+    // holds in it. The switch is global; only this test here runs attention.
+    for (kv, gemm) in [
+        (KvType::F32, false),
+        (KvType::F16, false),
+        (KvType::F16, true),
+    ] {
+        backend_aarch64::set_gemm_attention(gemm);
         // One token at a time on one thread.
         let want: Vec<Vec<u32>> = models
             .iter()
@@ -162,7 +169,10 @@ fn cuts_workers_cancel_and_model_switches_give_the_same_scores() {
                     s.reset();
                     let prompt = tokens(model);
                     let got = prefill(s, &prompt, cut, &backend, &pool);
-                    assert!(got == want[i], "{name} {kv:?} workers={workers} cut={cut}");
+                    assert!(
+                        got == want[i],
+                        "{name} {kv:?} gemm={gemm} workers={workers} cut={cut}"
+                    );
                 }
             }
             for (i, (name, model)) in models.iter().enumerate() {
@@ -182,11 +192,12 @@ fn cuts_workers_cancel_and_model_switches_give_the_same_scores() {
                     let got = prefill(s, &prompt, 29, &backend, &pool);
                     assert!(
                         got == want[i],
-                        "{name} {kv:?} workers={workers} stop={stop}"
+                        "{name} {kv:?} gemm={gemm} workers={workers} stop={stop}"
                     );
                 }
             }
-            eprintln!("OK {kv:?} workers={workers}");
+            eprintln!("OK {kv:?} gemm={gemm} workers={workers}");
         }
     }
+    backend_aarch64::set_gemm_attention(false);
 }

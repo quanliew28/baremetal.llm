@@ -24,6 +24,7 @@
 
 use core::fmt;
 use core::ptr;
+use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
 /// Reserved ramoops/pstore RAM region reported by Android on this unit.
 pub const RAMOOPS_BASE: u64 = 0xB000_0000;
@@ -39,6 +40,31 @@ pub struct Header {
     pub sig: u32,
     pub start: u32,
     pub size: u32,
+}
+
+/// What starts a line of the flight record.
+const RECORD: &[u8] = b"BMLLM: REC ";
+/// Bytes of the last start's record that are kept.
+const KEPT: usize = 2048;
+static LAST: [AtomicU8; KEPT] = [const { AtomicU8::new(0) }; KEPT];
+static LAST_LEN: AtomicUsize = AtomicUsize::new(0);
+
+/// The newest lines of the flight record that the last start left in the
+/// console zone, if any: they are there only if the memory kept them over the
+/// reset and nothing else (Android) ran in between.
+pub fn last_boot(mut line: impl FnMut(&str)) {
+    let len = LAST_LEN.load(Ordering::Acquire);
+    let mut text = [0u8; KEPT];
+    for (to, from) in text.iter_mut().zip(&LAST) {
+        *to = from.load(Ordering::Relaxed);
+    }
+    for part in text[..len].split(|&b| b == b'\n') {
+        if let Ok(part) = core::str::from_utf8(part) {
+            if !part.is_empty() {
+                line(part);
+            }
+        }
+    }
 }
 
 /// Encodes the 12-byte Linux `persistent_ram_buffer` header (pure function).
@@ -232,10 +258,67 @@ impl RamoopsLog {
     /// stage-2 run that resets the phone leaves its own log for the next
     /// Android boot's `/sys/fs/pstore/console-ramoops-0`.
     pub fn open_fresh(&mut self) {
+        self.keep_record();
         self.length = 0;
         self.writable = true;
         self.write_header();
         self.flush(0, HEADER_SIZE);
+    }
+
+    fn read_byte(&self, at: usize) -> u8 {
+        // SAFETY: callers stay inside the zone of the constructor's contract.
+        unsafe { ptr::read_volatile((self.base + HEADER_SIZE + at) as *const u8) }
+    }
+
+    /// Copies the last record lines of the old log to ordinary memory, the
+    /// newest that fit.
+    fn keep_record(&self) {
+        let Some(header) = self.read_header() else {
+            return;
+        };
+        if header.start != 0 || header.size > self.capacity {
+            return;
+        }
+        let size = header.size as usize;
+        let starts = |at: usize| {
+            at + RECORD.len() <= size
+                && (at == 0 || self.read_byte(at - 1) == b'\n')
+                && RECORD
+                    .iter()
+                    .enumerate()
+                    .all(|(i, &b)| self.read_byte(at + i) == b)
+        };
+        let end = |at: usize| {
+            (at..size)
+                .find(|&i| self.read_byte(i) == b'\n')
+                .map_or(size, |i| i + 1)
+        };
+        // Backwards, until the buffer is full.
+        let mut room = KEPT;
+        let mut first = size;
+        for at in (0..size).rev() {
+            if starts(at) {
+                let len = end(at) - at;
+                if len > room {
+                    break;
+                }
+                room -= len;
+                first = at;
+            }
+        }
+        let mut len = 0;
+        let mut at = first;
+        while at < size {
+            let next = end(at);
+            if starts(at) && len + next - at <= KEPT {
+                for i in at..next {
+                    LAST[len].store(self.read_byte(i), Ordering::Relaxed);
+                    len += 1;
+                }
+            }
+            at = next;
+        }
+        LAST_LEN.store(len, Ordering::Release);
     }
 
     fn write_bytes(&mut self, offset: usize, bytes: &[u8]) {
@@ -278,7 +361,9 @@ impl RamoopsLog {
         self.write_bytes(HEADER_SIZE + start, &text.as_bytes()[..take]);
         self.length += take as u32;
         self.write_header();
-        self.flush(0, HEADER_SIZE + self.length as usize);
+        // Only what changed: the whole log grows to 2 MiB.
+        self.flush(HEADER_SIZE + start, take);
+        self.flush(0, HEADER_SIZE);
     }
 
     /// The log region is a valid `fmt::Write` target.
@@ -296,7 +381,10 @@ impl RamoopsLog {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
+    use std::string::String;
 
     #[repr(align(16))]
     struct Buf([u8; 128]);
@@ -375,6 +463,20 @@ mod tests {
         let mut bad_start = bytes;
         bad_start[4..8].copy_from_slice(&1u32.to_le_bytes());
         assert!(decode_header(&bad_start).is_none());
+    }
+
+    #[test]
+    fn a_new_log_keeps_the_record_lines_of_the_old_one() {
+        let mut backing = Buf([0u8; 128]);
+        // SAFETY: test-only local buffer is valid writable memory for 128 B.
+        let mut log = unsafe { RamoopsLog::new(backing.0.as_mut_ptr() as usize, 128) }.unwrap();
+        log.open_fresh();
+        log.write_str("BMLLM: REC a\nother\nsay BMLLM: REC no\nBMLLM: REC b\n");
+        log.open_fresh();
+        let mut got = String::new();
+        last_boot(|line| got = got.clone() + line + "|");
+        assert_eq!(got, "BMLLM: REC a|BMLLM: REC b|");
+        assert_eq!(log.length(), 0);
     }
 
     #[test]

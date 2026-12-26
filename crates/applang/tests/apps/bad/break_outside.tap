@@ -1,0 +1,7 @@
+# expect: 7 not-allowed belong in a loop
+app "A"
+view:
+    button("x", go)
+
+on go():
+    break

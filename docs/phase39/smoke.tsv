@@ -1,0 +1,3 @@
+PASS	original	0	crates		2 replies, 0 refused, 73 tokens, 10.6 s	- original expect state tally 0 / tap Pack / expect state tally 6
+FAIL	original	0	lift	trusted test "lift": step 2: the view does not show "2"	3 replies, 1 refused, 88 tokens, 14.3 s	- original expect state lift 3 / tap Up / expect state lift 2
+PASS	original	0	fuel		2 replies, 0 refused, 68 tokens, 9.7 s	- original expect state fuel 90 / tap Drive / expect state fuel 83

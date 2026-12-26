@@ -11,217 +11,12 @@ use model_format::{Gguf, Limits};
 use platform_api::{Clock, CpuFeatures, InlinePool, WorkerPool};
 use tokenizer::Tokenizer;
 use tui::engine::{
-    CancelOutcome, ChatTokens, CoreEngine, Engine, EngineStep, ReconfigError, ReconfigOutcome,
-    PREFILL_CHUNK_TOKENS,
+    CancelOutcome, ChatTokens, CoreEngine, Engine, EngineError, EngineStep, FinishReason,
+    ReconfigError, ReconfigOutcome, NO_SUCH_TURN, PREFILL_CHUNK_TOKENS,
 };
 
-// ------------------------------------------------------------- synthetic model
-
-fn push_str(out: &mut Vec<u8>, s: &str) {
-    out.extend_from_slice(&(s.len() as u64).to_le_bytes());
-    out.extend_from_slice(s.as_bytes());
-}
-fn kv_header(out: &mut Vec<u8>, key: &str, ty: u32) {
-    push_str(out, key);
-    out.extend_from_slice(&ty.to_le_bytes());
-}
-fn kv_str(out: &mut Vec<u8>, key: &str, val: &str) {
-    kv_header(out, key, 8);
-    push_str(out, val);
-}
-fn kv_u32(out: &mut Vec<u8>, key: &str, val: u32) {
-    kv_header(out, key, 4);
-    out.extend_from_slice(&val.to_le_bytes());
-}
-fn kv_f32(out: &mut Vec<u8>, key: &str, val: f32) {
-    kv_header(out, key, 6);
-    out.extend_from_slice(&val.to_le_bytes());
-}
-fn kv_bool(out: &mut Vec<u8>, key: &str, val: bool) {
-    kv_header(out, key, 7);
-    out.push(val as u8);
-}
-fn kv_str_array(out: &mut Vec<u8>, key: &str, vals: &[String]) {
-    kv_header(out, key, 9);
-    out.extend_from_slice(&8u32.to_le_bytes());
-    out.extend_from_slice(&(vals.len() as u64).to_le_bytes());
-    for v in vals {
-        push_str(out, v);
-    }
-}
-fn kv_f32_array(out: &mut Vec<u8>, key: &str, vals: &[f32]) {
-    kv_header(out, key, 9);
-    out.extend_from_slice(&6u32.to_le_bytes());
-    out.extend_from_slice(&(vals.len() as u64).to_le_bytes());
-    for v in vals {
-        out.extend_from_slice(&v.to_le_bytes());
-    }
-}
-fn kv_i32_array(out: &mut Vec<u8>, key: &str, vals: &[i32]) {
-    kv_header(out, key, 9);
-    out.extend_from_slice(&5u32.to_le_bytes());
-    out.extend_from_slice(&(vals.len() as u64).to_le_bytes());
-    for v in vals {
-        out.extend_from_slice(&v.to_le_bytes());
-    }
-}
-
-fn tiny_gguf() -> Vec<u8> {
-    tiny_gguf_with_context(128)
-}
-
-fn tiny_gguf_with_context(context: u32) -> Vec<u8> {
-    let mut toks: Vec<String> = [
-        "a",
-        "<s>",
-        "</s>",
-        "\u{2581}",
-        "\u{2581}h",
-        "\u{2581}he",
-        "\u{2581}hel",
-        "\u{2581}hell",
-        "\u{2581}hello",
-    ]
-    .iter()
-    .map(|s| String::from(*s))
-    .collect();
-    let mut kinds = vec![1i32, 3, 3, 1, 1, 1, 1, 1, 1];
-    let mut scores = vec![0.0f32, 0.0, 0.0, -1.0, -2.0, -2.0, -2.0, -2.0, -1.5];
-    for b in 0..=255u16 {
-        toks.push(format!("<0x{:02X}>", b));
-        kinds.push(6);
-        scores.push(0.0);
-    }
-    let vocab = toks.len();
-
-    let mut kv = Vec::new();
-    kv_str(&mut kv, "general.architecture", "llama");
-    kv_str(&mut kv, "tokenizer.ggml.model", "llama");
-    kv_str_array(&mut kv, "tokenizer.ggml.tokens", &toks);
-    kv_f32_array(&mut kv, "tokenizer.ggml.scores", &scores);
-    kv_i32_array(&mut kv, "tokenizer.ggml.token_type", &kinds);
-    kv_u32(&mut kv, "tokenizer.ggml.bos_token_id", 1);
-    kv_u32(&mut kv, "tokenizer.ggml.eos_token_id", 2);
-    kv_u32(&mut kv, "tokenizer.ggml.unknown_token_id", 0);
-    kv_bool(&mut kv, "tokenizer.ggml.add_bos_token", false);
-    kv_u32(&mut kv, "llama.embedding_length", 2);
-    kv_u32(&mut kv, "llama.feed_forward_length", 4);
-    kv_u32(&mut kv, "llama.block_count", 1);
-    kv_u32(&mut kv, "llama.attention.head_count", 1);
-    kv_u32(&mut kv, "llama.attention.head_count_kv", 1);
-    kv_u32(&mut kv, "llama.context_length", context);
-    kv_f32(&mut kv, "llama.attention.layer_norm_rms_epsilon", 1e-5);
-    kv_u32(&mut kv, "llama.rope.dimension_count", 2);
-
-    struct T {
-        name: &'static str,
-        dims: [u64; 2],
-        n_dims: u32,
-        fill: f32,
-    }
-    let tensors = [
-        T {
-            name: "token_embd.weight",
-            dims: [2, vocab as u64],
-            n_dims: 2,
-            fill: 0.02,
-        },
-        T {
-            name: "output_norm.weight",
-            dims: [2, 0],
-            n_dims: 1,
-            fill: 1.0,
-        },
-        T {
-            name: "blk.0.attn_norm.weight",
-            dims: [2, 0],
-            n_dims: 1,
-            fill: 1.0,
-        },
-        T {
-            name: "blk.0.attn_q.weight",
-            dims: [2, 2],
-            n_dims: 2,
-            fill: 0.03,
-        },
-        T {
-            name: "blk.0.attn_k.weight",
-            dims: [2, 2],
-            n_dims: 2,
-            fill: 0.03,
-        },
-        T {
-            name: "blk.0.attn_v.weight",
-            dims: [2, 2],
-            n_dims: 2,
-            fill: 0.03,
-        },
-        T {
-            name: "blk.0.attn_output.weight",
-            dims: [2, 2],
-            n_dims: 2,
-            fill: 0.03,
-        },
-        T {
-            name: "blk.0.ffn_norm.weight",
-            dims: [2, 0],
-            n_dims: 1,
-            fill: 1.0,
-        },
-        T {
-            name: "blk.0.ffn_gate.weight",
-            dims: [2, 4],
-            n_dims: 2,
-            fill: 0.03,
-        },
-        T {
-            name: "blk.0.ffn_up.weight",
-            dims: [2, 4],
-            n_dims: 2,
-            fill: 0.03,
-        },
-        T {
-            name: "blk.0.ffn_down.weight",
-            dims: [4, 2],
-            n_dims: 2,
-            fill: 0.03,
-        },
-    ];
-
-    let mut out = Vec::new();
-    out.extend_from_slice(b"GGUF");
-    out.extend_from_slice(&3u32.to_le_bytes());
-    out.extend_from_slice(&(tensors.len() as u64).to_le_bytes());
-    out.extend_from_slice(&17u64.to_le_bytes());
-    out.extend_from_slice(&kv);
-
-    let mut offset = 0u64;
-    let mut sizes = Vec::new();
-    for t in &tensors {
-        push_str(&mut out, t.name);
-        out.extend_from_slice(&t.n_dims.to_le_bytes());
-        for d in t.dims.iter().take(t.n_dims as usize) {
-            out.extend_from_slice(&d.to_le_bytes());
-        }
-        out.extend_from_slice(&0u32.to_le_bytes());
-        out.extend_from_slice(&offset.to_le_bytes());
-        let elems: u64 = t.dims.iter().take(t.n_dims as usize).product();
-        let bytes = elems * 4;
-        sizes.push((elems, bytes, t.fill));
-        offset = (offset + bytes).next_multiple_of(32);
-    }
-    while out.len() % 32 != 0 {
-        out.push(0);
-    }
-    for (elems, bytes, fill) in sizes {
-        for _ in 0..elems {
-            out.extend_from_slice(&fill.to_le_bytes());
-        }
-        let pad = (bytes as usize).next_multiple_of(32) - bytes as usize;
-        out.extend(std::iter::repeat_n(0u8, pad));
-    }
-    out
-}
+mod common;
+use common::tiny::{tiny_gguf, tiny_gguf_with_context};
 
 struct Fixture {
     model: &'static Model<'static>,
@@ -1224,7 +1019,7 @@ fn stop_between_layers_keeps_the_partial_reply_on_real_models() {
 
 // ------------------------------------------------ Phase 27: validation
 
-use tui::engine::{EngineError, StepSignal};
+use tui::engine::StepSignal;
 
 /// Steps until the turn ends one way or another.
 fn drive(engine: &mut CoreEngine<TestClock>) -> Result<(), EngineError> {
@@ -1362,6 +1157,132 @@ fn a_restored_chat_replies_like_an_uninterrupted_one() {
     other.start("hello", 0).unwrap();
     drive(&mut other).unwrap();
     assert_eq!(other.history_tokens(), want);
+}
+
+/// Leaves the open chat as the app does.
+fn leave(engine: &mut CoreEngine<TestClock>) -> ChatTokens {
+    let saved = engine.chat_tokens().unwrap();
+    engine.park_chat();
+    engine.reset();
+    saved
+}
+
+fn reply(engine: &mut CoreEngine<TestClock>, prompt: &str) {
+    engine.start(prompt, 0).unwrap();
+    drive(engine).unwrap();
+}
+
+/// Going back to a chat reads none of it again and changes no token.
+#[test]
+fn a_parked_chat_goes_on_as_if_it_was_never_left() {
+    let fx = fixture();
+    let mut straight = engine_with(&fx, &POOL4, 128, 6, u64::MAX);
+    reply(&mut straight, "hello hello");
+    reply(&mut straight, "hello");
+    let want = straight.history_tokens().to_vec();
+
+    let mut engine = engine_with(&fx, &POOL4, 128, 6, u64::MAX);
+    reply(&mut engine, "hello hello");
+    let plain = engine.stats().engine_memory_bytes.unwrap();
+    let first = leave(&mut engine);
+    assert!(engine.stats().engine_memory_bytes.unwrap() > plain);
+    assert_eq!(engine.stats().context_used, 0);
+    reply(&mut engine, "something else");
+    let second = leave(&mut engine);
+    engine.restore_chat(&first).unwrap();
+    assert_eq!(engine.stats().context_used, first.generated.len());
+    assert_eq!(engine.chat_tokens().as_ref(), Some(&first));
+    // A stopped prompt leaves it where it was.
+    engine.start("hello", 0).unwrap();
+    engine.step_signalled(2, &mut || StepSignal::Stop);
+    engine.cancel();
+    assert_eq!(engine.chat_tokens().as_ref(), Some(&first));
+    assert_eq!(engine.stats().context_used, first.generated.len());
+    reply(&mut engine, "hello");
+    assert_eq!(engine.history_tokens(), want);
+    // The other one is there too.
+    leave(&mut engine);
+    engine.restore_chat(&second).unwrap();
+    assert_eq!(engine.stats().context_used, second.generated.len());
+}
+
+/// A chat never gets the state of one that is not its own beginning.
+#[test]
+fn a_parked_chat_is_not_given_to_another() {
+    let fx = fixture();
+    let mut engine = engine_with(&fx, &POOL4, 128, 6, u64::MAX);
+    reply(&mut engine, "hello hello");
+    let saved = leave(&mut engine);
+    let mut last_differs = saved.clone();
+    *last_differs.generated.last_mut().unwrap() ^= 1;
+    let mut shorter = saved.clone();
+    shorter.generated.pop();
+    for other in [&last_differs, &shorter] {
+        engine.restore_chat(other).unwrap();
+        assert_eq!(engine.stats().context_used, 0);
+    }
+    // One that goes on from it does.
+    let mut longer = saved.clone();
+    longer.generated.push(0);
+    engine.restore_chat(&longer).unwrap();
+    assert_eq!(engine.stats().context_used, saved.generated.len());
+    assert_eq!(engine.chat_tokens().as_ref(), Some(&longer));
+}
+
+#[test]
+fn parked_chats_are_few_and_go_when_told() {
+    let fx = fixture();
+    let mut engine = engine_with(&fx, &POOL4, 128, 6, u64::MAX);
+    let plain = engine.stats().engine_memory_bytes;
+    let mut chats = Vec::new();
+    for prompt in ["a", "hello a", "a hello a"] {
+        reply(&mut engine, prompt);
+        chats.push(leave(&mut engine));
+    }
+    // The oldest was dropped.
+    let held = chats.iter().map(|chat| {
+        engine.restore_chat(chat).unwrap();
+        engine.stats().context_used
+    });
+    let held: Vec<usize> = held.collect();
+    let all: Vec<usize> = chats.iter().map(|chat| chat.generated.len()).collect();
+    assert_eq!(held, [0, all[1], all[2]]);
+
+    // The three ways to drop them; clearing a chat keeps none.
+    for way in 0..4 {
+        engine.reset();
+        reply(&mut engine, "hello");
+        let chat = engine.chat_tokens().unwrap();
+        if way < 3 {
+            engine.park_chat();
+        }
+        engine.reset();
+        match way {
+            0 => engine.forget_chats(),
+            1 => {
+                engine.lend_memory(true);
+                engine.lend_memory(false);
+            }
+            2 => {
+                let mut config = engine.config().unwrap();
+                config.context_len = 96;
+                engine.reconfigure(&config).unwrap();
+                config.context_len = 128;
+                engine.reconfigure(&config).unwrap();
+            }
+            _ => {}
+        }
+        assert_eq!(engine.stats().engine_memory_bytes, plain, "way {way}");
+        engine.restore_chat(&chat).unwrap();
+        assert_eq!(engine.stats().context_used, 0, "way {way}");
+    }
+
+    // Not where memory is short.
+    let mut engine = engine_with(&fx, &POOL4, 128, 6, u64::MAX).with_largest_free_block_fn(|| 10);
+    reply(&mut engine, "hello");
+    let chat = leave(&mut engine);
+    engine.restore_chat(&chat).unwrap();
+    assert_eq!(engine.stats().context_used, 0);
 }
 
 #[test]
@@ -1541,4 +1462,53 @@ fn a_step_that_loses_the_backend_ends_the_turn_and_the_next_one_works() {
         drive(&mut engine).unwrap();
         assert_eq!(engine.history_tokens(), want, "after {good_steps} steps");
     }
+}
+
+#[test]
+fn another_programs_chat_and_why_a_reply_ends() {
+    let fx = fixture_with_context(512);
+    let refused = Err(EngineError::StartFailed(NO_SUCH_TURN));
+    // A model without a template takes a message, and no turns.
+    let mut raw = engine_with(&fx, &INLINE, 64, 4, u64::MAX);
+    assert_eq!(raw.start_messages(Some("s"), &[], "hi", 0), refused);
+    assert_eq!(raw.start_messages(None, &[("a", "b")], "hi", 0), refused);
+    assert_eq!(raw.prompt_tokens(), None);
+    raw.start_messages(None, &[], "hi", 0).unwrap();
+    assert_eq!(raw.finish_reason(), None);
+    drive_to_done(&mut raw);
+    assert_eq!(raw.finish_reason(), Some(FinishReason::Length));
+    // Only an empty conversation can be begun.
+    assert_eq!(
+        raw.start_messages(None, &[], "hi", 0),
+        Err(EngineError::Busy)
+    );
+    assert_eq!(raw.start_raw("hi", 0), Err(EngineError::Busy));
+    raw.reset();
+    assert_eq!(raw.finish_reason(), None);
+
+    let mut chat =
+        engine_with(&fx, &INLINE, 256, 4, u64::MAX).with_template_override(Some("<|im_start|>"));
+    let bytes = |text: &str| text.len();
+    chat.start_raw("hi", 0).unwrap();
+    drive_to_done(&mut chat);
+    let plain = chat.prompt_tokens().unwrap();
+    chat.reset();
+    chat.start_messages(Some("s"), &[("a", "b")], "hi", 0)
+        .unwrap();
+    drive_to_done(&mut chat);
+    let whole = chat.prompt_tokens().unwrap();
+    // No markers for plain text; a system turn and an exchange otherwise.
+    assert!(plain <= bytes("hi") + 1, "{plain}");
+    assert!(
+        whole > plain + bytes("system\nuser\nassistant\n"),
+        "{whole}"
+    );
+    chat.reset();
+    assert_eq!(
+        chat.start_messages(None, &[], &"long ".repeat(80), 0),
+        Err(EngineError::ContextExhausted)
+    );
+    chat.start_messages(None, &[], "hi", 0).unwrap();
+    chat.cancel();
+    assert_eq!(chat.finish_reason(), None);
 }

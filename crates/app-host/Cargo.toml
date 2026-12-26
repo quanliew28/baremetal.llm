@@ -1,0 +1,20 @@
+[package]
+name = "app-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Keeps, runs, tests, replaces and improves the phone's own apps"
+
+[dependencies]
+agent = { path = "../agent" }
+applang = { path = "../applang" }
+persist.workspace = true
+storage-api = { path = "../storage-api" }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+block-device = { path = "../block-device" }
+fs-exfat = { path = "../fs-exfat", features = ["image-builder"] }

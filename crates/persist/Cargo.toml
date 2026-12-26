@@ -8,5 +8,11 @@ license.workspace = true
 storage-api = { path = "../storage-api" }
 inference-core.workspace = true
 
+[dev-dependencies]
+block-device = { path = "../block-device" }
+fs-exfat = { path = "../fs-exfat", features = ["image-builder"] }
+fs-fat32 = { path = "../fs-fat32" }
+mkdisk = { path = "../../tools/mkdisk" }
+
 [lints]
 workspace = true

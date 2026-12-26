@@ -5,6 +5,13 @@
 # shuts down. Boot 2 uses the same disk image and asserts the persisted model
 # selection and conversation were restored by the kernel/TUI.
 #
+# A third boot puts another file under the same path: it must be refused as
+# the saved model, and the embedded one used.
+#
+# Then on an exFAT disk (bmllm.disk.write=): a chat and a setting are saved,
+# QEMU is killed in the middle of a later save, and the next boots come back
+# with the saved chat and setting, first read-only and then after the repair.
+#
 # EMULATED (QEMU virt TCG; not physical hardware). Never touches a real disk.
 # usage: tools/qemu-tui-persist.sh
 set -euo pipefail
@@ -46,7 +53,11 @@ case "$img" in
     *) img_abs="$root/$img" ;;
 esac
 
-python3 - "$img_abs" "$image" "$work" "$root" "$sum" <<'PY'
+exfat="$work/exfat.raw"
+tools/mkdisk.sh "$exfat" --fs exfat --size-mib 64 >/dev/null
+
+BMLLM_DISK_MODEL_FILE="$disk_model" python3 - "$img_abs" "$image" "$work" "$root" "$sum" "$exfat" <<'PY'
+import hashlib
 import json
 import os
 import re
@@ -57,7 +68,8 @@ import sys
 import tempfile
 import time
 
-img, image, work, root, disk_sha = sys.argv[1:6]
+img, image, work, root, disk_sha, exfat = sys.argv[1:7]
+disk_model = os.environ["BMLLM_DISK_MODEL_FILE"]
 W, H = 1024, 768
 serial_lines = []
 summary = {"schema": "phase17-tui-persist-scenario-v1", "evidence": "Emulated (QEMU virt, TCG; not physical hardware)", "boots": []}
@@ -70,7 +82,7 @@ def sanitize(value):
     return value
 
 
-def qemu_cmd(serial_path, qmp_path):
+def qemu_cmd(serial_path, qmp_path, disk=None, extra="", drive=""):
     return [
         "qemu-system-aarch64",
         "-M", "virt,gic-version=3",
@@ -82,10 +94,10 @@ def qemu_cmd(serial_path, qmp_path):
         "-global", "virtio-mmio.force-legacy=false",
         "-device", "virtio-keyboard-device",
         "-device", "virtio-tablet-device",
-        "-drive", f"if=none,file={image},format=raw,id=d0",
+        "-drive", f"if=none,file={disk or image},format=raw,id=d0{drive}",
         "-device", "virtio-blk-device,drive=d0",
         "-kernel", img,
-        "-append", f"bmllm.mode=tui bmllm.thermal=allow-nosensor bmllm.fb={W}x{H}",
+        "-append", f"bmllm.mode=tui bmllm.thermal=allow-nosensor bmllm.fb={W}x{H} {extra}",
         "-serial", f"file:{serial_path}",
         "-qmp", f"unix:{qmp_path},server=on,wait=off",
         "-monitor", "none",
@@ -93,12 +105,12 @@ def qemu_cmd(serial_path, qmp_path):
 
 
 class Boot:
-    def __init__(self, boot_index, timeout=180.0):
+    def __init__(self, boot_index, timeout=180.0, **qemu):
         self.boot_index = boot_index
         self.tmp = tempfile.mkdtemp(prefix=f"bmllm-tui-persist-boot{boot_index}-")
         self.serial_path = os.path.join(work, f"boot{boot_index}-serial.log")
         self.qmp_path = os.path.join(self.tmp, "qmp.sock")
-        self.cmd = qemu_cmd(self.serial_path, self.qmp_path)
+        self.cmd = qemu_cmd(self.serial_path, self.qmp_path, **qemu)
         self.qemu = subprocess.Popen(
             self.cmd,
             stdin=subprocess.DEVNULL,
@@ -314,6 +326,123 @@ class Boot:
                 self.qemu.kill()
 
 
+def turn(boot, text):
+    boot.tap_hit("nav_chat")
+    boot.wait_sub("BMLLM: TUI screen=chat", 15.0)
+    boot.wait_hit("chat_send")
+    time.sleep(0.2)
+    mark = len(boot.lines)
+    for key in [*text, "ret"]:
+        boot.qmp_cmd("send-key", {"keys": [{"type": "qcode", "data": key}]})
+        time.sleep(0.2)
+    return mark
+
+
+def dirty():
+    with open(exfat, "rb") as f:
+        return f.read(512)[106] & 2 != 0
+
+
+def exfat_boot(index, write, drive=""):
+    boot = Boot(index, disk=exfat, extra=f"bmllm.disk.write={write}", drive=drive)
+    others.append(boot)
+    boot.wait_sub("BMLLM: TUI HOME RENDERED", 180.0)
+    return boot, boot.wait_prefix("BMLLM: TUI RESTORE ", 30.0)
+
+
+def expect(line, *needles):
+    for needle in needles:
+        if needle not in line:
+            raise RuntimeError(f"missing {needle!r}: {line}")
+
+
+def keep_log(boot):
+    boot.pump(0.1)
+    with open(os.path.join(work, f"boot{boot.boot_index}-serial.log"), "wb") as f:
+        f.write(boot.serial_log)
+
+
+def adjust(boot, row, *keys):
+    """Walks to a settings row, which may be below the screen, and changes it."""
+    for key in ["home", *["down"] * row, *keys]:
+        boot.qmp_cmd("send-key", {"keys": [{"type": "qcode", "data": key}]})
+        time.sleep(0.2)
+    time.sleep(0.6)
+
+
+def finish(boot):
+    time.sleep(1.5)
+    keep_log(boot)
+    boot.close()
+    if dirty():
+        raise RuntimeError(f"boot {boot.boot_index} left the disk dirty")
+
+
+def exfat_pass():
+    # 3: change the theme and the reply length, chat, shut down.
+    boot, restore = exfat_boot(3, "exfat")
+    expect(restore, "storage=present", "turns=0", "theme=Phosphor Green")
+    boot.tap_hit("nav_config")
+    boot.wait_sub("BMLLM: TUI screen=config", 15.0)
+    adjust(boot, 5, "left", "left")
+    adjust(boot, 8, "right")
+    time.sleep(1.0)
+    mark = turn(boot, "hi")
+    boot.wait_prefix("BMLLM: TUI CHAT state=idle", 180.0, start=mark)
+    finish(boot)
+
+    # 4: writes are slowed to one a second, and QEMU is killed inside a save.
+    boot, restore = exfat_boot(4, "exfat", ",throttling.iops-write=1")
+    expect(restore, "storage=present", "turns=2")
+    if "theme=Phosphor Green" in restore:
+        raise RuntimeError(f"the theme was not saved: {restore}")
+    theme = restore[restore.index("theme="):]
+    turn(boot, "yo")
+    deadline = time.time() + 120.0
+    while not dirty():
+        if time.time() > deadline:
+            raise RuntimeError("no save started")
+        time.sleep(0.02)
+    time.sleep(float(os.environ.get("BMLLM_KILL_AFTER", "1.5")))
+    boot.qemu.kill()
+    boot.qemu.wait()
+    keep_log(boot)
+    if not dirty():
+        raise RuntimeError("QEMU was not killed inside a save")
+
+    # 5: repair not asked for: read-only, and all that was saved is there.
+    boot, restore = exfat_boot(5, "exfat")
+    expect(restore, "storage=present", theme)
+    # The kill left the chat before the new message, or with it: never part.
+    turns = int(re.search(r"turns=(\d+)", restore).group(1))
+    if turns not in (2, 3):
+        raise RuntimeError(f"neither the old chat nor the new one: {restore}")
+    boot.wait_sub("BMLLM: DISK exFAT not writable", 10.0)
+    boot.wait_sub("read_only=true", 10.0)
+    if any("DISK exFAT repaired" in line for line in boot.lines):
+        raise RuntimeError("repaired without being asked")
+    keep_log(boot)
+    boot.close()
+    if not dirty():
+        raise RuntimeError("a boot without exfat-repair changed the dirty mark")
+
+    # 6: asked for: repaired, the same chat and setting, and it saves again.
+    boot, restore = exfat_boot(6, "exfat-repair")
+    expect(restore, "storage=present", f"turns={turns} ", theme)
+    repaired = boot.wait_sub("BMLLM: DISK exFAT repaired", 10.0)
+    mark = turn(boot, "ok")
+    boot.wait_prefix("BMLLM: TUI CHAT state=idle", 180.0, start=mark)
+    finish(boot)
+
+    # 7: the turn saved after the repair is there.
+    boot, after = exfat_boot(7, "exfat")
+    expect(after, "storage=present", f"turns={turns + 2} ", theme)
+    finish(boot)
+    for line in (repaired, restore, after):
+        print(line)
+
+
+others = []
 boot1 = None
 boot2 = None
 try:
@@ -331,9 +460,7 @@ try:
     # bounded in this TCG scenario; the setting is persisted too.
     boot1.tap_hit("nav_config")
     boot1.wait_sub("BMLLM: TUI screen=config", 15.0)
-    for _ in range(2):
-        boot1.tap_hit("config_adjust_5_-1")
-        time.sleep(0.15)
+    adjust(boot1, 5, "left", "left")
     boot1.tap_hit("nav_system")
     boot1.wait_sub("BMLLM: TUI screen=system", 15.0)
     boot1.tap_hit("system_models")
@@ -361,14 +488,7 @@ try:
     boot1.screendump("models-selected")
 
     # Chat one short turn with the selected disk model.
-    boot1.tap_hit("nav_chat")
-    boot1.wait_sub("BMLLM: TUI screen=chat", 15.0)
-    boot1.wait_keycaps()
-    boot1.wait_hit("chat_send")
-    time.sleep(0.2)
-    mark = len(boot1.lines)
-    boot1.type_text("hi")
-    boot1.key("ENTER")
+    mark = turn(boot1, "hi")
     idle_line = boot1.wait_prefix("BMLLM: TUI CHAT state=idle", 180.0, start=mark)
     boot1.screendump("chat-disk-model")
     turn1 = {"idle": idle_line, "restore": restore1, "boot": bootline1, "list": list_line, "inspect": inspect_line, "verify": verify_line, "select": select_line}
@@ -418,6 +538,44 @@ try:
         f.write(boot2.serial_log)
     boot2.close()
 
+    # ---------------- boot 8: another file under the saved model's path ------
+    # One weight byte differs and the sidecar is rewritten to match, so only
+    # the saved choice can tell that this is not the model that was chosen.
+    with open(disk_model, "rb") as f:
+        model = bytearray(f.read())
+    with open(image, "rb") as f:
+        raw = bytearray(f.read())
+    at = raw.find(bytes(model[:65536]))
+    assert at >= 0 and raw.count(disk_sha.encode()) >= 1
+    last = len(model) - 1
+    assert raw[at + last] == model[last], "the model is not in one piece"
+    model[last] ^= 1
+    raw[at + last] = model[last]
+    other_sha = hashlib.sha256(model).hexdigest()
+    raw = raw.replace(disk_sha.encode(), other_sha.encode(), 1)
+    with open(image, "wb") as f:
+        f.write(raw)
+    boot8 = Boot(8)
+    others.append(boot8)
+    boot8.wait_sub("BMLLM: TUI HOME RENDERED", 180.0)
+    listed = boot8.wait_prefix("BMLLM: MODEL CATALOGUE path=models/smollm2.gguf ", 10.0)
+    expect(listed, "state=Present", "checksum=Matched")
+    changed = boot8.wait_sub("model file changed since it was last used: models/smollm2.gguf", 30.0)
+    bootline8 = boot8.wait_prefix("BMLLM: TUI MODEL boot ", 30.0)
+    expect(bootline8, "via=fallback", "source=embedded")
+    boot8.tap_hit("nav_chat")
+    boot8.wait_sub("BMLLM: TUI screen=chat", 15.0)
+    boot8.wait_keycaps()
+    boot8.key("HIDE")
+    time.sleep(0.8)
+    boot8.screendump("changed-model-warning")
+    keep_log(boot8)
+    boot8.close()
+    print(listed)
+    print(changed)
+
+    exfat_pass()
+
     with open(os.path.join(work, "summary.json"), "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2)
         f.write("\n")
@@ -426,7 +584,7 @@ try:
     print(f"boot2 {restore2}")
     print(bootline2)
 except Exception:
-    for i, b in enumerate((boot1, boot2), start=1):
+    for b in (boot1, boot2, *others):
         if b is not None:
             try:
                 with open(os.path.join(work, f"boot{b.boot_index}-serial-failure.log"), "wb") as f:
@@ -439,7 +597,7 @@ except Exception:
                 pass
     raise
 finally:
-    for b in (boot1, boot2):
+    for b in (boot1, boot2, *others):
         if b is not None:
             try:
                 b.close()

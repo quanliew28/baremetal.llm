@@ -1,0 +1,13 @@
+[package]
+name = "phone-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "The phone's microphone and loudspeaker: SoundWire, WCD938x, the LPASS macros, CS35L41"
+
+[dependencies]
+pcm = { path = "../../crates/pcm" }
+
+[lints]
+workspace = true

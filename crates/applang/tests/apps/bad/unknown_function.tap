@@ -1,0 +1,4 @@
+# expect: 4 unknown-name write len(value)
+app "A"
+view:
+    text(length("abc"))

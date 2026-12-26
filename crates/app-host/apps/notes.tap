@@ -1,0 +1,59 @@
+app "Notes"
+uses storage
+
+state draft = ""
+state notes = []
+state picked = -1
+
+view:
+    input(draft, hint="write a note")
+    if picked < 0:
+        button("Add", keep, color="accent")
+    else:
+        row:
+            button("Save", keep, color="accent")
+            button("Delete", delete, color="bad")
+            button("Cancel", cancel)
+    if len(notes) == 0:
+        text("No notes yet. Write one above and press Add.", color="dim")
+    else:
+        text(str(len(notes)) + " kept. Touch one to change it.", size="small", color="dim")
+        list(notes, pick)
+
+on keep():
+    if draft == "":
+        return
+    if picked < 0:
+        if len(notes) < 100:
+            notes = [draft] + notes
+    else:
+        notes[picked] = draft
+    draft = ""
+    picked = -1
+
+on pick(note):
+    index = 0
+    for each in notes:
+        if each == note:
+            picked = index
+            draft = note
+            break
+        index += 1
+
+on delete():
+    if picked >= 0:
+        notes = remove(notes, picked)
+    draft = ""
+    picked = -1
+
+on cancel():
+    draft = ""
+    picked = -1
+
+test "adds and deletes":
+    enter(draft, "milk")
+    tap("Add")
+    expect("milk" in notes)
+    tap("milk")
+    tap("Delete")
+    expect(len(notes) == 0)

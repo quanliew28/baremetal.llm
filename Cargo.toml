@@ -2,9 +2,24 @@
 resolver = "2"
 members = [
     "crates/platform-api",
+    "crates/flight-recorder",
+    "crates/battery-telemetry",
     "crates/touch-transform",
     "crates/usb-acm",
     "crates/web-chat",
+    "crates/wlan",
+    "crates/file-share",
+    "crates/net-http",
+    "crates/net-download",
+    "crates/net-fetch",
+    "crates/net-tls",
+    "crates/lpass-dsp",
+    "crates/openai-api",
+    "crates/agent",
+    "crates/app-host",
+    "crates/applang",
+    "crates/pcm",
+    "crates/image-prep",
     "crates/worker-sync",
     "crates/spin-mutex",
     "crates/compute",
@@ -25,6 +40,9 @@ members = [
     "tools/benchcmp",
     "tools/mkdisk",
     "drivers/input",
+    "drivers/audio",
+    "drivers/camera",
+    "drivers/qca6390",
     "drivers/sm8250",
     "drivers/adreno",
     "crates/block-device",
@@ -102,4 +120,10 @@ panic = "abort"
 
 # The parser tests are exhaustive (every bit, 200 000 mutations).
 [profile.test.package.adreno-package]
+opt-level = 3
+
+# Tens of thousands of random runs and damaged sources.
+[profile.test.package.agent]
+opt-level = 3
+[profile.test.package.applang]
 opt-level = 3

@@ -17,9 +17,18 @@ path = "src/main.rs"
 default = []
 # QEMU-virt default board (no feature): embedded model support.
 embed-model = ["platform-qemu-virt/embed-model"]
+# The final binary supplies a full-screen program (`bmllm_guest_factory`),
+# opened by its command in the chat. Off: there is no such command.
+guest = []
+# The apps' launcher (`/apps`), shown with `bmllm.apps=on`. Off: nothing of it
+# is in the image.
+apps = ["tui/apps"]
+# Tunes the writing workers while nobody uses the device, with
+# `bmllm.tune=idle`. Off: nothing of it is in the image.
+tune = ["tui/tune", "dep:exec-planner"]
 # alioth board build: kernel package for POCO F3 (SM8250) with embedded model.
 # Default image: stage-1 paint boot only (stage 2 off).
-alioth = ["platform-alioth/embed-model", "dep:web-chat"]
+alioth = ["platform-alioth/embed-model", "dep:web-chat", "dep:file-share", "dep:net-fetch", "dep:net-tls", "dep:phone-audio", "dep:lpass-dsp", "dep:wlan"]
 # alioth with stage 2 forced on at compile time (default OFF; opt-in only).
 alioth-stage2 = ["alioth", "platform-alioth/stage2"]
 # alioth stage 2 plus PSCI CPU_ON secondaries over SMC (default OFF).
@@ -28,6 +37,12 @@ alioth-smp = ["alioth-stage2", "platform-alioth/smp"]
 alioth-gpu-start = ["alioth", "platform-alioth/gpu-start"]
 # The same with the owner's firmware from BMLLM_GPU_FW inside. Never publish it.
 alioth-gpu-start-fw = ["alioth-gpu-start", "platform-alioth/gpu-fw-embedded"]
+# The audio DSP's firmware from BMLLM_ADSP_FW inside. Never publish it.
+alioth-adsp-fw = ["alioth", "platform-alioth/adsp-fw-embedded"]
+# The Wi-Fi chip's firmware from BMLLM_WIFI_FW inside. Never publish it.
+alioth-wifi-fw = ["alioth", "platform-alioth/wifi-fw-embedded"]
+# The camera tables from BMLLM_CAM_TABLES inside. Never publish it.
+alioth-cam-tables = ["alioth", "platform-alioth/cam-tables-embedded"]
 # After the start, check our GPU kernels against their test vectors.
 alioth-gpu-suite = ["alioth-gpu-start", "platform-alioth/gpu-suite"]
 
@@ -44,10 +59,18 @@ gpu-offload = { path = "../crates/gpu-offload", default-features = false, option
 gpu-runner = { path = "../crates/gpu-runner", features = ["alloc"], optional = true }
 split-load = { path = "../crates/split-load", optional = true }
 spin-mutex = { path = "../crates/spin-mutex", optional = true }
+file-share = { path = "../crates/file-share", optional = true }
 web-chat = { path = "../crates/web-chat", optional = true }
+net-fetch = { path = "../crates/net-fetch", optional = true }
+net-tls = { path = "../crates/net-tls", optional = true }
+phone-audio = { path = "../drivers/audio", optional = true }
+lpass-dsp = { path = "../crates/lpass-dsp", optional = true }
+wlan = { path = "../crates/wlan", optional = true }
+exec-planner = { path = "../crates/exec-planner", optional = true }
 platform-api = { path = "../crates/platform-api" }
 platform-qemu-virt = { path = "../platform/qemu-virt" }
 platform-alioth = { path = "../platform/alioth" }
+flight-recorder = { path = "../crates/flight-recorder" }
 benchmark = { path = "../crates/benchmark" }
 compute = { path = "../crates/compute" }
 backend-scalar = { path = "../backends/scalar" }
@@ -65,6 +88,7 @@ input-drivers = { path = "../drivers/input" }
 block-device = { path = "../crates/block-device" }
 fs-fat32 = { path = "../crates/fs-fat32" }
 fs-mount = { path = "../crates/fs-mount" }
+persist = { path = "../crates/persist" }
 
 [lints.rust]
 # Older versions of Clippy do not know every lint named below.

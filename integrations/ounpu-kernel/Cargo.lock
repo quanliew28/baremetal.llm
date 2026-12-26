@@ -31,6 +31,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "battery-telemetry"
+version = "0.1.0"
+
+[[package]]
 name = "benchmark"
 version = "0.1.0"
 dependencies = [
@@ -56,12 +60,14 @@ dependencies = [
  "block-device",
  "compute",
  "fb-drivers",
+ "flight-recorder",
  "fs-fat32",
  "fs-mount",
  "inference-core",
  "input-drivers",
  "model-format",
  "model-store",
+ "persist",
  "platform-alioth",
  "platform-api",
  "platform-qemu-virt",
@@ -98,6 +104,19 @@ version = "0.1.0"
 dependencies = [
  "platform-api",
 ]
+
+[[package]]
+name = "file-share"
+version = "0.1.0"
+dependencies = [
+ "block-device",
+ "fs-mount",
+ "storage-api",
+]
+
+[[package]]
+name = "flight-recorder"
+version = "0.1.0"
 
 [[package]]
 name = "fs-exfat"
@@ -167,9 +186,17 @@ version = "0.1.0"
 dependencies = [
  "benchmark",
  "compute",
+ "file-share",
  "model-format",
  "platform-api",
  "storage-api",
+]
+
+[[package]]
+name = "openai-api"
+version = "0.1.0"
+dependencies = [
+ "file-share",
 ]
 
 [[package]]
@@ -225,9 +252,11 @@ name = "platform-alioth"
 version = "0.1.0"
 dependencies = [
  "adreno",
+ "battery-telemetry",
  "benchmark",
  "block-device",
  "device-memory",
+ "flight-recorder",
  "fs-fat32",
  "fs-mount",
  "gpt",
@@ -303,6 +332,7 @@ dependencies = [
  "compute",
  "inference-core",
  "model-format",
+ "openai-api",
  "persist",
  "platform-api",
  "storage-api",
@@ -314,6 +344,9 @@ dependencies = [
 [[package]]
 name = "usb-acm"
 version = "0.1.0"
+dependencies = [
+ "block-device",
+]
 
 [[package]]
 name = "worker-sync"

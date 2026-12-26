@@ -1,0 +1,13 @@
+[package]
+name = "camera"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "The POCO F3's own cameras: power, CSI, IFE-lite, and RAW10 to RGB"
+
+[dependencies]
+image-prep = { path = "../../crates/image-prep" }
+
+[lints]
+workspace = true

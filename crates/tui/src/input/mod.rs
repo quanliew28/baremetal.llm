@@ -61,6 +61,10 @@ pub enum UiAction {
     Cancel,
     /// Hide or show the on-screen keyboard (additive phase 14 action).
     ToggleKeyboard,
+    /// The chat screen's camera (serial `camera open|take|close`).
+    CameraOpen,
+    CameraTake,
+    CameraClose,
 }
 
 /// One rendered key of the virtual keyboard.

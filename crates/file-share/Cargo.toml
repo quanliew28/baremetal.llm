@@ -1,0 +1,18 @@
+[package]
+name = "file-share"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Files shared with a computer over USB: volumes, transfers and who may write"
+
+[dependencies]
+block-device = { path = "../block-device" }
+fs-mount = { path = "../fs-mount" }
+storage-api = { path = "../storage-api" }
+
+[dev-dependencies]
+fs-exfat = { path = "../fs-exfat", features = ["image-builder"] }
+
+[lints]
+workspace = true

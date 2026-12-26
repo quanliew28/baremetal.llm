@@ -12,12 +12,13 @@ use crate::descriptors::{
     DT_OTHER_SPEED_CONFIGURATION, DT_STRING, LANGID_EN_US, NET_COMM_INTERFACE, NET_DATA_INTERFACE,
     NET_IN, NET_NOTIFY, NET_OUT,
 };
+use crate::descriptors::{DISK_IN, DISK_OUT};
 use crate::event::DeviceEventKind;
 use crate::setup::{Recipient, RequestType, SetupPacket};
 
 /// Maximum reply/rep data size for a control IN transfer (the largest
-/// descriptor we return is the 154-byte configuration descriptor with the
-/// network function; strings are smaller).
+/// descriptor we return is the 177-byte configuration descriptor with the
+/// network and the disk; strings are smaller).
 pub const MAX_REPLY: usize = 256;
 
 /// CDC line-coding structure (7 bytes on the wire).
@@ -103,6 +104,12 @@ pub enum SetupOutcome {
     /// The host started (`true`) or stopped the network, then 2-stage status
     /// IN.
     SetNetwork(bool),
+    /// Bulk-Only Mass Storage Reset: the transport starts over. Halts and data
+    /// toggles stay as they are. Then 2-stage status IN.
+    ResetStorage,
+    /// SET_INTERFACE on the disk: clear its halts and data toggles, then
+    /// 2-stage status IN.
+    SetStorageInterface,
 }
 
 /// What the hardware layer should do after a data/status-stage completion.
@@ -141,6 +148,8 @@ pub struct ControlPipe {
     address: u8,
     /// Setting 1 of the network's data interface is chosen.
     network_on: bool,
+    /// The disk's OUT and IN endpoints are halted.
+    disk_halted: [bool; 2],
     phase: Phase,
     out_request: OutRequest,
     reply: [u8; MAX_REPLY],
@@ -162,6 +171,7 @@ impl ControlPipe {
             configured: 0,
             address: 0,
             network_on: false,
+            disk_halted: [false; 2],
             phase: Phase::Setup,
             out_request: OutRequest::None,
             reply: [0u8; MAX_REPLY],
@@ -189,6 +199,12 @@ impl ControlPipe {
     /// Device address set by the most recent `SET_ADDRESS`.
     pub fn address(&self) -> u8 {
         self.address
+    }
+
+    /// The driver stalled a disk endpoint; GET_STATUS says so until the halt
+    /// is cleared.
+    pub fn disk_halted(&mut self, input: bool) {
+        self.disk_halted[usize::from(input)] = true;
     }
 
     /// Reply bytes for a `DataIn { len }` outcome.
@@ -292,7 +308,10 @@ impl ControlPipe {
         {
             return self.stall();
         }
-        self.reply[0] = 0;
+        self.reply[0] = match self.disk_endpoint(setup.w_index) {
+            Some(input) => u8::from(self.disk_halted[input]),
+            None => 0,
+        };
         self.reply[1] = 0;
         self.finish_in(2, 2)
     }
@@ -306,6 +325,9 @@ impl ControlPipe {
             || !self.has_endpoint(setup.w_index)
         {
             return self.stall();
+        }
+        if let Some(input) = self.disk_endpoint(setup.w_index) {
+            self.disk_halted[input] = false;
         }
         self.clear_transfer();
         self.phase = Phase::StatusIn;
@@ -395,6 +417,7 @@ impl ControlPipe {
         let value = setup.w_value as u8;
         self.configured = value;
         self.network_on = false;
+        self.disk_halted = [false; 2];
         if value == 0 {
             self.control_line = ControlLineState::default();
         }
@@ -432,6 +455,10 @@ impl ControlPipe {
             self.network_on = setup.w_value == 1;
             return SetupOutcome::SetNetwork(self.network_on);
         }
+        if self.is_disk_interface(setup.w_index) {
+            self.disk_halted = [false; 2];
+            return SetupOutcome::SetStorageInterface;
+        }
         SetupOutcome::StatusIn
     }
 
@@ -440,9 +467,43 @@ impl ControlPipe {
         let net = [NET_OUT, NET_IN, NET_NOTIFY].map(u16::from);
         matches!(index, 0x00 | 0x80 | 0x02 | 0x82 | 0x81)
             || (self.descriptors.network.is_some() && net.contains(&index))
+            || self.disk_endpoint(index).is_some()
+    }
+
+    /// 0 for the disk's OUT endpoint and 1 for its IN endpoint.
+    fn disk_endpoint(&self, index: u16) -> Option<usize> {
+        if !self.descriptors.storage {
+            None
+        } else if index == u16::from(DISK_OUT) {
+            Some(0)
+        } else if index == u16::from(DISK_IN) {
+            Some(1)
+        } else {
+            None
+        }
+    }
+
+    fn is_disk_interface(&self, index: u16) -> bool {
+        self.descriptors
+            .storage_interface()
+            .is_some_and(|n| index == u16::from(n))
     }
 
     fn handle_class(&mut self, setup: SetupPacket) -> SetupOutcome {
+        // Bulk-Only Transport: GET_MAX_LUN and the reset, to the disk only.
+        if setup.recipient() == Recipient::Interface && self.is_disk_interface(setup.w_index) {
+            return match (setup.bm_request_type, setup.b_request, setup.w_length) {
+                (0xa1, 0xfe, 1) if setup.w_value == 0 && self.configured != 0 => {
+                    self.reply[0] = 0;
+                    self.finish_in(1, 1)
+                }
+                (0x21, 0xff, 0) if setup.w_value == 0 && self.configured != 0 => {
+                    self.phase = Phase::StatusIn;
+                    SetupOutcome::ResetStorage
+                }
+                _ => self.stall(),
+            };
+        }
         // SET_ETHERNET_PACKET_FILTER: all frames go to the stack, which
         // drops what is not for it.
         if self.descriptors.network.is_some()
@@ -567,6 +628,7 @@ impl ControlPipe {
         self.address = 0;
         self.configured = 0;
         self.network_on = false;
+        self.disk_halted = [false; 2];
         self.control_line = ControlLineState::default();
     }
 
@@ -874,6 +936,74 @@ mod tests {
             SetupOutcome::DataIn { len: 1 }
         );
         assert_eq!(pipe.reply(), &[0]);
+    }
+
+    #[test]
+    fn disk_requests_use_the_interface_number_of_the_layout() {
+        let serial = Descriptors::test_device().with_storage();
+        let all = serial.with_network("02424D4C4C01");
+        for (desc, itf, len) in [(serial, 2, 98), (all, 4, 177)] {
+            let mut pipe = ControlPipe::new(desc);
+            assert_eq!(
+                pipe.on_setup(&setup(0x80, 6, 0x0200, 0, 255)),
+                SetupOutcome::DataIn { len }
+            );
+            let max_lun = setup(0xa1, 0xfe, 0, itf, 1);
+            let reset = setup(0x21, 0xff, 0, itf, 0);
+            // Not before the device is configured.
+            assert_eq!(pipe.on_setup(&max_lun), SetupOutcome::Stall);
+            pipe.on_setup(&setup(0, 9, 1, 0, 0));
+            assert_eq!(pipe.on_setup(&max_lun), SetupOutcome::DataIn { len: 1 });
+            assert_eq!(pipe.reply(), &[0]);
+            assert_eq!(pipe.on_setup(&reset), SetupOutcome::ResetStorage);
+            // Another interface, a value, or a length is not the disk's.
+            for bytes in [
+                setup(0x21, 0xff, 0, itf - 1, 0),
+                setup(0x21, 0xff, 1, itf, 0),
+                setup(0xa1, 0xfe, 0, itf, 2),
+                setup(0x01, 11, 1, itf, 0),
+                setup(0x01, 11, 0, itf + 1, 0),
+            ] {
+                assert_eq!(pipe.on_setup(&bytes), SetupOutcome::Stall);
+            }
+            assert_eq!(
+                pipe.on_setup(&setup(0x01, 11, 0, itf, 0)),
+                SetupOutcome::SetStorageInterface
+            );
+            assert_eq!(
+                pipe.on_setup(&setup(0x81, 10, 0, itf, 1)),
+                SetupOutcome::DataIn { len: 1 }
+            );
+            assert_eq!(pipe.reply(), &[0]);
+        }
+    }
+
+    #[test]
+    fn disk_endpoint_halts_are_reported_until_cleared() {
+        let mut pipe = ControlPipe::new(Descriptors::test_device().with_storage());
+        pipe.on_setup(&setup(0, 9, 1, 0, 0));
+        let status = |pipe: &mut ControlPipe, ep| {
+            assert_eq!(
+                pipe.on_setup(&setup(0x82, 0, 0, ep, 2)),
+                SetupOutcome::DataIn { len: 2 }
+            );
+            pipe.reply()[0]
+        };
+        pipe.disk_halted(true);
+        assert_eq!((status(&mut pipe, 0x05), status(&mut pipe, 0x85)), (0, 1));
+        assert_eq!(
+            pipe.on_setup(&setup(0x02, 1, 0, 0x85, 0)),
+            SetupOutcome::ClearEndpointHalt(0x85)
+        );
+        assert_eq!(status(&mut pipe, 0x85), 0);
+        pipe.disk_halted(false);
+        pipe.bus_reset();
+        assert_eq!(status(&mut pipe, 0x05), 0);
+        // The network's old place for the disk is not an endpoint here.
+        assert_eq!(
+            pipe.on_setup(&setup(0x02, 1, 0, 0x83, 0)),
+            SetupOutcome::Stall
+        );
     }
 
     #[test]

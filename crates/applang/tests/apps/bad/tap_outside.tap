@@ -1,0 +1,6 @@
+# expect: 6 not-allowed only in a test
+app "A"
+view:
+    button("x", go)
+on go():
+    tap("x")

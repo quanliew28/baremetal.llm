@@ -153,6 +153,133 @@ pub fn user_turn_tokens(
     out
 }
 
+/// What SmolLM2's template says for the system when the chat does not.
+pub const SMOLLM_SYSTEM: &str =
+    "You are a helpful AI assistant named SmolLM, trained by Hugging Face";
+
+/// The system text the model's own template adds to a chat without one.
+pub fn default_system(template_str: Option<&str>) -> Option<&'static str> {
+    template_str
+        .is_some_and(|s| s.contains(SMOLLM_SYSTEM))
+        .then_some(SMOLLM_SYSTEM)
+}
+
+/// Whether the template can say who the system is.
+pub fn has_system_turn(tpl: ChatTemplate, template_str: Option<&str>) -> bool {
+    match tpl {
+        ChatTemplate::Raw => false,
+        ChatTemplate::ChatMl | ChatTemplate::Lfm3 => true,
+        ChatTemplate::Zephyr => template_str.is_some_and(|s| s.contains("<|system|>")),
+    }
+}
+
+/// One ChatML message, closed.
+fn chatml_message(tok: &Tokenizer, role: &str, text: &str, out: &mut Vec<u32>) {
+    push_special(tok, "<|im_start|>", out);
+    encode_text(tok, role, false, out);
+    encode_text(tok, "\n", false, out);
+    encode_text(tok, text, false, out);
+    push_special(tok, "<|im_end|>", out);
+    encode_text(tok, "\n", false, out);
+}
+
+fn zephyr_message(tok: &Tokenizer, marker: &str, text: &str, out: &mut Vec<u32>) {
+    push_token_or_text(tok, marker, out);
+    encode_text(tok, "\n", false, out);
+    encode_text(tok, text, false, out);
+    push_special(tok, "</s>", out);
+    encode_text(tok, "\n", false, out);
+}
+
+/// A whole chat that is not in the model yet: the system text, finished
+/// exchanges, the message to answer and the assistant header, as the model's
+/// template renders them. `None` for a raw model, which has no turns, unless
+/// there is only the message.
+pub fn transcript_tokens(
+    tpl: ChatTemplate,
+    tok: &Tokenizer,
+    system: Option<&str>,
+    history: &[(&str, &str)],
+    last: &str,
+) -> Option<Vec<u32>> {
+    if system.is_none() && history.is_empty() {
+        return Some(user_turn_tokens(tpl, tok, last, true));
+    }
+    let mut out = Vec::new();
+    match tpl {
+        ChatTemplate::Raw => return None,
+        ChatTemplate::ChatMl | ChatTemplate::Lfm3 => {
+            let lfm3 = tpl == ChatTemplate::Lfm3;
+            if tok.add_bos || lfm3 {
+                out.extend(tok.bos);
+            }
+            // LFM3's template leaves an empty system message out.
+            if let Some(system) = system.filter(|s| !(lfm3 && s.is_empty())) {
+                chatml_message(tok, "system", system, &mut out);
+            }
+            for &(user, answer) in history {
+                chatml_message(tok, "user", user, &mut out);
+                if lfm3 {
+                    // Earlier reasoning is dropped, its block left empty.
+                    let answer = answer
+                        .rsplit_once("</think>")
+                        .map_or(answer, |(_, after)| after.trim());
+                    let answer = [EMPTY_THINK, answer].concat();
+                    chatml_message(tok, "assistant", &answer, &mut out);
+                } else {
+                    chatml_message(tok, "assistant", answer, &mut out);
+                }
+            }
+            chatml_message(tok, "user", last, &mut out);
+            push_special(tok, "<|im_start|>", &mut out);
+            encode_text(tok, "assistant\n", false, &mut out);
+            if lfm3 {
+                encode_text(tok, EMPTY_THINK, false, &mut out);
+            }
+        }
+        ChatTemplate::Zephyr => {
+            if tok.add_bos {
+                out.extend(special_id(tok, "<s>"));
+            }
+            if let Some(system) = system {
+                zephyr_message(tok, "<|system|>", system, &mut out);
+            }
+            for &(user, answer) in history {
+                zephyr_message(tok, "<|user|>", user, &mut out);
+                zephyr_message(tok, "<|assistant|>", answer, &mut out);
+            }
+            zephyr_message(tok, "<|user|>", last, &mut out);
+            push_token_or_text(tok, "<|assistant|>", &mut out);
+            encode_text(tok, "\n", false, &mut out);
+        }
+    }
+    Some(out)
+}
+
+/// [`transcript_tokens`] for Qwen3.5, whose template trims every text and
+/// drops the reasoning of earlier answers.
+pub fn qwen35_transcript_tokens(
+    tok: &Tokenizer,
+    system: Option<&str>,
+    history: &[(&str, &str)],
+    last: &str,
+    thinking: bool,
+) -> Vec<u32> {
+    let mut out = Vec::new();
+    if let Some(system) = system {
+        chatml_message(tok, "system", system.trim(), &mut out);
+    }
+    for &(user, answer) in history {
+        let answer = answer.trim();
+        let answer = answer
+            .rsplit_once("</think>")
+            .map_or(answer, |(_, after)| after.trim_start_matches('\n'));
+        out.extend(qwen35_history_turn_tokens(tok, user, answer));
+    }
+    out.extend(qwen35_turn_tokens(tok, last.trim(), thinking));
+    out
+}
+
 /// Token that terminates an assistant turn in the KV cache, or `None` for
 /// raw models (no turn framing).
 pub fn end_of_turn_token(tpl: ChatTemplate, tokenizer: &Tokenizer) -> Option<u32> {
@@ -625,6 +752,158 @@ mod tests {
         let chatml = "{% for m in messages %}<|im_start|>{{ m.role }}\n...";
         assert!(!detect_qwen35(false, Some(chatml)));
         assert!(!detect_qwen35(false, None));
+    }
+
+    /// The strings are what the Jinja templates inside the GGUF files of
+    /// `models/` render (2026-12-25) for these messages; specials stand in
+    /// `<|..|>`.
+    #[test]
+    fn transcripts_are_as_the_templates_render_them() {
+        const HISTORY: [(&str, &str); 1] = [(" Hi ", " Hello. ")];
+        let tok = synthetic_qwen35_tokenizer(false);
+        // Specials by id, the rest as text, piece by piece as the code does.
+        let ids = |parts: &[&str]| {
+            let mut out = Vec::new();
+            for part in parts {
+                push_token_or_text(&tok, part, &mut out);
+            }
+            out
+        };
+        let (s, e, nl) = ("<|im_start|>", "<|im_end|>", "\n");
+        let chatml = transcript_tokens(
+            ChatTemplate::ChatMl,
+            &tok,
+            Some(" Be short. "),
+            &HISTORY,
+            " And? ",
+        )
+        .unwrap();
+        assert_eq!(
+            chatml,
+            ids(&[
+                s,
+                "system\n",
+                " Be short. ",
+                e,
+                nl,
+                s,
+                "user\n",
+                " Hi ",
+                e,
+                nl,
+                s,
+                "assistant\n",
+                " Hello. ",
+                e,
+                nl,
+                s,
+                "user\n",
+                " And? ",
+                e,
+                nl,
+                s,
+                "assistant\n",
+            ])
+        );
+        let lfm3 =
+            transcript_tokens(ChatTemplate::Lfm3, &tok, Some(""), &HISTORY, " And? ").unwrap();
+        let mut expected = vec![tok.bos.unwrap()];
+        expected.extend(ids(&[
+            s,
+            "user\n",
+            " Hi ",
+            e,
+            nl,
+            s,
+            "assistant\n",
+            "<think></think> Hello. ",
+            e,
+            nl,
+            s,
+            "user\n",
+            " And? ",
+            e,
+            nl,
+            s,
+            "assistant\n",
+            "<think></think>",
+        ]));
+        assert_eq!(lfm3, expected);
+        let zephyr = transcript_tokens(
+            ChatTemplate::Zephyr,
+            &tok,
+            Some(" Be short. "),
+            &HISTORY,
+            " And? ",
+        )
+        .unwrap();
+        let eos = "</s>";
+        assert_eq!(
+            zephyr,
+            ids(&[
+                "<|system|>",
+                nl,
+                " Be short. ",
+                eos,
+                nl,
+                "<|user|>",
+                nl,
+                " Hi ",
+                eos,
+                nl,
+                "<|assistant|>",
+                nl,
+                " Hello. ",
+                eos,
+                nl,
+                "<|user|>",
+                nl,
+                " And? ",
+                eos,
+                nl,
+                "<|assistant|>",
+                nl,
+            ])
+        );
+        let qwen = qwen35_transcript_tokens(&tok, Some(" Be short. "), &HISTORY, " And? ", false);
+        assert_eq!(
+            qwen,
+            ids(&[
+                s,
+                "system\n",
+                "Be short.",
+                e,
+                nl,
+                s,
+                "user\n",
+                "Hi",
+                e,
+                nl,
+                s,
+                "assistant\n",
+                "Hello.",
+                e,
+                nl,
+                s,
+                "user\n",
+                "And?",
+                e,
+                nl,
+                s,
+                "assistant\n",
+                "<think>\n\n</think>\n\n",
+            ])
+        );
+        let raw = |system| transcript_tokens(ChatTemplate::Raw, &tok, system, &[], "x");
+        assert_eq!(raw(Some("s")), None);
+        assert_eq!(raw(None), Some(ids(&["x"])));
+        assert_eq!(
+            default_system(Some(&format!("{{{{ '{SMOLLM_SYSTEM}' }}}}"))),
+            Some(SMOLLM_SYSTEM)
+        );
+        assert_eq!(default_system(Some("<|im_start|>")), None);
+        assert!(!has_system_turn(ChatTemplate::Zephyr, Some("<|user|>")));
+        assert!(has_system_turn(ChatTemplate::Zephyr, Some("<|system|>")));
     }
 
     #[test]

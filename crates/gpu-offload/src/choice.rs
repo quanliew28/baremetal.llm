@@ -21,6 +21,8 @@ pub fn gpu_wins(ty: GgmlType, rows: usize, cols: usize) -> bool {
         // Measured slower on the GPU at every size (GPU sessions 5 and 13,
         // session 15 part A).
         GgmlType::Q4_0 | GgmlType::Q8_0 => false,
+        // No GPU kernel reads it.
+        GgmlType::Q4_1 => false,
         _ => rows.saturating_mul(cols) >= MIN_WEIGHTS,
     }
 }
@@ -33,6 +35,14 @@ mod tests {
     fn four_and_eight_bit_stay_on_the_cpu_and_small_matrices_too() {
         assert!(!gpu_wins(GgmlType::Q4_0, 1 << 20, 1 << 10));
         assert!(!gpu_wins(GgmlType::Q8_0, 1 << 20, 1 << 10));
+        assert!(!gpu_wins(GgmlType::Q4_1, 1 << 20, 1 << 10));
+        // Nor has it a layout to go to the GPU in, at any setting.
+        for ternary in [crate::Ternary::T2, crate::Ternary::Tq1] {
+            assert_eq!(
+                split_load::layout::choose(GgmlType::Q4_1, 1536, 576, ternary),
+                None
+            );
+        }
         assert!(!gpu_wins(GgmlType::TQ1_0, 64, 1024));
         // Loyal's smallest ternary matrix, and its output head.
         assert!(gpu_wins(GgmlType::TQ1_0, 5120, 5120));

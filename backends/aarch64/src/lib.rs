@@ -156,6 +156,8 @@ mod neon;
 #[cfg(target_arch = "aarch64")]
 pub mod probe;
 #[cfg(target_arch = "aarch64")]
+mod q4_1;
+#[cfg(target_arch = "aarch64")]
 mod ternary;
 #[cfg(target_arch = "aarch64")]
 pub mod tq1_bench;
@@ -276,6 +278,18 @@ impl Backend for Aarch64 {
                     } else {
                         // SAFETY: `neon` is set; block lengths validated.
                         unsafe { neon::matvec_q4_0_neon(w, xq, rows, out) };
+                    }
+                    return;
+                }
+                GgmlType::Q4_1 => {
+                    let xq = x.q8.expect("quantized matvec requires q8 activation");
+                    assert_eq!(xq.len(), w.cols() / QK * Q8_0_BLOCK_BYTES);
+                    if self.dotprod() {
+                        // SAFETY: `neon` and `dotprod` are set; block lengths
+                        // were validated above and in `w`.
+                        unsafe { q4_1::matvec(w, xq, rows, out) };
+                    } else {
+                        backend_scalar::Scalar.matvec(w, x, rows, out);
                     }
                     return;
                 }
@@ -737,6 +751,17 @@ pub fn matmul(
                 }
                 return;
             }
+            GgmlType::Q4_1 if backend.dotprod() => {
+                let q = xq.expect("quantized matmul requires q8 activations");
+                for t in 0..tokens {
+                    let to = &mut out[t * row_count..(t + 1) * row_count];
+                    // SAFETY: `neon` + `dotprod` are set; shapes validated.
+                    unsafe { q4_1::matvec(w, &q[t * qrow..(t + 1) * qrow], rows.clone(), to) };
+                }
+                return;
+            }
+            // The scalar reference, below.
+            GgmlType::Q4_1 => {}
             GgmlType::Q4_0x4 if backend.dotprod() => {
                 let q = xq.expect("quantized matmul requires q8 activations");
                 // SAFETY: `neon` + `dotprod` are set; shapes validated above.

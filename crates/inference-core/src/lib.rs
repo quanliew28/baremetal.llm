@@ -3203,6 +3203,7 @@ fn eligible_weight_request(
         }
         GgmlType::F16
         | GgmlType::Q4_0
+        | GgmlType::Q4_1
         | GgmlType::Q4_0x4
         | GgmlType::Q8_0x4
         | GgmlType::Q4_K
@@ -5505,6 +5506,7 @@ fn weight_contract_reason(
         }
         GgmlType::F16
         | GgmlType::Q4_0
+        | GgmlType::Q4_1
         | GgmlType::Q4_0x4
         | GgmlType::Q8_0x4
         | GgmlType::Q4_K

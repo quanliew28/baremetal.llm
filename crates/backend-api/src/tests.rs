@@ -1468,6 +1468,19 @@ fn test_matrix_bytes(backend: &dyn Backend, ty: GgmlType, rows: usize, cols: usi
             }
             out
         }
+        GgmlType::Q4_1 => {
+            let mut out = vec![0u8; rows * rb];
+            for (i, block) in out.chunks_exact_mut(compute::Q4_1_BLOCK_BYTES).enumerate() {
+                let scale = compute::f16::f32_to_f16(0.125 * (1 + i % 5) as f32);
+                let min = compute::f16::f32_to_f16(-1.0 + 0.25 * (i % 7) as f32);
+                block[..2].copy_from_slice(&scale.to_le_bytes());
+                block[2..4].copy_from_slice(&min.to_le_bytes());
+                for (j, q) in block[4..].iter_mut().enumerate() {
+                    *q = ((i * 31 + j * 13 + 5) % 256) as u8;
+                }
+            }
+            out
+        }
         GgmlType::Q4_0x4 => {
             let mut out = test_matrix_bytes(backend, GgmlType::Q4_0, rows, cols);
             let mut scratch = vec![0u8; compute::q4_0x4_scratch_bytes(cols).unwrap()];
@@ -1539,6 +1552,7 @@ fn check_executor_matches_backend<B: Backend>(backend: &B) {
         GgmlType::F16,
         GgmlType::Q8_0,
         GgmlType::Q4_0,
+        GgmlType::Q4_1,
         GgmlType::Q4_0x4,
         GgmlType::Q8_0x4,
     ] {
@@ -1690,8 +1704,8 @@ fn check_executor_matches_backend<B: Backend>(backend: &B) {
     assert_eq!(f32_bits(&se_out), f32_bits(&sd_out), "delta out");
     expected.delta_net_step += 1;
 
-    assert_eq!(expected.total(), 20);
-    assert_eq!(expected.get(OpKind::MatMul), 6);
+    assert_eq!(expected.total(), 22);
+    assert_eq!(expected.get(OpKind::MatMul), 7);
     assert_eq!(counters.snapshot(), expected);
 
     // One logical pooled op: record at dispatch, call kernel uncounted.

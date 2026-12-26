@@ -148,12 +148,15 @@ by [`tools/models/fetch.sh`](../tools/models/fetch.sh).
 
 Quantisation notes:
 
-* Stored weight types covered by the engine: `F32`, `F16`, `Q8_0`, `Q4_0`,
+* Stored weight types covered by the engine: `F32`, `F16`, `Q8_0`, `Q4_0`, `Q4_1`,
   and the K-quants `Q4_K`, `Q5_K`, `Q6_K`, including the `Q4_K_M`/`Q5_K_M`
   mixtures that use llama.cpp's per-tensor selection (Qwen3.5 Q4_K_M contains
   132 Q4_K, 27 Q6_K and 140 F32 tensors). `Q8_K` is an activation/intermediate
   type only. `Q2_K`, `Q3_K` and the IQ formats are not supported
   (`docs/phase21/k-quants.md`).
+* The CPU reads two-dimensional `Q4_1` weights, including mixed Q4_0/Q4_1 files.
+  ARM64 uses SDOT when available and falls back to scalar code otherwise.
+  Q4_1 weights stay on the CPU. Expert stacks are unsupported.
 * K-quant accuracy uses the owner's exact-math rule against an f64 reference;
   greedy token parity is against llama.cpp (`docs/phase21/k-quants.md`).
 * Paged weights work on the host (`crates/paged-weights`); paged kernel

@@ -26,7 +26,7 @@
     },
     "backends/aarch64/src/lib.rs": {
       "counts": {
-        "unsafe_block": 44,
+        "unsafe_block": 46,
         "unsafe_fn": 1
       },
       "missing_safety": {}
@@ -47,6 +47,13 @@
         "asm": 7,
         "raw_ptr": 1,
         "unsafe_block": 8
+      },
+      "missing_safety": {}
+    },
+    "backends/aarch64/src/q4_1.rs": {
+      "counts": {
+        "unsafe_block": 4,
+        "unsafe_fn": 2
       },
       "missing_safety": {}
     },

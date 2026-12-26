@@ -34,7 +34,7 @@ impl WeightRequest {
         }
         if matches!(
             self.weight_ty,
-            DType::Q4_0 | DType::Q8_0 | DType::Q4_0x4 | DType::Q8_0x4
+            DType::Q4_0 | DType::Q4_1 | DType::Q8_0 | DType::Q4_0x4 | DType::Q8_0x4
         ) && !self.cols.is_multiple_of(32)
         {
             return Err(BackendError::InvalidArgument(
@@ -49,7 +49,7 @@ impl WeightRequest {
         validate_matmul_contract(self.weight_ty, self.activation)?;
         if matches!(
             self.weight_ty,
-            DType::Q4_0 | DType::Q8_0 | DType::Q4_0x4 | DType::Q8_0x4
+            DType::Q4_0 | DType::Q4_1 | DType::Q8_0 | DType::Q4_0x4 | DType::Q8_0x4
         ) && self.activation == MatMulActivation::F32
             && !caps.q8_0_f32_activation
         {

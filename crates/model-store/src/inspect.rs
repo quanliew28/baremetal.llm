@@ -637,7 +637,6 @@ fn read_value(
 /// layouts (`ggml-common.h` block structs: facts only).
 fn foreign_type(id: u32) -> Option<(&'static str, u64, u64)> {
     Some(match id {
-        3 => ("Q4_1", 32, 20),
         6 => ("Q5_0", 32, 22),
         7 => ("Q5_1", 32, 24),
         9 => ("Q8_1", 32, 36),
@@ -944,7 +943,7 @@ fn inspect(src: &mut dyn ReadAt, lim: &InspectLimits) -> Result<ModelInfo, Model
                 None => ("UNKNOWN", 0, 0, false),
             },
         };
-        if !engine {
+        if !engine || (ty == GgmlType::Q4_1.id() && n_dims != 2) {
             runnable_types = false;
         }
         let bytes = if belems == 0 || !dims[0].is_multiple_of(belems) {

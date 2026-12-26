@@ -226,6 +226,18 @@ fn make_weights(ty: GgmlType, rows: usize, cols: usize, rng: &mut Rng) -> Vec<u8
             }
             v
         }
+        // Any bytes are values; scales and minima of both signs.
+        GgmlType::Q4_1 => {
+            let mut v = Vec::new();
+            for _ in 0..rows * cols / QK {
+                v.extend_from_slice(&f16_bytes(0.0005 + rng.unit() * 0.05));
+                v.extend_from_slice(&f16_bytes(rng.sym(0.5)));
+                for _ in 0..QK / 2 {
+                    v.push((rng.next_u64() & 0xFF) as u8);
+                }
+            }
+            v
+        }
         GgmlType::Q4_0x4 => panic!("make Q4_0 weights and repack them"),
         GgmlType::Q8_0x4 => panic!("make Q8_0 weights and repack them"),
         GgmlType::Q4_Kx4 | GgmlType::Q6_Kx4 => panic!("make K weights and repack them"),
@@ -325,6 +337,11 @@ fn term_abs_sums(w: &WeightMatrix<'_>, x: &[f32], xq: &[u8], rows: Range<usize>)
                 .zip(xq.chunks_exact(Q8_0_BLOCK_BYTES))
                 .map(|(wb, xb)| dot_block_q4_0(wb, xb).abs())
                 .sum(),
+            GgmlType::Q4_1 => row
+                .chunks_exact(compute::Q4_1_BLOCK_BYTES)
+                .zip(xq.chunks_exact(Q8_0_BLOCK_BYTES))
+                .map(|(wb, xb)| backend_scalar::dot_block_q4_1(wb, xb).abs())
+                .sum(),
             GgmlType::Q4_0x4 | GgmlType::Q8_0x4 | GgmlType::Q4_Kx4 | GgmlType::Q6_Kx4 => {
                 unreachable!("row() refuses interleaved layout")
             }
@@ -381,7 +398,7 @@ fn check_matvec(ty: GgmlType, rows: usize, cols: usize, rng: &mut Rng) {
             let mut got = vec![0f32; range.len()];
             b.matvec(&w, &act, range.clone(), &mut got);
             for i in 0..range.len() {
-                if matches!(ty, GgmlType::Q8_0 | GgmlType::Q4_0) {
+                if matches!(ty, GgmlType::Q8_0 | GgmlType::Q4_0 | GgmlType::Q4_1) {
                     assert_eq!(
                         got[i].to_bits(),
                         want[i].to_bits(),
@@ -412,6 +429,42 @@ fn matvec_parity_all_types_and_shapes() {
         for &rows in &[1usize, 3, 4, 5, 7] {
             for &ty in &[GgmlType::F32, GgmlType::F16, GgmlType::Q8_0, GgmlType::Q4_0] {
                 check_matvec(ty, rows, cols, &mut rng);
+            }
+        }
+    }
+}
+
+/// Every row count round the 4-row loop, odd widths in blocks, and several
+/// tokens at once: the bits of the scalar reference.
+#[test]
+fn q4_1_matvec_and_matmul_have_the_scalar_bits() {
+    let mut rng = Rng::new(0x0041);
+    for &cols in &[32usize, 64, 96, 576, 1536] {
+        for &rows in &[1usize, 2, 3, 4, 5, 6, 7, 8, 9, 33] {
+            check_matvec(GgmlType::Q4_1, rows, cols, &mut rng);
+
+            let data = make_weights(GgmlType::Q4_1, rows, cols, &mut rng);
+            let w = WeightMatrix::new(GgmlType::Q4_1, rows, cols, &data).unwrap();
+            let tokens = 3;
+            let x: Vec<f32> = (0..tokens * cols).map(|_| rng.sym(1.5)).collect();
+            let qrow = cols / QK * Q8_0_BLOCK_BYTES;
+            let mut xq = vec![0u8; tokens * qrow];
+            for (row, out) in x.chunks_exact(cols).zip(xq.chunks_exact_mut(qrow)) {
+                backend_scalar::quantize_row_q8_0(row, out);
+            }
+            let mut want = vec![0f32; tokens * rows];
+            Scalar.matmul(&w, &x, Some(&xq), None, tokens, 0..rows, &mut want);
+            for (label, b) in feature_paths() {
+                if host_ok(&b) {
+                    let mut got = vec![0f32; tokens * rows];
+                    b.matmul(&w, &x, Some(&xq), None, tokens, 0..rows, &mut got);
+                    assert!(
+                        got.iter()
+                            .zip(&want)
+                            .all(|(g, w)| g.to_bits() == w.to_bits()),
+                        "{label} {rows}x{cols}"
+                    );
+                }
             }
         }
     }

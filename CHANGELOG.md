@@ -16,6 +16,8 @@ to a phone without the owner's separate approval.
 
 ### Added
 
+- [Phase 58](docs/PERFORMANCE.md#phase-58-on-alioth) adds opt-in memory sizing for fixed CPU inference and soak workloads, plus a reference check for the fitted session.
+
 - [Phases 55–57](docs/DISTRIBUTED.md) add paired KV checkpoints, local takeover and remote rejoin for a split dense Llama model. The Mac and POCO F3 passed parity over USB and wireless ADB.
 
 - [Phases 51–54](docs/phase54/README.md) add a paced Android benchmark, optional Adreno Q4 texel loads, a Hexagon verification tool and checked numeric controls for Tap applications.

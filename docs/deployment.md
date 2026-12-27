@@ -407,6 +407,8 @@ all three came back to Android unaided (t+36 s / t+53 s / t+67 s). Only a
 failure before stage-2 failsafe setup (stage 1, MMU, DT parse) still needs a
 Power hold.
 
+For fixed CPU `infer` and `soak` workloads, [Phase 58](PERFORMANCE.md#phase-58-on-alioth) adds `bmllm.fit=on` to size the session from the encoded prompt and generation limit. This setting leaves CPU clocks, worker placement and thermal policy unchanged.
+
 Performance bootargs: `bmllm.smp=on` (all 8 cores) and `bmllm.cpufreq=max`
 (EPSS top LUT row per cluster, opt-in and fail-closed: a plausible TSENS
 reading below 75 C is required; it steps down at 85 C, back up below 75 C,

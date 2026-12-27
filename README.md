@@ -151,7 +151,7 @@ and their evidence status are in
 | Adreno GPU | 160.28 | 47.64 |
 | 50% GPU share | 245.17 | 63.09 |
 
-Use CPU first for this workload. A separate RAM-only **Stories15M Q4_0** smoke test generated 64 tokens at 40.34 decode tokens/s and returned to Android. The models differ, so these results do not measure OS overhead. See [device evidence and endurance limits](docs/phase50/README.md).
+Use CPU first for this workload. In a separate [RAM-only Stories15M Q4_0 comparison](docs/PERFORMANCE.md#phase-58-on-alioth), four workers generated the same 64 tokens with 53% less combined KV and scratch memory using `bmllm.fit=on`. The models differ, so these results do not measure OS overhead. See [device evidence and endurance limits](docs/phase50/README.md).
 
 ### Other workloads
 

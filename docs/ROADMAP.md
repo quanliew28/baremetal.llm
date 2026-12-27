@@ -31,12 +31,15 @@ The [validation report](phase54/README.md) includes the scripts, trace, scores a
 | 56 | Both workers restored their F32 KV partitions after a process restart. The continuation reused five positions |
 | 57 | A dropped remote worker triggered local takeover. The next request returned to the phone with no repeated result |
 
+## Phase 58 on POCO F3
+
+[Fixed-workload memory sizing](PERFORMANCE.md#phase-58-on-alioth) reduced combined KV and scratch allocation by 53% with matching output in QEMU and RAM-only Alioth inference. The original Joyeuse ownership, handoff and recovery work remains deferred. It is still required before attempting a Joyeuse RAM boot.
+
 ## Proposed work
 
 These are proposed acceptance criteria, with no committed release dates.
 
 | Phase | What would demonstrate progress |
 |---|---|
-| 58 | Establish Joyeuse ownership, handoff and recovery evidence before attempting a RAM boot |
 | 59 | Repeat security, compatibility, endurance and failure-injection checks on a clean candidate |
 | 60 | Consider a stable release after mandatory gates and owner approval |

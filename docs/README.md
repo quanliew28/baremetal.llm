@@ -16,4 +16,4 @@ Start with the [quick start](QUICKSTART.md) to generate a reply on a computer. A
 
 ## Reading the evidence
 
-Use [current results](phase54/README.md) and the [roadmap](ROADMAP.md) first. The [status archive](STATUS.md), numbered phase directories and benchmark records describe specific revisions. A passing host test exercises software contracts. QEMU tests an emulated machine. Only a run on the named device demonstrates that hardware path. A result for one model, quantization and prompt length does not establish performance for another.
+Use the [candidate audit](phase59/README.md), [device results](phase54/README.md) and the [roadmap](ROADMAP.md) first. The [status archive](STATUS.md), numbered phase directories and benchmark records describe specific revisions. A passing host test exercises software contracts. QEMU tests an emulated machine. Only a run on the named device demonstrates that hardware path. A result for one model, quantization and prompt length does not establish performance for another.

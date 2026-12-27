@@ -270,6 +270,14 @@ checks and reports `BLOCKED` (not `PASS`) when a prerequisite such as QEMU,
 the Android NDK or models is missing; see
 [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md).
 
+### Candidate audit
+
+Run `tools/verify-public.sh --candidate` in a clean, full-history public clone. Use a single branch and no tags when checking only the history of a particular candidate. The history scan covers all locally reachable refs. Supply the model fixtures, QEMU, Android NDK, Gitleaks, Rust targets and Cargo tools described above. Leave `BMLLM_GATE_ONLY` unset.
+
+This mode checks the commit and working tree before and after the run. It extends the public checks with the long reliability suite, repeated synthetic loads and storage operations, release workflow policy, scanner regression tests, history scanning and Android dependency checks. Inspect `target/verify-public` for individual logs. Exit 1 indicates failure and 2 indicates incomplete verification. An unmatched filter also returns 2 in ordinary mode.
+
+The command runs on the host. Record [hardware evidence and remaining manual checks](phase59/README.md) separately before making a release decision.
+
 ### Android JNI and dev-signed APK
 
 Prerequisites are in [`QUICKSTART.md`](QUICKSTART.md) and

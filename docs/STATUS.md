@@ -1,6 +1,6 @@
 # baremetal.llm — Status Report
 
-For active support and known limits see the [documentation index](README.md), [device results](phase54/README.md) and [Joyeuse M3 status](M3-PARTIAL-STATUS-AND-M4-BOUNDARY.md). Dated reports below retain their original scope.
+For active support and known limits see the [documentation index](README.md), [candidate audit](phase59/README.md), [device results](phase54/README.md) and [Joyeuse M3 status](M3-PARTIAL-STATUS-AND-M4-BOUNDARY.md). Dated reports below retain their original scope.
 
 Historical project attribution follows.
 

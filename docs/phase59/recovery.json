@@ -1,0 +1,75 @@
+{
+  "initial_s": 3.753,
+  "resume_s": 2.188,
+  "checkpoint_bytes": 230504,
+  "initial": {
+    "generated": [
+      198,
+      198,
+      57
+    ],
+    "reused_positions": 0,
+    "activation_bytes_per_step": 2304,
+    "verified": true,
+    "shard_bytes": [
+      47634080,
+      47634080
+    ],
+    "restarts": 0,
+    "restored_positions": 0,
+    "last_stage": "remote"
+  },
+  "continuation": {
+    "generated": [
+      3543,
+      719,
+      281
+    ],
+    "reused_positions": 5,
+    "activation_bytes_per_step": 2304,
+    "verified": true,
+    "shard_bytes": [
+      47634080,
+      47634080
+    ],
+    "restarts": 0,
+    "restored_positions": 5,
+    "last_stage": "remote"
+  },
+  "recovery": [
+    {
+      "generated": [
+        198,
+        1,
+        4093
+      ],
+      "reused_positions": 2,
+      "activation_bytes_per_step": 2304,
+      "verified": true,
+      "shard_bytes": [
+        47634080,
+        47634080
+      ],
+      "restarts": 1,
+      "restored_positions": 8,
+      "last_stage": "local"
+    },
+    {
+      "generated": [
+        198,
+        198,
+        57
+      ],
+      "reused_positions": 2,
+      "activation_bytes_per_step": 2304,
+      "verified": true,
+      "shard_bytes": [
+        47634080,
+        47634080
+      ],
+      "restarts": 1,
+      "restored_positions": 5,
+      "last_stage": "remote"
+    }
+  ]
+}

@@ -26,6 +26,8 @@ to a phone without the owner's separate approval.
 
 ### Fixed
 
+- [Phase 59](docs/phase59/README.md) rejects failed scanner invocations, malformed reports and empty verification filters. Concurrent flight recorder writers can no longer mix two events in one slot. Public CI checks optional app features together. Use `tools/verify-public.sh --candidate` for the extended local audit.
+
 - Power profiles ask for as many workers as the engine has: on the phone, two of
   the five were refused and "battery saver" changed nothing.
 - Builds with Rust 1.100 (the `platform-hosted` crate did not), and is free of

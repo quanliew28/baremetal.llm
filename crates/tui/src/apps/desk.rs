@@ -1133,7 +1133,7 @@ impl<'a> Desk<'a> {
                 (String::from("Saved steps"), page)
             }
             Face::Ask(id) => {
-                let title = id.as_ref().map_or(String::from("New app"), &name);
+                let title = id.as_ref().map_or(String::from("New app"), name);
                 let request = Value::text(&self.request);
                 let page = faces::ask(id.as_ref());
                 self.acts = page.acts;
@@ -1148,7 +1148,7 @@ impl<'a> Desk<'a> {
                 (String::from(title), page)
             }
             Face::Making(id) | Face::Made(id) => {
-                let title = id.as_ref().map_or(String::from("New app"), &name);
+                let title = id.as_ref().map_or(String::from("New app"), name);
                 let page = match &self.making {
                     Some(making) => faces::making(id.as_ref(), &self.request, &making.borrow()),
                     None => faces::problem("nothing was made"),

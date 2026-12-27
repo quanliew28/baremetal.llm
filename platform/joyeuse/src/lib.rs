@@ -11,5 +11,6 @@ pub mod contract_memory;
 pub mod dtb;
 pub mod entry_state;
 pub mod facts;
+pub mod inventory;
 pub mod memory_model;
 pub mod topology;

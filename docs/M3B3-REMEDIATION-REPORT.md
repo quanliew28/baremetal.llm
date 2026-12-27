@@ -13,8 +13,8 @@ This report documents source remediation and host validation only. It is not an 
 | Worktree | `/tmp/joyeuse-m3b3` |
 | Branch | `codex/m3b3-validator` |
 | HEAD | `1eb316ab9241ce82513066fcc92053fa3e0ef972` |
-| Cargo temporary directory | `/home/kenky-super/joyeuse-validation-tmp/m3b8` |
-| Cargo target directory | `/home/kenky-super/joyeuse-build/m3b7` |
+| Cargo temporary directory | `$HOME/joyeuse-validation-tmp/m3b8` |
+| Cargo target directory | `$HOME/joyeuse-build/m3b7` |
 
 The pre-existing `ROADMAP.md`, `platform/joyeuse/src/lib.rs`, owner documents, M3-A source, M3-B.2 specification, historical M3-B.3 document and independent review were preserved. No manifest, lockfile, workspace configuration, Alioth, QEMU, shared kernel or driver file was modified.
 
@@ -73,7 +73,7 @@ Unmodified: `platform/joyeuse/src/lib.rs` during this remediation (its pre-exist
 
 ## 7. Validation results
 
-All commands ran with `TMPDIR=/home/kenky-super/joyeuse-validation-tmp/m3b8` and `CARGO_TARGET_DIR=/home/kenky-super/joyeuse-build/m3b7` unless shown otherwise.
+All commands ran with `TMPDIR=$HOME/joyeuse-validation-tmp/m3b8` and `CARGO_TARGET_DIR=$HOME/joyeuse-build/m3b7` unless shown otherwise.
 
 | Command | Result |
 |---|---|

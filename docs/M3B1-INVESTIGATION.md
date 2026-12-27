@@ -6,11 +6,11 @@
 
 Previously extracted artifacts were found outside the repository at:
 
-`/home/kenky-super/joyeuse-fw-analysis/joyeuse_eea_global_images_V14.0.5.0.SJZEUXM_20230613.0000.00_12.0_eea/images/`
+`$HOME/joyeuse-fw-analysis/joyeuse_eea_global_images_V14.0.5.0.SJZEUXM_20230613.0000.00_12.0_eea/images/`
 
 The matching package archive was already present at:
 
-`/home/kenky-super/Scaricati/joyeuse_eea_global_images_V14.0.5.0.SJZEUXM_20230613.0000.00_12.0_eea_a94f3350b5.tgz`
+`$HOME/Scaricati/joyeuse_eea_global_images_V14.0.5.0.SJZEUXM_20230613.0000.00_12.0_eea_a94f3350b5.tgz`
 
 No artifact was extracted, copied, moved, or modified during this investigation. Recalculated SHA-256 values matched all seven M1-recorded values:
 

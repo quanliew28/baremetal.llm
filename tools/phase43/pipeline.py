@@ -10,6 +10,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import shard_cache
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/phase26"))
@@ -139,11 +140,40 @@ def rewind(workers, old, keep):
             raise RuntimeError("cache acknowledgement failed")
 
 
-def run(first, last, ref, cached, prompt, generate):
+@deadline()
+def snapshot(proc, pos):
+    proc.stdin.write(struct.pack("<I", 0xfffffffd))
+    proc.stdin.flush()
+    header = proc.stdout.read(8)
+    if len(header) != 8:
+        raise TransportError("snapshot disconnected")
+    cursor, words = struct.unpack("<II", header)
+    if cursor != pos or not 1 <= words <= shard_cache.MAX_WORDS:
+        raise RuntimeError("invalid snapshot frame")
+    data = proc.stdout.read(words * 4)
+    if len(data) != words * 4:
+        raise TransportError("short snapshot")
+    return data
+
+
+@deadline()
+def restore(proc, pos, data):
+    header = struct.pack("<II", pos, len(data) // 4)
+    proc.stdin.write(struct.pack("<I", 0xfffffffc) + header)
+    proc.stdin.write(data)
+    proc.stdin.flush()
+    ack = proc.stdout.read(8)
+    if len(ack) != 8:
+        raise TransportError("restore disconnected")
+    if ack != header:
+        raise RuntimeError("invalid restore acknowledgement")
+
+
+def run(first, last, ref, cached, prompt, generate, fresh_ref=False):
     keep = shared_prefix(cached, prompt)
     if cached:
         rewind((first, last), len(cached), keep)
-        if ref:
+        if ref and not fresh_ref:
             rewind((ref,), len(cached), 0)
     tokens = list(prompt)
     for pos in range(len(prompt) + generate - 1):
@@ -165,25 +195,55 @@ def run(first, last, ref, cached, prompt, generate):
 
 def supervise(paths, args, prompts):
     """Restart the pair on transport loss. Only completed prompts are emitted."""
-    index = retries = 0
+    index = retries = attempts = 0
+    fallback = getattr(args, "fallback_local", False)
     sizes = [p.stat().st_size for p in paths]
+    checkpoint = getattr(args, "checkpoint", None)
+    key = shard_cache.identity(paths) if checkpoint else None
+    saved = getattr(args, "resume", False)
+    local = False
     while index < len(prompts):
+        state = shard_cache.load(checkpoint, key) if saved else None
         try:
             with ExitStack() as stack:
                 first = stack.enter_context(stage("first", paths[0]))
-                last = stack.enter_context(stage("last", paths[1], args.last_host))
+                last = stack.enter_context(stage("last", paths[1], None if local else args.last_host))
                 ref = stack.enter_context(stage("full", args.model)) if args.verify else None
+                workers = (first, last)
                 cached = []
+                if state:
+                    cached, rows = state
+                    for worker, data in zip(workers, rows):
+                        restore(worker, len(cached), data)
+                    del state, rows, data
+                restored = len(cached)
                 while index < len(prompts):
-                    cached, report = run(first, last, ref, cached, prompts[index], args.generate)
+                    cached, report = run(first, last, ref, cached, prompts[index], args.generate,
+                                         fresh_ref=bool(restored))
+                    if checkpoint:
+                        pair = [snapshot(worker, len(cached)) for worker in workers]
+                        shard_cache.save(checkpoint, key, cached, pair, saved)
+                        saved = True
+                        del pair
+                    placement = "local" if local or not args.last_host else "remote"
                     print(json.dumps(dict(report, verified=args.verify, shard_bytes=sizes,
-                                          restarts=retries)), flush=True)
+                                          restarts=retries, restored_positions=restored,
+                                          last_stage=placement)), flush=True)
                     index += 1
+                    if fallback:
+                        attempts = 0
+                    restored = 0
+                    if local:
+                        # Probe the original worker again at the next prompt boundary.
+                        local = False
+                        break
         except (TransportError, BrokenPipeError, ConnectionResetError):
-            if retries >= args.retries or index == len(prompts):
+            if attempts >= args.retries or index == len(prompts):
                 raise
             retries += 1
-            print("Restarting shard pair and replaying current prompt", file=sys.stderr)
+            attempts += 1
+            local = fallback
+            print("Restarting shard pair" + (" locally" if local else ""), file=sys.stderr)
 
 
 def main():
@@ -199,6 +259,9 @@ def main():
     remote.add_argument("--last-host", help="trusted SSH destination with shard in PATH")
     parser.add_argument("--verify", action="store_true")
     parser.add_argument("--retries", type=int, choices=range(4), default=1)
+    parser.add_argument("--checkpoint", type=Path, help="new private host file for both KV partitions")
+    parser.add_argument("--resume", action="store_true", help="restore and update an existing checkpoint")
+    parser.add_argument("--fallback-local", action="store_true", help="move a failed remote stage to this host")
     global TIMEOUT
     parser.add_argument("--timeout", type=int, default=60)
     args = parser.parse_args()
@@ -209,6 +272,12 @@ def main():
         if not re.fullmatch(r"/data/local/tmp/[A-Za-z0-9_.-]+/shard", args.adb[1]) or ".." in args.adb[1]:
             parser.error("expected a staged shard executable in a temporary Android directory")
         args.last_host = tuple(args.adb)
+    if args.resume and not args.checkpoint:
+        parser.error("--resume requires --checkpoint")
+    if args.checkpoint and not args.resume and args.checkpoint.exists():
+        parser.error("checkpoint already exists, use --resume or a new path")
+    if args.fallback_local and not args.last_host:
+        parser.error("--fallback-local requires a remote worker")
     prompts = [args.ids] + args.next
     for ids in prompts:
         if (args.generate < 1 or len(ids) + args.generate - 1 > 256

@@ -18,7 +18,7 @@ Submission and transfer costs can dominate small operations. Check the [benchmar
 
 ### Can two phones pool RAM?
 
-The [request pool](phase41/README.md) needs complete copies of the model. The [layer pipeline](DISTRIBUTED.md) splits a dense Llama model into two partitions with some duplicated tensors. A Mac and one Android phone passed parity. Two-phone pooling remains experimental.
+The [request pool](phase41/README.md) needs complete copies of the model. The [layer pipeline](DISTRIBUTED.md) splits a dense Llama model into two partitions with some duplicated tensors. A Mac and one POCO F3 passed parity over USB and Wi-Fi, including local takeover after a worker disconnect. Two physical phones remain untested.
 
 ### Are generated apps reliable enough to install without review?
 

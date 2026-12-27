@@ -23,15 +23,20 @@ The [validation report](phase54/README.md) includes the scripts, trace, scores a
 | 53 | Verified exact HVX INT8 execution through an external probe. CPU was faster |
 | 54 | Passed 200/200 counter cases and 7/10 separate requests. General generation still needs work |
 
+## Phases 55–57 on one phone and a Mac
+
+| Phase | [Distributed inference results](DISTRIBUTED.md) |
+|---|---|
+| 55 | USB and wireless ADB matched the full reference. Two physical phones remain untested |
+| 56 | Both workers restored their F32 KV partitions after a process restart. The continuation reused five positions |
+| 57 | A dropped remote worker triggered local takeover. The next request returned to the phone with no repeated result |
+
 ## Proposed work
 
 These are proposed acceptance criteria, with no committed release dates.
 
 | Phase | What would demonstrate progress |
 |---|---|
-| 55 | Run a split model on two physical phones and compare logits with a full reference |
-| 56 | Restore distributed KV state after restart and verify the continuation |
-| 57 | Rebalance work after worker loss and rejoin without duplicate output |
 | 58 | Establish Joyeuse ownership, handoff and recovery evidence before attempting a RAM boot |
 | 59 | Repeat security, compatibility, endurance and failure-injection checks on a clean candidate |
 | 60 | Consider a stable release after mandatory gates and owner approval |

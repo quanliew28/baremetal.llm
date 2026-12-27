@@ -251,6 +251,7 @@ jobs:
           cargo build --locked --release -p platform-hosted --example shard
           python3 -B tools/phase43/pipeline.py models/smollm2-135m-instruct-q4_0.gguf \
             --verify --next 1 42 7 --next 1 42 7 --next 5 6
+          python3 -B tools/phase43/recovery.py models/smollm2-135m-instruct-q4_0.gguf
 
   storage-reliability:
     name: storage and reliability

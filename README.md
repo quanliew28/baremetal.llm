@@ -32,7 +32,7 @@
 |---|---|
 | POCO F3 (Alioth) | Android and RAM-only kernel inference. [Deployment and recovery](docs/PORTING.md) |
 | Redmi Note 9 Pro (Joyeuse) | [M3-B.3 host validation](docs/M3B3-VALIDATOR.md) and device-tree inspection. Boot remains unverified |
-| Distributed inference | [Independent API requests or a split model](docs/DISTRIBUTED.md). A Mac and one POCO matched full-model logits over USB |
+| Distributed inference | [Independent API requests or a split model](docs/DISTRIBUTED.md). A Mac and one POCO matched full-model logits over USB and Wi-Fi, including checkpoint recovery and worker rejoin |
 | Tap applications | [Generate and test programs](docs/phase39/README.md). See [numeric controls and general app results](docs/phase54/README.md). Review behavior before installing |
 
 ```mermaid
@@ -292,7 +292,7 @@ tools/release-gate.sh      # the full release check (clean work tree required)
 ## Known limitations
 
 - The Android endurance trial stopped after 330 seconds at its 40 °C battery cutoff. One-hour endurance and energy per token remain unverified.
-- Two-phone sharding and durable distributed cache migration remain open. [Troubleshooting](docs/TROUBLESHOOTING.md) covers worker errors.
+- Two-phone validation remains open. [Save and restore both KV partitions](docs/DISTRIBUTED.md#checkpoint-and-resume) on one trusted host. [Troubleshooting](docs/TROUBLESHOOTING.md) covers worker errors.
 
 - Bare metal supports one phone, the POCO F3 (`alioth`). Other phones are untested and unsupported.
 - Touch is on by default only in the touch interface (`bmllm.mode=tui`).

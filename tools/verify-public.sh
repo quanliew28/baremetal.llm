@@ -11,15 +11,42 @@
 # regex), so that independent groups can run side by side. The groups together
 # must cover every stage; without it all stages run.
 #
+# --candidate runs the entire suite plus long reliability, scanner history
+# and Android dependency checks. Use a clean, single-branch public clone.
 # Exit status: 0 all stages PASS, 1 any FAIL, 2 any BLOCKED and no FAIL.
 set -uo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 2
 ROOT=$PWD
 logs="$ROOT/target/verify-public"
-mkdir -p "$logs"
+mkdir -p "$logs" || exit 2
 
 fail=0
 blocked=0
+recorded=0
+candidate=0
+if [ "$#" -gt 0 ]; then
+    if [ "$#" -ne 1 ] || [ "$1" != --candidate ]; then
+        echo "usage: tools/verify-public.sh [--candidate]" >&2
+        exit 2
+    fi
+    candidate=1
+    if [ -n "${BMLLM_GATE_ONLY:-}" ]; then
+        echo "BLOCKED candidate (stage filtering is incompatible with --candidate)" >&2
+        exit 2
+    fi
+    commit=$(git rev-parse --verify HEAD) || exit 2
+    clean_candidate() {
+        local status current
+        current=$(git rev-parse --verify HEAD) || return 1
+        status=$(git status --porcelain --untracked-files=normal) || return 1
+        [ "$commit" = "$current" ] && [ -z "$status" ]
+    }
+    if ! clean_candidate || [ "$(git rev-parse --is-shallow-repository)" != false ]; then
+        echo "BLOCKED candidate (use a clean checkout with full history)" >&2
+        exit 2
+    fi
+    echo "Candidate $commit"
+fi
 
 clean_reason() {
     printf '%s' "$1" | tr '\r\n' '  ' | sed 's/  */ /g; s/^ //; s/ $//'
@@ -32,6 +59,7 @@ wanted() { # name
 record() { # result name reason
     local result="$1" name="$2" reason
     wanted "$name" || return 0
+    recorded=$((recorded + 1))
     reason=$(clean_reason "${3:-}")
     if [ -z "$reason" ]; then reason=ok; fi
     printf '%s %s (%s)\n' "$result" "$name" "$reason"
@@ -49,7 +77,8 @@ slugify() {
 stage() { # name command...
     local name="$1"; shift
     wanted "$name" || return 0
-    local log="$logs/$(slugify "$name").log"
+    local log
+    log="$logs/$(slugify "$name").log"
     if "$@" >"$log" 2>&1; then
         record PASS "$name" "ok"
     else
@@ -63,7 +92,8 @@ stage() { # name command...
 script_stage() { # name command...
     local name="$1"; shift
     wanted "$name" || return 0
-    local log="$logs/$(slugify "$name").log"
+    local log
+    log="$logs/$(slugify "$name").log"
     "$@" >"$log" 2>&1
     local rc=$?
     if [ "$rc" -ne 0 ]; then
@@ -341,7 +371,11 @@ if [ "$qemu_ok" -ne 1 ]; then
 elif model_reason "reliability and fault-injection suite" \
         smollm2-135m-instruct-q4_0.gguf stories260K-q4_0.gguf; then
     reliability_suite() {
-        env RELIABILITY_MODEL_DIR="$ROOT/models" tools/validate.sh
+        if [ "$candidate" -eq 1 ]; then
+            env RELIABILITY_MODEL_DIR="$ROOT/models" tools/validate.sh --long
+        else
+            env RELIABILITY_MODEL_DIR="$ROOT/models" tools/validate.sh
+        fi
     }
     script_stage "reliability and fault-injection suite" reliability_suite
 fi
@@ -437,8 +471,31 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+if [ "$candidate" -eq 1 ]; then
+    stage "release workflow policy" python3 tools/release/check-workflow-policy.py
+    stage "security regression tests" python3 -B -m unittest discover -s tools/security/tests
+    stage "lifecycle and storage stress" env BMLLM_CYCLES=1000 cargo test --release --locked \
+        -p reliability --test lifecycle_stress --test phase29_cycles
+    if command -v gitleaks >/dev/null 2>&1; then
+        stage "history scan" bash tools/security/scan-repo.sh --history
+    else
+        record BLOCKED "history scan" "gitleaks missing"
+    fi
+    if command -v cargo-deny >/dev/null 2>&1; then
+        stage "android deny" cargo deny --manifest-path platform/android/Cargo.toml check
+    fi
+    if command -v cargo-audit >/dev/null 2>&1; then
+        stage "android audit" cargo audit --file platform/android/Cargo.lock
+    fi
+    stage "candidate unchanged" clean_candidate
+fi
+
 # Summary.
 # ---------------------------------------------------------------------------
+if [ "$recorded" -eq 0 ]; then
+    echo "verify-public: INCOMPLETE (no matching stages)" >&2
+    exit 2
+fi
 if [ "$fail" -ne 0 ]; then
     echo "verify-public: FAIL" >&2
     exit 1

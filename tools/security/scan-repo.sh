@@ -2,7 +2,7 @@
 # Privacy scan for the current tree (tracked files only) or all reachable
 # history with --history. Never prints a matched secret value: project rules
 # and external tools emit only category, path, line and a short hash.
-set -u
+set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HELPER="$SCRIPT_DIR/scan_rules.py"
@@ -57,28 +57,28 @@ fi
 
 # External tools run when present on PATH.
 if command -v gitleaks >/dev/null 2>&1; then
-    if [ "$HISTORY" -eq 1 ]; then
-        gitleaks git --no-banner --redact --exit-code 0 \
-            --log-opts="--all" \
-            --report-format json --report-path "$TMP/gitleaks.json" \
-            "$ROOT" >/dev/null 2>"$TMP/gitleaks.err" || true
-        if [ -s "$TMP/gitleaks.json" ]; then
-            python3 "$HELPER" normalize-gitleaks \
-                --report "$TMP/gitleaks.json" >> "$FINDINGS" || exit 2
-        fi
-    else
-        SNAPSHOT="$TMP/tree"
-        mkdir -p "$SNAPSHOT"
-        python3 "$HELPER" export-tree --root "$ROOT" "$SNAPSHOT" || exit 2
-        gitleaks dir --no-banner --redact --exit-code 0 \
-            --report-format json --report-path "$TMP/gitleaks.json" \
-            "$SNAPSHOT" >/dev/null 2>"$TMP/gitleaks.err" || true
-        if [ -s "$TMP/gitleaks.json" ]; then
-            python3 "$HELPER" normalize-gitleaks \
-                --report "$TMP/gitleaks.json" \
-                --strip-prefix "$SNAPSHOT" >> "$FINDINGS" || exit 2
-        fi
+    mode=git
+    input="$ROOT"
+    options=(--log-opts=--all)
+    normalize=()
+    if [ "$HISTORY" -eq 0 ]; then
+        mode=dir
+        input="$TMP/tree"
+        options=()
+        mkdir -p "$input" || exit 2
+        python3 "$HELPER" export-tree --root "$ROOT" "$input" || exit 2
+        normalize=(--strip-prefix "$input")
     fi
+    # Findings use --exit-code 0 and are checked against our allowlist below.
+    # A nonzero scanner exit is an operational failure, even with a partial report.
+    gitleaks "$mode" --no-banner --redact --exit-code 0 ${options[@]+"${options[@]}"} \
+        --report-format json --report-path "$TMP/gitleaks.json" \
+        "$input" >/dev/null 2>"$TMP/gitleaks.err" || {
+            echo "scan-repo: gitleaks execution failed" >&2
+            exit 2
+        }
+    python3 "$HELPER" normalize-gitleaks --report "$TMP/gitleaks.json" \
+        ${normalize[@]+"${normalize[@]}"} >> "$FINDINGS" || exit 2
 fi
 
 if command -v trufflehog >/dev/null 2>&1; then
@@ -101,7 +101,7 @@ if command -v trufflehog >/dev/null 2>&1; then
     fi
 fi
 
-sort -u "$FINDINGS" > "$TMP/findings.sorted.tsv"
+sort -u "$FINDINGS" > "$TMP/findings.sorted.tsv" || exit 2
 cat "$TMP/findings.sorted.tsv"
 
 python3 "$HELPER" check-allowlist --allowlist "$ALLOWLIST" \

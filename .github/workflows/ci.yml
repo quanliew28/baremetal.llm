@@ -346,6 +346,8 @@ jobs:
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - name: gitleaks version
         run: gitleaks version
+      - name: Scanner and release gate regression tests
+        run: python3 -B -m unittest discover -s tools/security/tests
       - name: Repository privacy and secret scan
         run: tools/security/scan-repo.sh
       - name: Unsafe inventory drift

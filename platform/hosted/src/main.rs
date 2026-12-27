@@ -67,7 +67,7 @@ usage:
           [--gpu-balance] (move each matrix's share so neither side waits)
           [--gpu-ternary tq1|t2|auto] (TQ1_0's layout on the GPU: t2 is
           faster and 21 % larger; auto, the default, takes it when it fits)
-          [--gpu-loads texel|global|texel-batches] (how t2 kernels read)
+          [--gpu-loads texel|global|texel-batches|q4-texel] (weight loads)
           [--affinity auto|fast|none] (fast: the fastest cores, one worker
           each; auto, the default on Android: the same where there are slower
           cores too and these may be used)

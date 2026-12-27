@@ -165,7 +165,7 @@ impl core::fmt::Debug for Config {
     }
 }
 
-/// How the weights of the `t2` layout are read. Shared with the CPU,
+/// Weight load strategy. For `t2`, Shared with the CPU,
 /// prefill is 40 % faster through a texel buffer (session 11) and decode 12 %
 /// (session 12: 80 % of the rows, against global loads at their best share, 60).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -177,6 +177,8 @@ pub enum Loads {
     Global,
     /// The batch kernel through a texel buffer, one token with global loads.
     TexelBatches,
+    /// As Texel, plus texel loads for single-token Q4_0 dispatches.
+    Q4Texel,
 }
 
 /// `crates/kgsl` refuses a batch with more jobs that use texel buffers.
@@ -994,7 +996,8 @@ where
             .iter()
             .map(|f| {
                 let (gemv, gemm, per) = match (&f.texel, config.loads) {
-                    (Some(t), Loads::Texel) => (t.gemv, t.gemm, t.per),
+                    (None, Loads::Q4Texel) => (f.q4_texel.unwrap_or(f.gemv), f.gemm, f.per),
+                    (Some(t), Loads::Texel | Loads::Q4Texel) => (t.gemv, t.gemm, t.per),
                     (Some(t), Loads::TexelBatches) => (f.gemv, t.gemm, t.per),
                     _ => (f.gemv, f.gemm, f.per),
                 };

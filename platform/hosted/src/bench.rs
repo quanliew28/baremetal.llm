@@ -50,7 +50,7 @@ usage:
           [--prefill-workers N] [--decode-workers N] [--batch 16..128]
           [--cpus auto|all|topN|LIST] [--pin] [--tuned FILE] [--worker-stats]
           [--kv f32|f16|q8_0]
-          [--gpu-ternary tq1|t2|auto] [--gpu-loads texel|global|texel-batches]
+          [--gpu-ternary tq1|t2|auto] [--gpu-loads texel|global|texel-batches|q4-texel]
   --gpu runs the large matmuls on an Adreno 650 (see bmllm --help); the record
   then names the backend a650-kgsl+cpu. Check the `gpu:` line on stderr: a run
   that fell back to the CPU is not a GPU measurement.

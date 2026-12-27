@@ -1,0 +1,83 @@
+# Separate transfer cases, five numeric and five general.
+request transit transfer new
+say original: Show riders starting at 7. Join increases by 11 and Leave decreases by 3.
+expect text 7
+tap Leave
+expect text 4
+tap Join
+expect text 15
+
+request orchard transfer new
+say original: Display pears starting at 8. Pick +12, Drop -5, Eat -1.
+expect text 8
+tap Drop
+expect text 3
+tap Eat
+expect text 2
+tap Pick
+expect text 14
+
+request meter transfer new
+say original: Show height starting at 0. Rise adds 15 and Fall removes 17.
+expect text 0
+tap Fall
+expect text -17
+tap Rise
+expect text -2
+
+request team transfer new
+say original: Display score starting at 1. Button Try adds 5. Button Kick adds 2. Button Penalty subtracts 3.
+expect text 1
+tap Kick
+expect text 3
+tap Penalty
+expect text 0
+tap Try
+expect text 5
+
+request music transfer new
+say original: Show tempo starting at 120. Faster +10 and Slower -10.
+expect text 120
+tap Slower
+expect text 110
+tap Faster
+expect text 120
+
+request repair transfer new
+say original: Make a crate tally. Start at zero. A button Pack adds 6 to the tally. A button Empty resets it to zero.
+expect text 0
+tap Pack
+tap Pack
+expect text 12
+tap Empty
+expect text 0
+
+request switch transfer new
+say original: Show the word Cold initially. Tapping Heat changes it to Hot. Tapping Cool changes it back to Cold.
+expect text Cold
+tap Heat
+expect text Hot
+tap Cool
+expect text Cold
+
+request double transfer new
+say original: Start with 3 on screen. Each press of Double multiplies the displayed number by two.
+expect text 3
+tap Double
+expect text 6
+tap Double
+expect text 12
+
+request fixed transfer new
+say original: Show level starting at 9. A button Drain sets level to zero. A button Fill sets it to 9.
+expect text 9
+tap Drain
+expect text 0
+tap Fill
+expect text 9
+
+request greeting transfer new
+say original: Display Hello at startup. Change the text to Goodbye when Done is pressed.
+expect text Hello
+tap Done
+expect text Goodbye

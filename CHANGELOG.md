@@ -16,6 +16,8 @@ to a phone without the owner's separate approval.
 
 ### Added
 
+- [Phases 51–54](docs/phase54/README.md) add a paced Android benchmark, optional Adreno Q4 texel loads, a Hexagon verification tool and checked numeric controls for Tap applications.
+
 - Alioth Android shard transport, bounded worker retries and thermal scheduling profiles. See [device evidence](docs/phase50/README.md).
 
 ### Fixed

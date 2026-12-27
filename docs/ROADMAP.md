@@ -12,16 +12,23 @@
 
 Earlier milestones and their original constraints are in the [status archive](STATUS.md).
 
+## Results from Phases 51–54
+
+The [validation report](phase54/README.md) includes the scripts, trace, scores and test conditions.
+
+| Phase | Result and remaining work |
+|---|---|
+| 51 | Completed an hour of paced Android inference. Active speed declined 13.3%, above the 10% target |
+| 52 | Verified both Q4 layouts in simulation. A repeatable physical speedup remains open |
+| 53 | Verified exact HVX INT8 execution through an external probe. CPU was faster |
+| 54 | Passed 200/200 counter cases and 7/10 separate requests. General generation still needs work |
+
 ## Proposed work
 
 These are proposed acceptance criteria, with no committed release dates.
 
 | Phase | What would demonstrate progress |
 |---|---|
-| 51 | Sustain a 60-minute Android run within thermal stops and publish the temperature trace |
-| 52 | Demonstrate repeatable Adreno gains over CPU with matching outputs on a named workload |
-| 53 | Establish Hexagon access and measure a verified offloaded operation |
-| 54 | Reach at least 90% strict app-generation accuracy and report an independent evaluation |
 | 55 | Run a split model on two physical phones and compare logits with a full reference |
 | 56 | Restore distributed KV state after restart and verify the continuation |
 | 57 | Rebalance work after worker loss and rejoin without duplicate output |

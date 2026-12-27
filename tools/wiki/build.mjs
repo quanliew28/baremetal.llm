@@ -24,6 +24,7 @@ const pages = [
   ['Inference','shards','Model partitions','phase43/README'],
   ['Inference','cache','KV cache','phase44/README'],
   ['Inference','apps','Tap programs','phase39/README'],
+  ['Project','validation','Phases 51–54','phase54/README'],
   ['Project','evidence','Device results','phase50/README'],
   ['Project','troubleshooting','Troubleshooting','TROUBLESHOOTING'],
   ['Project','roadmap','Roadmap','ROADMAP'],

@@ -1,5 +1,7 @@
 # Alpha 2 validation
 
+See [Phases 51–54](../phase54/README.md) for the follow-up experiments.
+
 ## Android Adreno placement
 
 On one POCO F3, SmolLM2 135M Instruct Q4_0, four fast cores, f32 KV, 128 context, greedy 32-token completion of “Tell me a short story about a small dog in the park.” Modes rotated for eight rounds. Medians below exclude three warmups. All 15 measured token sequences matched. A separate 12-token GPU check compared 2,456,064 words. Battery readings stayed at or below 33 C.

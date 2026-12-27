@@ -882,7 +882,7 @@ fn the_two_bit_layout_gives_the_reference_words() {
                 if on {
                     assert!(gpu.stats().gpu_calls == 1, "{rows} {share}");
                     let texel = match loads {
-                        Loads::Texel => true,
+                        Loads::Texel | Loads::Q4Texel => true,
                         Loads::Global => false,
                         Loads::TexelBatches => tokens > 1,
                     };
@@ -1160,25 +1160,39 @@ fn admission_counts_the_two_bit_layout() {
     assert_eq!(TernaryChoice::Auto.pick(&gpu, &model, None), Ternary::T2);
 }
 
-/// A `Q4_0` matrix large enough for the four-row kernels.
 #[test]
-fn a_large_q4_matrix_in_four_row_groups_gives_the_reference_words() {
+fn both_q4_layouts_give_the_reference_words_with_each_load_strategy() {
     let cpu = cpu();
     let cols = 4096;
-    let rows = gpu_offload::Q4R4_MIN_WEIGHTS / cols + 3;
-    let data = models::matrix_bytes(5, GgmlType::Q4_0, rows, cols);
-    let w = WeightMatrix::new(GgmlType::Q4_0, rows, cols, &data).unwrap();
-    for tokens in [1usize, 3] {
-        let (x, q) = activations(tokens, cols, false);
-        let mut want = vec![0.0; tokens * rows];
-        backend_scalar::Scalar.matmul(&w, &x, Some(&q), None, tokens, 0..rows, &mut want);
-        let gpu = GpuBackend::new(&*cpu, Sim::new(Fault::None), all_types()).unwrap();
-        assert!(gpu.upload(&w));
-        let mut got = vec![0.0; tokens * rows];
-        gpu.matmul(&w, &x, Some(&q), None, tokens, 0..rows, &mut got);
-        assert!(!gpu.is_off());
-        assert_eq!(gpu.stats().gpu_calls, 1);
-        assert_eq!(bits(&got), bits(&want), "{tokens} tokens");
+    for rows in [64, gpu_offload::Q4R4_MIN_WEIGHTS / cols + 3] {
+        let data = models::matrix_bytes(5, GgmlType::Q4_0, rows, cols);
+        let w = WeightMatrix::new(GgmlType::Q4_0, rows, cols, &data).unwrap();
+        for loads in [Loads::Texel, Loads::Q4Texel] {
+            for tokens in [1usize, 3] {
+                let (x, q) = activations(tokens, cols, false);
+                let mut want = vec![0.0; tokens * rows];
+                backend_scalar::Scalar.matmul(&w, &x, Some(&q), None, tokens, 0..rows, &mut want);
+                let gpu = GpuBackend::new(
+                    &*cpu,
+                    Sim::new(Fault::None),
+                    Config {
+                        loads,
+                        ..all_types()
+                    },
+                )
+                .unwrap();
+                assert!(gpu.upload(&w));
+                let mut got = vec![0.0; tokens * rows];
+                gpu.matmul(&w, &x, Some(&q), None, tokens, 0..rows, &mut got);
+                assert!(!gpu.is_off());
+                assert_eq!(
+                    gpu.with_device(|d| d.texel_dispatches) > 0,
+                    tokens == 1 && loads == Loads::Q4Texel
+                );
+                assert_eq!(gpu.stats().gpu_calls, 1);
+                assert_eq!(bits(&got), bits(&want), "{tokens} tokens");
+            }
+        }
     }
 }
 

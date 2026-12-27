@@ -2,6 +2,8 @@
 
 Start with four ARM64 CPU workers on the POCO F3. Keep the same model file, KV type, context, prompt and token count across trials. Compare generated IDs before comparing speed. Record the build revision and any throttling.
 
+See the [paced endurance test and Q4 texel comparison](phase54/README.md) for additional Android measurements.
+
 ## Reproduce the Android comparison
 
 Use the Android ARM64 build of the hosted CLI in a temporary device directory with the SmolLM2 135M Instruct Q4_0 file named `m`. Run this command in that directory.

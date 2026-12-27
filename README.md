@@ -33,7 +33,7 @@
 | POCO F3 (Alioth) | Android and RAM-only kernel inference. [Deployment and recovery](docs/PORTING.md) |
 | Redmi Note 9 Pro (Joyeuse) | [M3-B.3 host validation](docs/M3B3-VALIDATOR.md) and device-tree inspection. Boot remains unverified |
 | Distributed inference | [Independent API requests or a split model](docs/DISTRIBUTED.md). A Mac and one POCO matched full-model logits over USB |
-| Tap applications | [Generate and test programs](docs/phase39/README.md). The development trial passed 131/200 cases. Review behavior before installing |
+| Tap applications | [Generate and test programs](docs/phase39/README.md). See [numeric controls and general app results](docs/phase54/README.md). Review behavior before installing |
 
 ```mermaid
 flowchart TD
@@ -325,7 +325,8 @@ tools/release-gate.sh      # the full release check (clean work tree required)
 
 ## Learn more
 
-- [Documentation index](docs/README.md) · [FAQ](docs/FAQ.md) · [Proposed phases 51–60](docs/ROADMAP.md)
+- [Documentation index](docs/README.md) · [FAQ](docs/FAQ.md) · [Roadmap through Phase 60](docs/ROADMAP.md)
+- [Paced Android inference, Adreno, Hexagon and app generation](docs/phase54/README.md)
 - [Alpha 2 device results and limitations](docs/phase50/README.md)
 
 - [Board inventory and Joyeuse device-tree inspection](docs/phase40/README.md)

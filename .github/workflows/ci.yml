@@ -56,6 +56,9 @@ jobs:
           cargo test --locked --manifest-path platform/joyeuse/Cargo.toml
           cargo clippy --locked --manifest-path platform/joyeuse/Cargo.toml --all-targets -- -D warnings
           python3 -B tools/phase41/test_pool.py
+          python3 -B tools/phase51/test_sustain.py
+          python3 -B tools/phase52/compare.py --help
+          python3 -B tools/phase53/test_hexagon.py
           python3 -B tools/phase43/test_pipeline.py
       - name: version consistency
         run: tools/release/check-version.sh

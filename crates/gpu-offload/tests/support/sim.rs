@@ -347,6 +347,9 @@ impl Sim {
         let (b, _) = self.locate(addr);
         for f in &FORMATS {
             let mut all = vec![(false, f.gemv, 1), (true, f.gemm, f.per)];
+            if let Some(gemv) = f.q4_texel {
+                all.push((false, gemv, 1));
+            }
             if let Some(t) = &f.texel {
                 all.extend([(false, t.gemv, 1), (true, t.gemm, t.per)]);
             }

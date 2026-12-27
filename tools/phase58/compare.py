@@ -32,12 +32,12 @@ def inspect(path, reference, fitted):
                 decode_tok_s=float(rate))
 
 
-def check_soak(path, reference, fitted):
+def check_soak(path, reference, fitted, seconds=120):
     log = path.read_text(errors="replace")
     field(log, "SOAK PASS")
     field(log, "FIT context=68 limit=128 prompt=5 predictions=64 small_batch=true")
     field(log, f"SOAK context=68 prefill_batch=16 kv_cache={fitted['kv']}")
-    field(log, f"SOAK start seconds=120 workers={fitted['workers']} tokens/iter=64")
+    field(log, f"SOAK start seconds={seconds} workers={fitted['workers']} tokens/iter=64")
     ids = field(log, "SOAK_TOKENS ([0-9,]+)")
     if list(map(int, ids.split(","))) != reference["generated"]:
         raise ValueError("soak reference mismatch")
@@ -46,7 +46,7 @@ def check_soak(path, reference, fitted):
         log, r"THERMAL summary mode=soak .* max=(\d+) samples=(\d+) invalid=0 throttle_events=(\d+) termination=RunEnded")
     trace = re.findall(r"^BMLLM: SOAK t=([0-9.]+)s iter=(\d+) decode_tok_s=([0-9.]+) mismatches=0 guard_temp=(\d+)C", log, re.M)
     if (len(trace) < 2 or int(samples) < 2 or int(count) < 2
-            or float(trace[-1][0]) < 120 or trace[-1][1] != count):
+            or float(trace[-1][0]) < seconds or trace[-1][1] != count):
         raise ValueError("incomplete soak")
     return dict(iterations=int(count), seconds=float(trace[-1][0]), best=float(best),
                 worst=float(worst), peak_mc=int(peak), samples=int(samples),
@@ -57,8 +57,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path)
     parser.add_argument("fitted", type=Path)
-    parser.add_argument("--soak", type=Path, help="optional fitted 120-second hardware run")
+    parser.add_argument("--soak", type=Path, help="optional fitted hardware run")
+    parser.add_argument("--soak-seconds", type=int, help="expected duration (default 120)")
     args = parser.parse_args()
+    if args.soak_seconds is not None and (not args.soak or args.soak_seconds < 1):
+        parser.error("--soak-seconds requires --soak and a positive duration")
     reference = json.loads((Path(__file__).resolve().parents[2] /
                             "tests/vectors/stories15M-q4_0.json").read_text())
     before = inspect(args.baseline, reference, False)
@@ -69,7 +72,7 @@ def main():
         raise ValueError("unexpected session allocation")
     report = dict(baseline=before, fitted=after, tokens=len(reference["generated"]))
     if args.soak:
-        report["soak"] = check_soak(args.soak, reference, after)
+        report["soak"] = check_soak(args.soak, reference, after, args.soak_seconds or 120)
     print(json.dumps(report))
 
 

@@ -1,5 +1,9 @@
 # baremetal.llm — Architecture and Contracts
 
+[Runtime overview](../README.md#the-short-version) · [Distributed data flow](DISTRIBUTED.md) · [Hardware contracts](PORTING.md)
+
+The host coordinator owns scheduling and retry decisions. Each resident Llama stage advances its own session once per token. The first returns a residual row, the last returns logits. The API pool instead runs a complete model per worker. Neither mode shares a writable cache between workers.
+
 Status: the interfaces below have been stable since 2026-12-15. Changes to a
 listed signature are proposed in an issue or pull request and reviewed by the
 maintainers.

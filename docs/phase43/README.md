@@ -14,6 +14,6 @@ The default split is halfway. Use `--cut N` to give the first worker N layers. T
 
 For an SSH-capable second host, install the same revision's native hosted example as `shard` on its PATH, configure a trusted SSH host key and batch login, then add `--last-host user@host`. This transfers the second partition and sensitive activations to that host. Only use an authorized host. The remote path requires clean binary stdio. See [Phase 50](../phase50/README.md) for deadlines, replay and Android transport.
 
-This experimental interface uses token IDs, scalar CPU execution, fixed generation length and at most 256 decoded positions or the model context limit, whichever is smaller. It targets conventional dense Llama models supported by the Phase 26 tensor reader. It runs separately from the phone HTTP pool. SSH, bare-metal transport, other architectures and throughput gains remain unverified.
+This experimental interface uses token IDs, scalar CPU execution, fixed generation length and at most 256 decoded positions or the model context limit, whichever is smaller. It targets conventional dense Llama models supported by the Phase 26 tensor reader. It runs separately from the phone HTTP pool. USB ADB passed a Mac-to-Android parity test. SSH, bare-metal transport, other architectures and throughput gains remain unverified.
 
 Local SmolLM2 Q4_0 produced two 47,634,080-byte partitions and 2,304-byte activation rows. Stories15M Q4_0 also passed with an uneven split at layer one. Both matched full-model logits. See [Phase 44](../phase44/README.md) for prefix reuse.

@@ -1,5 +1,7 @@
 # Xiaomi Redmi Note 9 Pro (`joyeuse`) hardware dossier
 
+> [Current validation boundary](M3-PARTIAL-STATUS-AND-M4-BOUNDARY.md) · [Run the inspector and tests](PORTING.md)
+
 The canonical M1 inventory, with provenance and evidence limits for each subsystem, is [`docs/M1-DEVICE-INVENTORY.md`](M1-DEVICE-INVENTORY.md). This dossier is a hardware reference; DTS declarations below do not establish device runtime state.
 
 **Status:** M1 research; source-level only, no target device inspection

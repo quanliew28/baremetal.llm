@@ -2,7 +2,7 @@
 
 ## Hardware
 
-The only supported device is the **Xiaomi POCO F3 (alioth, SM8250 /
+The only supported bare-metal device is the **Xiaomi POCO F3 (alioth, SM8250 /
 Snapdragon 870)**. The same alioth board is also sold as the Redmi K40 CN
 (`M2012K11AC`) and Xiaomi Mi 11X India (`aliothin`) according to
 `docs/hardware/alioth-capability-matrix.md`; the committed physical evidence
@@ -36,6 +36,10 @@ From the Phase 22 capability matrix (internal record):
   **PHYSICAL VERIFIED**, **FAILED**, **BLOCKED**, **NOT TESTED**.
 * A mock or the Mac never counts as the phone. Phone results are in
   `benchmarks/results/phase22-device/` (2026-12-20).
+
+### Alpha 2 update
+
+See [hardware support](PORTING.md) for Joyeuse host validation, and [POCO results](phase50/README.md) for Android Q4_0 CPU/GPU measurements, USB sharding and RAM-only inference. The table below preserves earlier workload-specific evidence.
 
 ### Phase 22 capability status (POCO F3 / alioth)
 

@@ -1,6 +1,6 @@
 <h1 align="center">baremetal.llm</h1>
 
-<p align="center"><b>We deleted the operating system. The phone still runs an LLM.</b></p>
+<p align="center"><b>Run a language model directly on a POCO F3, with Android still on disk.</b></p>
 
 <p align="center">
   No Linux. No Android. No libc.<br>
@@ -8,6 +8,8 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/quanliew28/baremetal.llm/actions/workflows/ci.yml"><img src="https://github.com/quanliew28/baremetal.llm/actions/workflows/ci.yml/badge.svg?branch=main" alt="Public main CI"></a>
+  <img src="https://img.shields.io/badge/bare_metal-ARM64-blue" alt="Bare-metal ARM64">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
   <img src="https://img.shields.io/badge/Rust-no__std-orange?logo=rust" alt="Rust, no_std">
   <img src="https://img.shields.io/badge/operating_system-none-black" alt="Operating system: none">
@@ -20,15 +22,30 @@
 </p>
 <p align="center"><sub>Not a render. The first boot on a real POCO F3, with no operating system (December 2026).</sub></p>
 
+[Search the wiki](https://quanliew28.github.io/baremetal.llm/) · [Start here](docs/QUICKSTART.md) · [Documentation](docs/README.md) · [Hardware](docs/PORTING.md) · [Benchmarks](docs/PERFORMANCE.md) · [Roadmap](docs/ROADMAP.md) · [Contributing](CONTRIBUTING.md)
+
 ## The short version
 
-Your phone runs a whole operating system before an AI model gets to say one
-word. We wanted to know what happens if you take all of it away.
+**baremetal.llm** is a Rust inference engine for GGUF models. The freestanding kernel loads into RAM over USB, starts eight cores on the POCO F3 and draws its own chat interface. You can also use the engine on a computer, under Android or in QEMU.
 
-So we wrote a kernel in Rust that does one job: **think**. It loads into RAM
-over USB, starts all 8 CPU cores, draws its own chat screen and runs the model.
-Hold the power button and Android comes back, because nothing was written to the
-phone.
+| Alpha 2 capability | Verified scope |
+|---|---|
+| POCO F3 (Alioth) | Android and RAM-only kernel inference. [Deployment and recovery](docs/PORTING.md) |
+| Redmi Note 9 Pro (Joyeuse) | [M3-B.3 host validation](docs/M3B3-VALIDATOR.md) and device-tree inspection. Boot remains unverified |
+| Distributed inference | [Independent API requests or a split model](docs/DISTRIBUTED.md). A Mac and one POCO matched full-model logits over USB |
+| Tap applications | [Generate and test programs](docs/phase39/README.md). The development trial passed 131/200 cases. Review behavior before installing |
+
+```mermaid
+flowchart TD
+  CLI[Hosted CLI] --> Engine[Shared Rust inference core]
+  Android[Android JNI] --> Engine
+  Kernel[Alioth or QEMU kernel] --> Engine
+  Model[GGUF weights and tokenizer] --> Engine
+  Engine --> CPU[Scalar or ARM64 CPU]
+  Engine --> GPU[Optional Adreno on Alioth]
+```
+
+See the [architecture guide](docs/ARCHITECTURE.md) for execution and memory contracts.
 
 **One 10-minute run of Qwen3.5 0.8B on the phone, no operating system:**
 
@@ -125,6 +142,18 @@ and their evidence status are in
 [`docs/inference.md`](docs/inference.md) and [`models/README.md`](models/README.md).
 
 ## How fast is it?
+
+**Alpha 2 on a POCO F3.** Android SmolLM2 135M Instruct Q4_0, four workers, 32 generated tokens. Medians of five measured runs per mode after warmup. All measured token sequences matched.
+
+| Backend | Prompt tokens/s | Decode tokens/s |
+|---|---:|---:|
+| ARM64 CPU | 468.33 | 260.78 |
+| Adreno GPU | 160.28 | 47.64 |
+| 50% GPU share | 245.17 | 63.09 |
+
+Use CPU first for this workload. A separate RAM-only **Stories15M Q4_0** smoke test generated 64 tokens at 40.34 decode tokens/s and returned to Android. The models differ, so these results do not measure OS overhead. See [device evidence and endurance limits](docs/phase50/README.md).
+
+### Other workloads
 
 ### On the phone, without Android
 
@@ -262,6 +291,9 @@ tools/release-gate.sh      # the full release check (clean work tree required)
 
 ## Known limitations
 
+- The Android endurance trial stopped after 330 seconds at its 40 °C battery cutoff. One-hour endurance and energy per token remain unverified.
+- Two-phone sharding and durable distributed cache migration remain open. [Troubleshooting](docs/TROUBLESHOOTING.md) covers worker errors.
+
 - Bare metal supports one phone, the POCO F3 (`alioth`). Other phones are untested and unsupported.
 - Touch is on by default only in the touch interface (`bmllm.mode=tui`).
 - The GPU helps only the 27B ternary model, and an image with it holds your
@@ -292,6 +324,9 @@ tools/release-gate.sh      # the full release check (clean work tree required)
 | `docs/` | Architecture, hardware notes, reports for each development phase |
 
 ## Learn more
+
+- [Documentation index](docs/README.md) · [FAQ](docs/FAQ.md) · [Proposed phases 51–60](docs/ROADMAP.md)
+- [Alpha 2 device results and limitations](docs/phase50/README.md)
 
 - [Board inventory and Joyeuse device-tree inspection](docs/phase40/README.md)
 - [Distribute inference requests across API workers](docs/phase41/README.md)

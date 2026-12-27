@@ -1,5 +1,7 @@
 # Alioth boot artifact and RAM-only deployment procedure
 
+> [Hardware checklist](PORTING.md) · [Recovery](RECOVERY.md). Verify the selected device and unlock state directly in fastboot. Android properties can disagree with the bootloader. Stop if fastboot cannot confirm an unlocked Alioth. This procedure does not apply to Joyeuse.
+
 Status: the builder is **host-only** (it never runs `fastboot`, flash, erase,
 boot, or modifies a phone). The alioth path has since been executed in
 owner-approved windows: stage 1, opt-in stage 2 inference, SMP, opt-in EPSS

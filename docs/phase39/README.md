@@ -51,3 +51,18 @@ python3 tools/phase39/evaluate.py "$model" --gate
 ```
 
 The evaluator saves completed rounds and generated files under `target/phase39`. The full gate requires 180 strict passes in 20 rounds. Resume with the same binary, model and case generator. Use a new output directory after changing any of them.
+
+## Alpha 2 follow-up
+
+The [complete development matrix](../phase50/README.md#endurance-and-application-quality) reached 65.5%. Robot and hotel tasks accounted for 25 failures. Before accepting a program, test the intended state changes, including reversed inputs and boundary values, independently of the model’s own checks.
+
+```mermaid
+flowchart LR
+  Request[User request] --> Plan[Proposed behavior]
+  Plan --> Code[Tap source]
+  Code --> Compile[Compile and test]
+  Compile -->|Diagnostics| Code
+  Compile -->|Candidate| Review[Review source and behavior]
+  Review -->|Approve| Install[Install]
+  Review -->|Reject| Discard[Discard]
+```

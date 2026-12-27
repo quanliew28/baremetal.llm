@@ -304,3 +304,17 @@ On this Apple-silicon host this produces
 `stage` job runs the same commands on `ubuntu-latest` for
 `x86_64-unknown-linux-gnu`. The Android APK job, hosted-runner Gradle SBOM
 path and Linux host target have not been run locally.
+
+## Source updates between releases
+
+```mermaid
+flowchart LR
+  Change[Reviewed source changes] --> Export[Sanitized export]
+  Export --> Verify[Manifest and privacy checks]
+  Verify --> PR[Public pull request]
+  PR --> CI[Public CI]
+  CI -->|Pass| Merge[Merge reviewed revision]
+  Merge --> Confirm[Verify main and shared files]
+```
+
+Reconcile the export with changes already on public main. Check documentation in both trees because the export excludes some evidence. Use the [export policy](../tools/release/public-manifest.toml) and run the public checks on the exact candidate. Keep distribution of binaries, signing and release tags separate from source synchronization.

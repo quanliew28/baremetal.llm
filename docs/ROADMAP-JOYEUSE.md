@@ -1,6 +1,7 @@
 # ROADMAP — baremetal.llm on Xiaomi Redmi Note 9 Pro (joyeuse)
 
-**Project status:** M1 source research partial; M2 architecture and host-only skeleton complete; device bring-up not started
+**Project status.** M2 complete, M3 partial. The [M3-B.3 validator](M3B3-VALIDATOR.md) runs on the host. [Runtime evidence](M3-PARTIAL-STATUS-AND-M4-BOUNDARY.md) remains outstanding. Device bring-up has not started.
+
 **Target:** Xiaomi Redmi Note 9 Pro, codename `joyeuse`
 **SoC target:** Qualcomm Snapdragon 720G (SM7125 family; confirm exact board/revision from the device)
 **Upstream:** https://github.com/quanliew28/baremetal.llm
@@ -199,7 +200,7 @@ Milestones proceed in order, gated by evidence and their exit criteria. Device o
 - [ ] M0 — Upstream baseline
 - [~] M1 — `joyeuse` hardware and boot investigation (`PARTIAL / NOT APPROVED`; exact firmware-matched sources and any authorized read-only device inventory pending)
 - [x] M2 — Platform design and host-only crate skeleton (`docs/M2-DESIGN-JOYEUSE.md`; `HOST-TESTED`)
-- [ ] M3 — Entry point, CPU state and memory handling
+- [ ] M3 — Host contracts implemented. Entry and memory ownership still need runtime evidence
 - [ ] M4 — GIC/timer/UART
 - [ ] M5 — Display/input
 - [ ] M6 — Read-only storage and model loading

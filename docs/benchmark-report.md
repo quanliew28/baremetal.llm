@@ -1,5 +1,7 @@
 # baremetal.llm benchmark report — 2026-12-15
 
+> Dated baseline. For the Alpha 2 comparison and its limits see [device results](phase50/README.md).
+
 **Dated snapshot notice (Phase 16–17).** This report covers the 2026-12-15
 host/emulator record set only. Later physical Android and bare-metal records
 exist under `benchmarks/results/android/` and

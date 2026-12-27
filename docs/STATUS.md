@@ -1,5 +1,9 @@
 # baremetal.llm — Status Report
 
+For active support and known limits see the [documentation index](README.md), [device results](phase50/README.md) and [Joyeuse M3 status](M3-PARTIAL-STATUS-AND-M4-BOUNDARY.md). Dated reports below retain their original scope.
+
+Historical project attribution follows.
+
 Orchestrator: Claude Opus 5.5. Implementation: DeepSeek V4.1 Flash via OpenCode
 (`omniapi/opencode-go/deepseek-v4.1-flash`; the requested "1214" revision tag is
 not exposed by the provider — the project owner approved this id), run as Orca
@@ -17,7 +21,7 @@ workers in isolated git worktrees.
 ## Phase 39, 2026-12-26
 
 [Original Tap generation, compiler feedback and host trials](phase39/README.md).
-The new path is opt-in. The full evaluation and device checks remain open.
+The new path is opt-in. The 200-case development run passed 131 cases. Independent evaluation and device endurance remain open.
 
 ## Phase 38, 2026-12-26
 

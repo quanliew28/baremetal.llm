@@ -28,4 +28,4 @@ The inspector takes a bounded byte slice and supports FDT v17, two address cells
 
 ## Hardware boundary
 
-Joyeuse remains at offline inspection. The matching boot handoff, memory ownership, initial CPU state, timer access, display ownership and recovery path are still unresolved in the [roadmap](../ROADMAP-JOYEUSE.md). No Joyeuse boot image, MMIO bindings or physical device run are claimed. Do not load an Alioth image on Joyeuse.
+Joyeuse supports offline inspection and [host-side boot-contract validation](../M3B3-VALIDATOR.md). The matching boot handoff, memory ownership, initial CPU state, timer access, display ownership and recovery path are still unresolved in the [roadmap](../ROADMAP-JOYEUSE.md). No Joyeuse boot image, MMIO bindings or physical device run are claimed. Do not load an Alioth image on Joyeuse.

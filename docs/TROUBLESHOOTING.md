@@ -248,3 +248,15 @@ bmllm.deadline=<seconds>` to `--cmdline`. Otherwise, extract your own alioth DTB
 script write its matching manifest; do not edit manifests or force a
 mismatched image. Use the documented RAM-only `fastboot boot` path. If a boot
 hangs, hold Power for 10–15 seconds and see [`RECOVERY.md`](RECOVERY.md).
+
+## Alpha 2 diagnostics
+
+| Symptom | First check | Next step |
+|---|---|---|
+| ADB lists the phone twice | Compare the USB and wireless entries in `adb devices -l` | Select one serial explicitly. Two transports cannot act as two handsets |
+| Fastboot disagrees with Android properties | Verify the selected product and bootloader lock state in fastboot | Stop on ambiguity and consult [recovery](RECOVERY.md) |
+| GPU mode loses throughput | Check actual GPU calls and compare generated IDs | Repeat the [CPU baseline](PERFORMANCE.md) with identical inputs |
+| No eligible peer | Check the model ID, authentication, busy state and heat readings | Confirm a trusted endpoint is ready. Efficiency requires normal heat |
+| Pipeline times out | Check the staged binary, USB connection and time to transfer weights | Inspect stderr for replay. Adjust `--timeout` only for known slow operations |
+| Cache acknowledgement fails | Check worker versions and cursor order | End the session and restart both workers from the original prompt |
+| A device trial stops early | Identify the sensor and stop reason from the log | Let the device cool and retain the partial result. Keep protections enabled |

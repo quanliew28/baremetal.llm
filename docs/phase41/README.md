@@ -12,7 +12,7 @@ cargo build --locked --release -p platform-hosted --example api_server
 python3 -B tools/phase41/smoke.py
 ```
 
-The smoke test starts two new loopback servers with their own models and temporary keys. It sends three prompts, checks both workers handled requests, combines the answers, compares one response with single-worker greedy output, and checks failover with an invalid test key. It shuts down both processes. This test does not contact a phone.
+The smoke test starts two new loopback servers with their own models and temporary keys. It sends three prompts, checks both workers handled requests, combines the answers, compares one response with single-worker greedy output, and checks failover with an invalid test key. It shuts down both processes. This test does not contact a phone. For the separate physical USB experiment see [distributed inference](../DISTRIBUTED.md).
 
 ## Connect phones
 

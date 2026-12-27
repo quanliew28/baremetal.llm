@@ -1,5 +1,7 @@
 # AArch64 kernels (`backends/aarch64`)
 
+See [backend measurements](PERFORMANCE.md) for the Android CLI comparison and CPU fallback behavior.
+
 Owner: Agent G. Crate: `backend-aarch64` (`#![no_std]`, no allocation, no
 dependencies beyond `compute`, `platform-api` and `backend-scalar`). It
 implements the frozen `compute::Backend` trait; no frozen signature was

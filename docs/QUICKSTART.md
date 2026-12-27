@@ -1,5 +1,7 @@
 # Quick start
 
+[Documentation index](README.md) · [Common questions](FAQ.md) · [Try two local inference stages](DISTRIBUTED.md)
+
 This guide gets you from a fresh checkout to a generated reply on your
 computer, the same engine in QEMU, and a developer-signed Android APK. The
 bare-metal phone path is separate and carries warnings; read

@@ -1,5 +1,7 @@
 # `alioth` to `joyeuse` compatibility assessment
 
+> This comparison records M2 assumptions. See [Joyeuse M3 progress](PORTING.md) before planning new work.
+
 **Status:** M1 research assessment; source-level, not a port design approval
 **Project snapshot:** `baremetal.llm` commit `658faf7057f20fbd82d7a8eeaf0be502d547dc3e`
 **Joyeuse source basis:** mainline Linux joyeuse DTS at commit [`a79543c10b2022bbe6bc557a4c2f945f3b959e9e`](https://github.com/torvalds/linux/commit/a79543c10b2022bbe6bc557a4c2f945f3b959e9e). See [`HARDWARE-JOYEUSE.md`](HARDWARE-JOYEUSE.md) for node-level links and limitations.

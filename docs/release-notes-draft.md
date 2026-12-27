@@ -1,18 +1,18 @@
-# baremetal.llm 0.1.0-alpha.1 — release notes (DRAFT, not published)
+# baremetal.llm 0.1.0-alpha.2 — release notes (DRAFT, not published)
 
-> Draft for the owner. Nothing has been tagged, uploaded or published. The
-> final text should be the `[0.1.0-alpha.1]` section of `CHANGELOG.md`,
+> Draft for the owner. The source is public. This draft describes prospective release artifacts. The
+> final text should be the `[0.1.0-alpha.2]` section of `CHANGELOG.md`,
 > which the release workflow extracts.
 
 **baremetal.llm** is an LLM inference engine in Rust that runs on a phone's
 CPU with no operating system underneath, and also as an Android app and a
 command-line tool. This is an early developer preview.
 
-## What is in this release
+## Planned artifacts
 
 | Artifact | What it is | Who it is for |
 |---|---|---|
-| `baremetal.llm-0.1.0-alpha.1-source.tar.gz` | Source code (public snapshot; excludes the private research crate held back for licensing review) | Everyone |
+| `baremetal.llm-0.1.0-alpha.2-source.tar.gz` | Source code (public snapshot with [export policy](../tools/release/public-manifest.toml)) | Everyone |
 | `bmllm` hosted CLI archive (built for the staging machine; the release workflow targets Linux x86-64 and has not run on hosted CI) | Run and benchmark GGUF models on a computer | Developers |
 | QEMU kernel archive | The bare-metal kernel for the emulated ARM64 `virt` machine | Developers without the phone |
 | Android APK | The app, signed with the project's release key **only if the owner has configured it**; otherwise a developer-signed build that must not be distributed as a consumer download | Android developers |
@@ -23,6 +23,10 @@ and any phone boot image. Bare-metal images for the POCO F3 must be built
 locally from your own phone's device tree; they are not offered as a download.
 
 ## Highlights
+
+- [Alpha 2 measurements](phase50/README.md) cover Android Adreno, RAM-only inference and a split model across a Mac and a POCO.
+- [Joyeuse validation](PORTING.md) runs on the host. The sole bare-metal phone target remains Alioth.
+- [Adaptive request scheduling](phase42/README.md) and bounded replay support experimental distributed workloads.
 
 - Same inference core on four targets: bare-metal POCO F3, Android, hosted
   CLI, QEMU.
@@ -40,7 +44,7 @@ locally from your own phone's device tree; they are not offered as a download.
 - One phone only (Xiaomi POCO F3, `alioth`); other phones are untested.
 - Bare-metal touch is on by default only in the touch interface
   (`bmllm.mode=tui`); the other modes take input over USB serial.
-- CPU only: no GPU or NPU acceleration on bare metal.
+- Bare-metal GPU acceleration is workload-specific and requires device firmware. No production NPU acceleration is claimed.
 - Large mixture-of-experts models are not supported.
 - Bare-metal failsafes (reset on fault, run deadline, hardware watchdog) are
   boot arguments. The image builder refuses to build without them unless told

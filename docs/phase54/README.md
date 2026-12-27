@@ -28,7 +28,17 @@ python3 -B tools/phase52/compare.py --serial "$ANDROID_SERIAL" "$engine" "$model
 
 `--gpu-all --gpu-loads q4-texel` opts into packaged Adreno single-token Q4_0 kernels for both single-row and four-row layouts. Batch dispatch stays unchanged. The [earlier comparison](../phase50/README.md) supplies the prompt and workload. The script checks GPU work against the CPU, then rotates CPU, global and texel modes for eight rounds, discarding three warmups. A fallback or changed token sequence fails the comparison.
 
-Host simulation matched the scalar reference bit for bit for single-row and four-row Q4 layouts, including three-token batches. The Android build passed. The phone disconnected before the new kernel comparison, so a physical speedup remains unverified. Keep the CPU default for SmolLM2.
+Host simulation matched the scalar reference bit for bit for single-row and four-row Q4 layouts, including three-token batches.
+
+Two separate POCO F3 comparisons each verified 8,415,744 words on the texel path. All 30 measured sequences matched the CPU. The [raw rates](adreno.jsonl) include the initial reference and checked call in each run. Each table entry is a median in tokens/s.
+
+| Backend | First prompt | First decode | Second prompt | Second decode |
+|---|---:|---:|---:|---:|
+| ARM64 CPU | 471.09 | 250.96 | 447.78 | 270.75 |
+| Adreno global | 159.13 | 49.16 | 159.55 | 48.91 |
+| Adreno Q4 texel | 161.26 | 51.15 | 158.12 | 53.23 |
+
+Texel decode improved by 4.0% and 8.8% over global loads. Prompt rates moved in opposite directions. CPU decode remained about five times faster, so keep the CPU default for SmolLM2.
 
 ## Phase 53 · Hexagon INT8
 

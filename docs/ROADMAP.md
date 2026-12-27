@@ -19,7 +19,7 @@ The [validation report](phase54/README.md) includes the scripts, trace, scores a
 | Phase | Result and remaining work |
 |---|---|
 | 51 | Completed an hour of paced Android inference. Active speed declined 13.3%, above the 10% target |
-| 52 | Verified both Q4 layouts in simulation. A repeatable physical speedup remains open |
+| 52 | Q4 texel decode beat global loads by 4.0% and 8.8% on Alioth. The target of beating CPU remains open |
 | 53 | Verified exact HVX INT8 execution through an external probe. CPU was faster |
 | 54 | Passed 200/200 counter cases and 7/10 separate requests. General generation still needs work |
 

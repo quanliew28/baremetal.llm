@@ -326,7 +326,8 @@ for dirpath, dirnames, filenames in os.walk(sbom_dir):
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write(updated)
 PY
-python3 - "$OUT/sbom" <<'PY'
+PYTHONPATH="$SCRIPT_ROOT/tools/release" python3 -B - "$OUT/sbom" <<'PY'
+from sbom_privacy import contains_identifier
 import os
 import socket
 import sys
@@ -351,7 +352,7 @@ for dirpath, dirnames, filenames in os.walk(sys.argv[1]):
         except (UnicodeDecodeError, OSError):
             continue
         for needle in needles:
-            if needle and needle in text:
+            if contains_identifier(text, needle):
                 sys.exit("stage.sh: SBOM contains a private path, username or hostname")
 PY
 

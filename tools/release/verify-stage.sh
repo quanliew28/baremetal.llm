@@ -348,7 +348,8 @@ fi
 # paths or identifiers.
 # ---------------------------------------------------------------------------
 run_provenance_checks() {
-    python3 - <<'PY'
+    PYTHONPATH="$REPO/tools/release" python3 -B - <<'PY'
+from sbom_privacy import contains_identifier
 import hashlib
 import json
 import os
@@ -450,7 +451,7 @@ if os.path.isdir(sbom_dir):
                 body = open(p, encoding="utf-8").read()
             except (UnicodeDecodeError, OSError):
                 continue
-            if any(n and n in body for n in needles):
+            if any(contains_identifier(body, n) for n in needles):
                 sbom_found = True
                 break
         if sbom_found:

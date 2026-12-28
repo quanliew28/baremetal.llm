@@ -438,7 +438,7 @@ for var in ("USER", "LOGNAME"):
 host = socket.gethostname()
 if host and len(host) >= 3:
     needles.append(host)
-found = [n for n in needles if n and n in text]
+found = [n for n in needles if contains_identifier(text, n)]
 if found:
     emit("FAIL", "provenance private paths", "contains private path/username/hostname")
 else:

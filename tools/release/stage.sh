@@ -435,7 +435,8 @@ with open(path, "w", encoding="utf-8") as fh:
 PY
 
 # Refuse to leave private identifiers in the provenance file.
-python3 - "$OUT/BUILD-PROVENANCE.json" <<'PY'
+PYTHONPATH="$SCRIPT_ROOT/tools/release" python3 -B - "$OUT/BUILD-PROVENANCE.json" <<'PY'
+from sbom_privacy import contains_identifier
 import os
 import socket
 import sys
@@ -453,8 +454,8 @@ host = socket.gethostname()
 if host and len(host) >= 3:
     needles.append(host)
 for needle in needles:
-    if needle and needle in text:
-        sys.exit(f"BUILD-PROVENANCE.json contains private string: {needle!r}")
+    if contains_identifier(text, needle):
+        sys.exit("BUILD-PROVENANCE.json contains a private identifier")
 PY
 
 # ---------------------------------------------------------------------------

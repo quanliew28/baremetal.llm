@@ -58,6 +58,9 @@ jobs:
     steps:
       # actions/checkout pinned SHA reused from .github/workflows/ci.yml.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # Gradle 8.14 runs for both the dependency inventory and the APK.
+      - name: Use the runner's preinstalled Java 17
+        run: echo "JAVA_HOME=${JAVA_HOME_17_X64:?}" >> "$GITHUB_ENV"
       - name: Add aarch64-unknown-none target and llvm-tools
         run: |
           rustup target add aarch64-unknown-none
@@ -87,6 +90,9 @@ jobs:
     steps:
       # actions/checkout pinned SHA reused from .github/workflows/ci.yml.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # Gradle 8.14 runs for both the dependency inventory and the APK.
+      - name: Use the runner's preinstalled Java 17
+        run: echo "JAVA_HOME=${JAVA_HOME_17_X64:?}" >> "$GITHUB_ENV"
       - name: Use runner preinstalled Android NDK
         shell: bash
         run: |

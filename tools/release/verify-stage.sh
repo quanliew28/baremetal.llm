@@ -249,6 +249,11 @@ if [ -n "$HOST_TAR" ] && [ -f "$HOST_TAR" ] && check_tar_safety "$HOST_TAR" host
             pass "extract host tarball" "$(basename "$root")/"
             pass "notices + LICENSE in host tarball" "LICENSE, NOTICE, THIRD-PARTY-NOTICES.txt"
             if [ -x "$bin" ]; then
+                if "$bin" info > "$WORK/host-info" && grep -q '^cpu_count: ' "$WORK/host-info"; then
+                    pass "host binary info" "reported CPU count"
+                else
+                    fail "host binary info" "missing platform information"
+                fi
                 out="$("$bin" --version 2>&1)"
                 rc=$?
                 if [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -Eq "^bmllm ${VERSION} \(([0-9a-f]{7,}|unknown)\)$"; then

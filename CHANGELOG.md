@@ -11,8 +11,7 @@ development phase.
 
 ## [0.1.0-alpha.2] - unreleased
 
-Developer-preview release candidate. Nothing is published, pushed or deployed
-to a phone without the owner's separate approval.
+[Phase 60](docs/ROADMAP.md#phase-60-release-decision) keeps this version as a developer preview. Bare-metal phone support is limited to RAM boot on POCO F3. Stable publication is on hold.
 
 ### Added
 

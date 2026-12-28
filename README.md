@@ -327,6 +327,7 @@ tools/release-gate.sh      # the full release check (clean work tree required)
 
 - [Documentation index](docs/README.md) · [FAQ](docs/FAQ.md) · [Roadmap through Phase 60](docs/ROADMAP.md)
 - [Paced Android inference, Adreno, Hexagon and app generation](docs/phase54/README.md)
+- [Phase 60 release decision](docs/ROADMAP.md#phase-60-release-decision) · Alpha 2 remains a developer preview.
 - [Phase 59 candidate audit and endurance results](docs/phase59/README.md)
 - [Alpha 2 device results and limitations](docs/phase50/README.md)
 

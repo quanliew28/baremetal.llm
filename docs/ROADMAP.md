@@ -39,10 +39,17 @@ The [validation report](phase54/README.md) includes the scripts, trace, scores a
 
 The [audit report](phase59/README.md) covers clean builds, scanner failure handling, optional app features, repeated inference and worker recovery. Physical cable removal remains untested. Publishing a stable release still needs a decision from the owner.
 
-## Proposed work
+## Phase 60 release decision
 
-These are proposed acceptance criteria, with no committed release dates.
+**28 December 2026 · Hold stable publication.** Keep `0.1.0-alpha.2` as a developer preview. The [Phase 59 audit](phase59/README.md) supports repeatable inference on the tested hardware. Interfaces can still change between builds, and the recovery trial stopped a client process while the USB cable stayed connected. We cannot promise recovery after physical disconnection.
 
-| Phase | What would demonstrate progress |
+| Target | Scope of the preview |
 |---|---|
-| 60 | Consider a stable release after mandatory gates and owner approval |
+| POCO F3 (Alioth) | Build locally for RAM boot on an unlocked phone. The 10-minute inference test does not establish overnight reliability or calibrated thermal limits. |
+| Other phones | No bare-metal support claim. Joyeuse remains host validation only. |
+| Hosted CLI and QEMU | Check the packaged host tool and emulated ARM64 image separately from phone results. |
+| Android | A developer-signed APK is for testing only. Exclude it from consumer distribution. |
+
+For a stable proposal, document which interfaces will remain compatible and which recovery behaviors users can rely on. Either verify physical USB reconnection or explicitly exclude it from the guarantee. A second phone is unnecessary for an Alioth-only scope.
+
+Before publication, select the version, repeat the [candidate audit](RELEASE.md#candidate-audit) on the exact commit, and verify the [staged artifacts](RELEASE.md#4-verify-artifacts-before-asking-for-publication-approval). Record owner approval for the tag and the specific files to distribute. A successful build alone authorizes neither.

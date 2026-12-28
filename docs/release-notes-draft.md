@@ -1,8 +1,7 @@
 # baremetal.llm 0.1.0-alpha.2 — release notes (DRAFT, not published)
 
-> Draft for the owner. The source is public. This draft describes prospective release artifacts. The
-> final text should be the `[0.1.0-alpha.2]` section of `CHANGELOG.md`,
-> which the release workflow extracts.
+> Draft for the owner. The source is public. This draft describes prospective release artifacts. See the
+> [release decision](ROADMAP.md#phase-60-release-decision) and [changelog](../CHANGELOG.md).
 
 **baremetal.llm** is an LLM inference engine in Rust that runs on a phone's
 CPU with no operating system underneath, and also as an Android app and a
@@ -13,7 +12,7 @@ command-line tool. This is an early developer preview.
 | Artifact | What it is | Who it is for |
 |---|---|---|
 | `baremetal.llm-0.1.0-alpha.2-source.tar.gz` | Source code (public snapshot with [export policy](../tools/release/public-manifest.toml)) | Everyone |
-| `bmllm` hosted CLI archive (built for the staging machine; the release workflow targets Linux x86-64 and has not run on hosted CI) | Run and benchmark GGUF models on a computer | Developers |
+| `bmllm` hosted CLI archive (built for the staging machine; the release workflow targets Linux x86-64) | Run and benchmark GGUF models on a computer | Developers |
 | QEMU kernel archive | The bare-metal kernel for the emulated ARM64 `virt` machine | Developers without the phone |
 | Android APK | The app, signed with the project's release key **only if the owner has configured it**; otherwise a developer-signed build that must not be distributed as a consumer download | Android developers |
 | `SHA256SUMS`, `BUILD-PROVENANCE.json`, SBOMs, `THIRD-PARTY-NOTICES.txt` | Checksums, build inputs, dependency inventory and licence texts | Everyone |
@@ -23,6 +22,9 @@ and any phone boot image. Bare-metal images for the POCO F3 must be built
 locally from your own phone's device tree; they are not offered as a download.
 
 ## Highlights
+
+- The [candidate audit](phase59/README.md) recorded 6,204 matching 64-token iterations in ten minutes on a POCO F3. The flight recorder now skips busy slots under contention to prevent mixed events.
+- Fixed CPU workloads can use [smaller memory allocations](PERFORMANCE.md#phase-58-on-alioth). The [split inference trial](DISTRIBUTED.md) demonstrated local takeover and remote rejoin after a worker stopped. Physical cable removal remains untested.
 
 - [Alpha 2 measurements](phase50/README.md) cover Android Adreno, RAM-only inference and a split model across a Mac and a POCO.
 - [Joyeuse validation](PORTING.md) runs on the host. The sole bare-metal phone target remains Alioth.

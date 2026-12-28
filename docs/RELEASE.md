@@ -62,8 +62,8 @@ records keep the internal Cargo workspace version (`0.1.0`) in their
    build read this file.
 2. Add or update the matching section in [`CHANGELOG.md`](../CHANGELOG.md):
    the heading must be `## [<VERSION>] - ...` (for example
-   `## [0.1.0-alpha.2] - unreleased`). The workflow extracts this section as
-   the draft release notes and fails if it is missing.
+   `## [0.1.0-alpha.2] - unreleased`). Keep [the draft release notes](release-notes-draft.md) in sync.
+   Staging copies that file separately from the changelog.
 3. Leave the workspace package versions in `Cargo.toml` at `0.1.0` (see the
    version policy above); do not bump them with `VERSION`.
 4. Run `tools/release/check-version.sh` and the local checks in section 5 (or
@@ -104,9 +104,8 @@ gh workflow run release.yml --ref "v${version}"
 | `android-apk` | `ubuntu-latest` | `android-apk-dev-or-production` | release APK (`baremetal.llm-<version>-android-arm64-dev-signed.apk` for `--dev`, or `app-release.apk` for production), its `.sha256`, `PROVENANCE.json`, `SHA256SUMS` |
 
 The `stage` job uses the default `ubuntu-latest` target
-(`x86_64-unknown-linux-gnu`) and has not been verified locally on that macOS
-host; treat the Linux host binary as unverified until the hosted job or a
-Linux machine builds it. On an Apple-silicon macOS host, the same
+(`x86_64-unknown-linux-gnu`) and runs the packaged CLI on Linux. Check the result
+for the exact commit under consideration. On an Apple-silicon macOS host, the same
 `tools/release/stage.sh` builds and packages `aarch64-apple-darwin`; that path
 was run and verified locally (internal record). The
 Android APK job remains separate because it needs the NDK and signing

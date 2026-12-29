@@ -1,4 +1,4 @@
-//! `benchcmp --out DIR [--title TITLE] [--historical] FILE...`
+//! `benchcmp --out DIR [--title TITLE] [--historical] [--fail-on-refusal] FILE...`
 
 use benchcmp::{
     analyze_with_mode, metrics::divergent_token_hashes, record::Record, write_outputs,
@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-usage: benchcmp --out DIR [--title TITLE] [--historical] FILE_OR_DIR...
+usage: benchcmp --out DIR [--title TITLE] [--historical] [--fail-on-refusal] FILE_OR_DIR...
        benchcmp --validate FILE_OR_DIR...
   Reads schema-v1/v2 JSON records from files (or *.json in directories), groups
   them by (model sha256, quantization, prompt sha256, gen, workers, ctx),
@@ -18,6 +18,8 @@ usage: benchcmp --out DIR [--title TITLE] [--historical] FILE_OR_DIR...
     results.csv report.md parity.md prefill.svg decode.svg ttft.svg memory.svg sustained.svg
   --historical explicitly allows cross-revision optimization comparisons and
   labels every affected result as HISTORICAL (not an equivalent-build speedup).
+  --fail-on-refusal exits non-zero when any comparison is refused (for CI);
+  the reports are still written.
   host-development and emulated (QEMU) records are flagged NOT hardware.
   --validate parses every input record against the schema and exits non-zero
   if any record is invalid (used by tools/bench-*.sh runners).";
@@ -48,6 +50,7 @@ fn run() -> Result<(), String> {
     let mut inputs: Vec<String> = Vec::new();
     let mut historical = false;
     let mut validate_only = false;
+    let mut fail_on_refusal = false;
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
@@ -74,6 +77,9 @@ fn run() -> Result<(), String> {
             }
             "--validate" => {
                 validate_only = true;
+            }
+            "--fail-on-refusal" => {
+                fail_on_refusal = true;
             }
             a if a.starts_with('-') => return Err(format!("unknown option: {a}\n{USAGE}")),
             a => inputs.push(a.to_string()),
@@ -156,6 +162,12 @@ fn run() -> Result<(), String> {
     );
     for path in written {
         println!("wrote {path}");
+    }
+    if fail_on_refusal && !analysis.refusals.is_empty() {
+        return Err(format!(
+            "{} comparison(s) refused (--fail-on-refusal)",
+            analysis.refusals.len()
+        ));
     }
     Ok(())
 }

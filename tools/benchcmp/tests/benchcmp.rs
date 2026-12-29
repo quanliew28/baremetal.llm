@@ -461,3 +461,50 @@ fn roundtrip_benchmark_to_json_is_parsed_by_benchcmp() {
     assert_eq!(parsed.cpu_features.neon, cpu.neon);
     assert_eq!(parsed.cpu_features.dotprod, cpu.dotprod);
 }
+
+#[test]
+fn fail_on_refusal_exits_nonzero_but_still_writes_reports() {
+    let android = fixture("synthetic_android.json");
+    let baremetal = fixture("synthetic_baremetal.json");
+    let mismatch = fixture("synthetic_mismatch_backend.json");
+
+    // Default: a refused comparison is reported but the tool still succeeds.
+    let dir = tmp_dir("refuse-default");
+    let ok = Command::new(env!("CARGO_BIN_EXE_benchcmp"))
+        .arg("--out")
+        .arg(&dir)
+        .arg(&android)
+        .arg(&baremetal)
+        .arg(&mismatch)
+        .output()
+        .expect("run benchcmp");
+    assert!(ok.status.success(), "default run should succeed: {ok:?}");
+    assert!(dir.join("report.md").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // --fail-on-refusal: exit non-zero, but the reports are still written.
+    let dir = tmp_dir("refuse-strict");
+    let failed = Command::new(env!("CARGO_BIN_EXE_benchcmp"))
+        .arg("--fail-on-refusal")
+        .arg("--out")
+        .arg(&dir)
+        .arg(&android)
+        .arg(&baremetal)
+        .arg(&mismatch)
+        .output()
+        .expect("run benchcmp");
+    assert!(
+        !failed.status.success(),
+        "should fail on refusal: {failed:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&failed.stderr).contains("refused"),
+        "stderr: {}",
+        String::from_utf8_lossy(&failed.stderr)
+    );
+    assert!(
+        dir.join("report.md").exists(),
+        "reports should still be written on refusal"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

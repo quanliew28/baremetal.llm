@@ -20,7 +20,8 @@ usage: benchcmp --out DIR [--title TITLE] [--historical] FILE_OR_DIR...
   labels every affected result as HISTORICAL (not an equivalent-build speedup).
   host-development and emulated (QEMU) records are flagged NOT hardware.
   --validate parses every input record against the schema and exits non-zero
-  if any record is invalid (used by tools/bench-*.sh runners).";
+  if any record is invalid (used by tools/bench-*.sh runners).
+  Long options also accept the form --flag=value (for example --out=DIR).";
 
 fn collect_inputs(args: &[String]) -> Result<Vec<PathBuf>, String> {
     let mut files = Vec::new();
@@ -41,6 +42,43 @@ fn collect_inputs(args: &[String]) -> Result<Vec<PathBuf>, String> {
     Ok(files)
 }
 
+/// Splits a long option written as `--flag=value` into its name and value.
+/// Anything else (a bare flag, a short option or a positional argument) keeps
+/// its text and carries no inline value.
+fn split_long_option(arg: &str) -> (String, Option<String>) {
+    if let Some((flag, value)) = arg.strip_prefix("--").and_then(|rest| rest.split_once('=')) {
+        (format!("--{flag}"), Some(value.to_string()))
+    } else {
+        (arg.to_string(), None)
+    }
+}
+
+/// The value of an option, taken from `--flag=value` when present, otherwise
+/// from the following argument.
+fn option_value(
+    param: &str,
+    inline: Option<String>,
+    args: &[String],
+    i: &mut usize,
+) -> Result<String, String> {
+    if let Some(value) = inline {
+        return Ok(value);
+    }
+    *i += 1;
+    args.get(*i)
+        .cloned()
+        .ok_or_else(|| format!("missing value for {param}"))
+}
+
+/// Refuses an inline value on a flag that takes none, e.g. `--historical=1`.
+fn reject_inline_value(param: &str, inline: &Option<String>) -> Result<(), String> {
+    if inline.is_some() {
+        Err(format!("{param} takes no value\n{USAGE}"))
+    } else {
+        Ok(())
+    }
+}
+
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut out_dir = PathBuf::from("benchcmp-out");
@@ -50,33 +88,27 @@ fn run() -> Result<(), String> {
     let mut validate_only = false;
     let mut i = 0usize;
     while i < args.len() {
-        match args[i].as_str() {
+        // Accept both "--flag value" and the GNU-style "--flag=value".
+        let (name, inline) = split_long_option(&args[i]);
+        match name.as_str() {
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return Ok(());
             }
             "--out" | "-o" => {
-                i += 1;
-                let v = args
-                    .get(i)
-                    .ok_or_else(|| "missing value for --out".to_string())?;
-                out_dir = PathBuf::from(v);
+                out_dir = PathBuf::from(option_value("--out", inline, &args, &mut i)?);
             }
-            "--title" => {
-                i += 1;
-                title = args
-                    .get(i)
-                    .cloned()
-                    .ok_or_else(|| "missing value for --title".to_string())?;
-            }
+            "--title" => title = option_value("--title", inline, &args, &mut i)?,
             "--historical" => {
+                reject_inline_value("--historical", &inline)?;
                 historical = true;
             }
             "--validate" => {
+                reject_inline_value("--validate", &inline)?;
                 validate_only = true;
             }
             a if a.starts_with('-') => return Err(format!("unknown option: {a}\n{USAGE}")),
-            a => inputs.push(a.to_string()),
+            _ => inputs.push(args[i].clone()),
         }
         i += 1;
     }

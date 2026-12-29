@@ -13,6 +13,7 @@ mod bench;
 mod data;
 #[cfg(feature = "apps")]
 mod demo_cli;
+mod info_json;
 mod models;
 mod profile_mem;
 #[cfg(feature = "apps")]
@@ -47,7 +48,7 @@ fn version_line() -> String {
 const USAGE: &str = "\
 usage:
   bmllm --version
-  bmllm info [--model M]
+  bmllm info [--model M] [--json]  (--json: machine-readable manifest)
   bmllm models list|inspect|verify <dir>
   bmllm paged-bench --model M [--budget-mib N] [--frame-kib N] [--verify none|sha256]
   bmllm paged-bench run --model M [--budget-mib N | --ram-budget-mib N] [--frame-kib N]
@@ -113,6 +114,7 @@ struct Opts {
     ram_budget_mib: Option<u64>,
     ids: bool,
     no_bos: bool,
+    json: bool,
     print_token_ids: bool,
     stop_at_eos: bool,
     no_repack: bool,
@@ -187,6 +189,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
             }
             "--ids" => o.ids = true,
             "--no-bos" => o.no_bos = true,
+            "--json" => o.json = true,
             "--print-token-ids" => o.print_token_ids = true,
             "--stop-at-eos" => o.stop_at_eos = true,
             "--no-repack" => o.no_repack = true,
@@ -228,6 +231,9 @@ fn model_path(o: &Opts) -> Result<&str, String> {
 }
 
 fn cmd_info(o: &Opts) -> Result<(), String> {
+    if o.json {
+        return info_json::print(o.model.as_deref().or(o.positional.as_deref()));
+    }
     let info = platform_info();
     println!("device: {}", info.device);
     println!("boot_env: {}", info.boot_env.as_str());

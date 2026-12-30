@@ -247,6 +247,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
+name = "context-memory"
+version = "0.1.0"
+dependencies = [
+ "compute",
+ "platform-api",
+ "storage-api",
+]
+
+[[package]]
 name = "cpubits"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -640,6 +649,7 @@ version = "0.1.0"
 dependencies = [
  "backend-api",
  "compute",
+ "context-memory",
  "exec-graph",
  "model-format",
  "paged-weights",
@@ -1147,6 +1157,7 @@ dependencies = [
  "backend-api",
  "benchmark",
  "compute",
+ "context-memory",
  "exec-planner",
  "inference-core",
  "model-format",

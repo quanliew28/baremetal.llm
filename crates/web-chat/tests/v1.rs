@@ -67,8 +67,9 @@ impl Api {
         assert_eq!(status, 200, "{body}");
         api.key = body
             .strip_prefix("{\"key\":\"")
-            .and_then(|b| b.strip_suffix("\"}"))
+            .and_then(|b| b.split_once('"'))
             .unwrap()
+            .0
             .into();
         api
     }
@@ -177,7 +178,7 @@ fn off_unless_allowed() {
     let (status, body) = p.ask(&get("/api/key", CODE));
     assert_eq!(
         (status, body.as_str()),
-        (200, r#"{"allowed":false,"made":false}"#)
+        (200, r#"{"allowed":false,"made":false,"wifi":null}"#)
     );
     assert_eq!(p.ask(&post("/api/key", "new")).0, 409);
 }
@@ -229,9 +230,53 @@ fn a_key_is_made_on_the_page_with_the_code_and_can_be_revoked() {
     let (status, body) = api.ask(&get("/api/key", CODE));
     assert_eq!(
         (status, body.as_str()),
-        (200, r#"{"allowed":true,"made":true}"#)
+        (200, r#"{"allowed":true,"made":true,"wifi":null}"#)
     );
     assert_eq!(api.ask(&post("/api/key", "revoke")).0, 200);
+    assert_eq!(api.ask(&models).0, 401);
+}
+
+/// The switch, and a key that outlives a restart by its hash.
+#[test]
+fn off_and_on_again_with_the_same_key() {
+    let mut api = Api::allowed(counting);
+    let (_, made) = api.ask(&post("/api/key", "new"));
+    let field = |name: &str| {
+        let (_, rest) = made.split_once(&format!("\"{name}\":\"")).unwrap();
+        rest.split_once('"').unwrap().0.to_string()
+    };
+    let print = field("sha256");
+    assert_eq!(print.len(), 64);
+    api.key = field("key");
+    let models = api.request("GET", "/v1/models", "", "");
+    assert_eq!(api.ask(&models).0, 200);
+    // Off ends what the model still does for a program.
+    api.chat("{}");
+    api.pass(50);
+    assert_eq!(api.model.open.len(), 1);
+    api.pair.server.turn_api(false);
+    assert_eq!(api.ask(&models).0, 404);
+    assert_eq!(api.model.cancelled.len(), 1);
+    assert_eq!(api.ask(&post("/api/key", "new")).0, 409);
+    api.pair.server.turn_api(true);
+    assert_eq!(api.ask(&models).0, 200);
+
+    // Another start, told the hash alone.
+    let key = api.key.clone();
+    let mut api = Api::allowed(|out| {
+        out.fill(9);
+        true
+    });
+    api.key = key;
+    assert_eq!(api.ask(&models).0, 401);
+    let mut sha256 = [0; 32];
+    for (i, b) in sha256.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&print[i * 2..i * 2 + 2], 16).unwrap();
+    }
+    api.pair.server.keep_api_key(sha256);
+    assert_eq!(api.ask(&models).0, 200);
+    // A new key takes its place.
+    assert_eq!(api.ask(&post("/api/key", "new")).0, 200);
     assert_eq!(api.ask(&models).0, 401);
 }
 
@@ -249,8 +294,24 @@ fn host_origin_method_and_size_are_checked() {
     let mut api = Api::new();
     let ask = api.request("GET", "/v1/models", "", "");
     assert_eq!(api.ask(&ask.replace("192.168.77.1", "evil.test")).0, 421);
-    let from = api.request("GET", "/v1/models", "Origin: http://evil.test\r\n", "");
-    assert_eq!(api.ask(&from).0, 403);
+    // A page from elsewhere may ask, with the key only, and may read it.
+    let from = "Origin: http://evil.test\r\n";
+    let ask = api.request("GET", "/v1/models", from, "");
+    let h = api.send(&ask);
+    let (status, top, _) = api.end(h);
+    assert_eq!(status, 200);
+    assert!(top.contains("Access-Control-Allow-Origin: *"), "{top}");
+    let bare = |method, path| format!("{method} {path} HTTP/1.1\r\n{HOST}{from}\r\n");
+    assert_eq!(api.ask(&bare("GET", "/v1/models")).0, 401);
+    let h = api.send(&bare("OPTIONS", "/v1/chat/completions"));
+    let (status, top, body) = api.end(h);
+    assert_eq!((status, body.as_str()), (204, ""));
+    assert!(top.contains("Access-Control-Allow-Headers: *, Authorization"));
+    // Nothing else is for it.
+    assert_eq!(api.ask(&bare("GET", "/health")).0, 403);
+    assert_eq!(api.ask(&bare("OPTIONS", "/api/key")).0, 405);
+    let h = api.send(&post("/api/key", "revoked?"));
+    assert!(!api.end(h).1.contains("Access-Control"));
     let own = api.request("GET", "/v1/models", "Origin: http://192.168.77.1\r\n", "");
     assert_eq!(api.ask(&own).0, 200);
     let wrong = api.request("GET", "/v1/chat/completions", "", "");

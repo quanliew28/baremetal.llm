@@ -508,3 +508,25 @@ fn fail_on_refusal_exits_nonzero_but_still_writes_reports() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn accepts_equals_form_long_options() {
+    // GNU-style "--flag=value" must work the same as "--flag value".
+    let dir = tmp_dir("equals");
+    let out = Command::new(env!("CARGO_BIN_EXE_benchcmp"))
+        .arg(format!("--out={}", dir.to_str().unwrap()))
+        .arg("--title=synthetic equals")
+        .arg(fixture("synthetic_android.json"))
+        .arg(fixture("synthetic_baremetal.json"))
+        .output()
+        .expect("run benchcmp");
+    assert!(out.status.success(), "{out:?}");
+    let report = dir.join("report.md");
+    assert!(report.exists(), "--out=DIR should be honoured");
+    let text = std::fs::read_to_string(&report).unwrap();
+    assert!(
+        text.contains("synthetic equals"),
+        "--title=VALUE should be honoured, report was: {text}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -75,6 +75,8 @@ pub mod weights;
 pub use weights::WeightRef;
 pub mod repack;
 pub use repack::{repack_kx4, repack_q4_0x4, repack_q8_0x4, KRepacked, Q4x4Repacked, Q8x4Repacked};
+pub mod managed;
+pub mod managed_session;
 pub mod sampler;
 pub mod speech;
 pub mod vision;
@@ -94,6 +96,8 @@ pub enum InferenceError {
     TokenOutOfRange(u32),
     Cancelled,
     EmptyInput,
+    /// The context memory failed; [`Session::take_context_error`] says why.
+    ContextMemory,
     /// Typed accelerator execution failure carrying the backend id and the
     /// contract/runtime reason.
     Accelerator(AcceleratorFailure),
@@ -1615,6 +1619,8 @@ pub(crate) enum KvStorage {
     F32(Vec<f32>),
     F16(Vec<u16>),
     Q8_0(Vec<u8>),
+    /// Bounded context memory in place of the full cache.
+    Managed(Box<context_memory::manager::ManagedContext>),
 }
 
 impl KvStorage {
@@ -1651,6 +1657,8 @@ impl KvStorage {
             Self::F32(v) => (KvType::F32, v.len()),
             Self::F16(v) => (KvType::F16, v.len()),
             Self::Q8_0(v) => (KvType::Q8_0, v.len() / Q8_0_BLOCK_BYTES * QK),
+            // Callers that resize or park a cache refuse this one first.
+            Self::Managed(_) => (KvType::F32, 0),
         }
     }
 
@@ -1660,6 +1668,7 @@ impl KvStorage {
             Self::F32(v) => (v.len() as u64) * 4,
             Self::F16(v) => (v.len() as u64) * 2,
             Self::Q8_0(v) => v.len() as u64,
+            Self::Managed(m) => m.metrics().resident_bytes(),
         }
     }
 }
@@ -1988,6 +1997,15 @@ impl KvLayout for F16Layout {
 }
 
 pub(crate) struct Q8Layout;
+
+impl Q8Layout {
+    /// A `Q8_0` block is a group of 32 of this codec, byte for byte.
+    const CODEC: compute::kv::KvCodec = compute::kv::KvCodec::Q8 { group: QK as u8 };
+}
+
+/// Longest head whose four sums [`Q8Layout`] holds on its stack.
+const MAX_BATCHED_HEAD: usize = 512;
+
 impl KvLayout for Q8Layout {
     type Elem = u8;
 
@@ -2016,7 +2034,92 @@ impl KvLayout for Q8Layout {
         scores: &mut [f32],
         out: &mut [f32],
     ) {
-        backend.attention_head_q8(q, k, v, kv_len, head_dim, scale, scores, out);
+        assert_eq!((q.len(), out.len()), (head_dim, head_dim));
+        let scores = &mut scores[..kv_len];
+        backend.kv_scores(Self::CODEC, q, k, scale, scores);
+        backend.softmax(scores);
+        out.fill(0.0);
+        backend.kv_accumulate(Self::CODEC, scores, v, out);
+    }
+
+    /// Four queries at a time over the rows all of them read, then each over
+    /// the few that only it reads. The kernels for one and for four queries
+    /// add in the same order, so a token's bits do not depend on its chunk.
+    #[allow(clippy::too_many_arguments)]
+    fn attention_head_batch(
+        backend: &dyn Backend,
+        n: usize,
+        q: &[f32],
+        q_stride: usize,
+        k: &[u8],
+        v: &[u8],
+        kv_lens: &[usize],
+        head_dim: usize,
+        scale: f32,
+        scores: &mut [f32],
+        scores_stride: usize,
+        out: &mut [f32],
+        out_stride: usize,
+    ) {
+        /// Rows that go through the kernels together, and stay in L1.
+        const TILE: usize = 64;
+        let row = Self::CODEC.row_bytes(head_dim);
+        let query = |i: usize| &q[i * q_stride..][..head_dim];
+        let whole = if head_dim <= MAX_BATCHED_HEAD {
+            n / 4 * 4
+        } else {
+            0
+        };
+        for from in (0..whole).step_by(4) {
+            let lens = &kv_lens[from..from + 4];
+            let shared = lens.iter().copied().min().unwrap_or(0);
+            let mut four = [0f32; 4 * TILE];
+            let queries = [0, 1, 2, 3].map(|i| query(from + i));
+            for at in (0..shared).step_by(TILE) {
+                let rows = TILE.min(shared - at);
+                let four = &mut four[..4 * rows];
+                let keys = &k[at * row..(at + rows) * row];
+                backend.kv_scores4(Self::CODEC, queries, keys, scale, four);
+                for (i, part) in four.chunks_exact(rows).enumerate() {
+                    scores[(from + i) * scores_stride + at..][..rows].copy_from_slice(part);
+                }
+            }
+            let mut sums = [0f32; 4 * MAX_BATCHED_HEAD];
+            let sums = &mut sums[..4 * head_dim];
+            for (i, &len) in lens.iter().enumerate() {
+                let s = &mut scores[(from + i) * scores_stride..][..len];
+                let keys = &k[shared * row..len * row];
+                backend.kv_scores(Self::CODEC, queries[i], keys, scale, &mut s[shared..]);
+                backend.softmax(s);
+            }
+            for at in (0..shared).step_by(TILE) {
+                let rows = TILE.min(shared - at);
+                let four = &mut four[..4 * rows];
+                for (i, part) in four.chunks_exact_mut(rows).enumerate() {
+                    part.copy_from_slice(&scores[(from + i) * scores_stride + at..][..rows]);
+                }
+                let values = &v[at * row..(at + rows) * row];
+                backend.kv_accumulate4(Self::CODEC, four, values, sums);
+            }
+            for (i, (&len, sum)) in lens.iter().zip(sums.chunks_exact_mut(head_dim)).enumerate() {
+                let p = &scores[(from + i) * scores_stride..][shared..len];
+                backend.kv_accumulate(Self::CODEC, p, &v[shared * row..len * row], sum);
+                out[(from + i) * out_stride..][..head_dim].copy_from_slice(sum);
+            }
+        }
+        for (i, &len) in kv_lens.iter().enumerate().take(n).skip(whole) {
+            Self::attention_head(
+                backend,
+                query(i),
+                &k[..len * row],
+                &v[..len * row],
+                len,
+                head_dim,
+                scale,
+                &mut scores[i * scores_stride..][..len],
+                &mut out[i * out_stride..][..head_dim],
+            );
+        }
     }
 }
 
@@ -4479,6 +4582,9 @@ const POLICY_PREFILL_BATCH: usize = 64;
 /// policy lets pass between two [`StepHook`] calls.
 const POLICY_LAYER_BYTE_TOKENS_PER_WORKER: u64 = 1 << 29;
 
+/// The question is most often within this many tokens of a prompt's end.
+pub const PROMPT_END: usize = 128;
+
 /// Prefill chunk for a model of `model_bytes` in `n_layers` run by `workers`:
 /// a multiple of 16, from 16 to 64. The hook (Stop, thermal check) runs once
 /// per layer of a chunk, so models with larger layers get smaller chunks.
@@ -6856,10 +6962,11 @@ impl NodeExecutor for LlamaLayerExecutor<'_, '_> {
                 };
                 if row_pool.workers() > 1 && d > 0 && head_dim <= POOLED_ROPE_MAX {
                     let base_pos = self.base_pos;
+                    let exact = managed::rope(self.kv, self.layer_idx);
                     // Turns the `heads` heads of token `t`'s query row, then those
                     // of its key row, with that position's table.
                     let turn = |t: usize, q: &mut [f32], k: &[AtomicU32], rope: &mut [f32]| {
-                        rope_table(base_pos + t, head_dim, theta_scale, rope);
+                        managed::rope_table(exact, base_pos + t, theta_scale, rope);
                         for head in q.chunks_exact_mut(head_dim).take(heads) {
                             apply_rope_table(head, head_dim, rope);
                         }
@@ -6891,7 +6998,12 @@ impl NodeExecutor for LlamaLayerExecutor<'_, '_> {
                         .zip(k.chunks_exact_mut(kv_dim))
                         .enumerate()
                     {
-                        rope_table(self.base_pos + t, head_dim, theta_scale, rope);
+                        managed::rope_table(
+                            managed::rope(self.kv, self.layer_idx),
+                            self.base_pos + t,
+                            theta_scale,
+                            rope,
+                        );
                         for head in q.chunks_exact_mut(head_dim).take(heads) {
                             apply_rope_table(head, head_dim, rope);
                         }
@@ -6949,6 +7061,14 @@ impl NodeExecutor for LlamaLayerExecutor<'_, '_> {
                         self.cfg.head_dim,
                         self.layer_idx,
                     ),
+                    KvStorage::Managed(m) => managed::store(
+                        m,
+                        self.layer_idx,
+                        self.base_pos,
+                        self.tokens,
+                        self.k,
+                        self.v,
+                    )?,
                 }
                 let exec = CpuExecutor::new(self.backend, self.counters);
                 for _ in 0..self.tokens {
@@ -6966,6 +7086,22 @@ impl NodeExecutor for LlamaLayerExecutor<'_, '_> {
                     || usize::from(op.head_dim) != head_dim
                 {
                     return Err(ExecError::InvalidBinding);
+                }
+                if let KvStorage::Managed(m) = &mut *self.kv {
+                    let exec = CpuExecutor::new(self.backend, self.counters);
+                    for _ in 0..self.tokens * self.cfg.n_heads {
+                        exec.record(OpKind::AttentionHead);
+                    }
+                    return managed::attend(
+                        m,
+                        self.layer_idx,
+                        self.base_pos,
+                        self.tokens,
+                        f32::from_bits(op.scale_bits),
+                        self.q,
+                        self.backend,
+                        self.pool,
+                    );
                 }
                 let layer_stride = 2 * self.ctx_len * kv_dim;
                 let k_base = self.layer_idx * layer_stride;
@@ -7016,6 +7152,7 @@ impl NodeExecutor for LlamaLayerExecutor<'_, '_> {
                         self.staging,
                         self.head_out,
                     ),
+                    KvStorage::Managed(_) => return Err(ExecError::InvalidBinding),
                 }
                 Ok(())
             }
@@ -7621,6 +7758,8 @@ pub struct Session<'m, 'a> {
     /// Set by [`Self::prefill_part`] while more of the prompt follows the
     /// chunk being computed: the Llama path then leaves the output layer out.
     skip_output: bool,
+    /// See `set_prompt_rest`; `usize::MAX` when not told.
+    prompt_rest: usize,
     /// Rows that stand for the tokens of a picture, and the first's position.
     media: Option<(usize, Vec<f32>)>,
 }
@@ -8682,6 +8821,7 @@ impl<'m, 'a> Session<'m, 'a> {
                 matmul_ops_per_backend: [0; MAX_BACKENDS],
                 lost: false,
                 skip_output: false,
+                prompt_rest: usize::MAX,
                 media: None,
             });
         }
@@ -8754,6 +8894,7 @@ impl<'m, 'a> Session<'m, 'a> {
             matmul_ops_per_backend: [0; MAX_BACKENDS],
             lost: false,
             skip_output: false,
+            prompt_rest: usize::MAX,
             media: None,
         })
     }
@@ -8896,6 +9037,9 @@ impl<'m, 'a> Session<'m, 'a> {
     ) -> Result<AcceleratorAttachReport, QuarantineAttachError> {
         if self.accelerator.is_some() {
             return Err(accelerator_invalid("accelerator already attached").into());
+        }
+        if self.managed().is_some() {
+            return Err(accelerator_invalid("accelerator requires the full KV cache").into());
         }
         if self.prefill_batch != PREFILL_BATCH {
             return Err(
@@ -9447,7 +9591,11 @@ impl<'m, 'a> Session<'m, 'a> {
         max_bytes: u64,
     ) -> Result<(), InferenceError> {
         let from = self.context_len;
-        if self.pos != 0 || self.accelerator.is_some() || context_len == 0 {
+        if self.pos != 0
+            || self.accelerator.is_some()
+            || context_len == 0
+            || self.managed().is_some()
+        {
             return Err(InferenceError::Model(GgufError::InvalidConfig(
                 "context_len",
             )));
@@ -9461,6 +9609,7 @@ impl<'m, 'a> Session<'m, 'a> {
             KvStorage::F32(_) => KvType::F32,
             KvStorage::F16(_) => KvType::F16,
             KvStorage::Q8_0(_) => KvType::Q8_0,
+            KvStorage::Managed(_) => return Err(graph_error()),
         };
         let opts = SessionOptions {
             kv_type,
@@ -9499,14 +9648,15 @@ impl<'m, 'a> Session<'m, 'a> {
         self.context_len
     }
     pub fn memory(&self) -> MemoryUsage {
-        match &self.state {
+        let full = match &self.state {
             SessionState::Llama(ls) => MemoryUsage {
                 kv_cache_bytes: ls.kv_cache_bytes,
                 scratch_bytes: ls.scratch_bytes,
             },
             SessionState::Qwen35(q) => q.memory(),
             SessionState::Lfm3(s) => s.memory(),
-        }
+        };
+        self.managed_memory().unwrap_or(full)
     }
     /// Logical backend operations executed since the last
     /// [`Session::reset_op_counters`], counted through
@@ -9544,6 +9694,9 @@ impl<'m, 'a> Session<'m, 'a> {
     pub fn reset(&mut self) {
         self.pos = 0;
         self.media = None;
+        if let Some(m) = self.managed_mut() {
+            m.clear();
+        }
         match &mut self.state {
             SessionState::Qwen35(q) => q.reset(),
             SessionState::Lfm3(s) => s.reset(),
@@ -9560,6 +9713,9 @@ impl<'m, 'a> Session<'m, 'a> {
             return false;
         }
         if pos > self.pos {
+            return false;
+        }
+        if self.managed_mut().is_some_and(|m| !m.truncate(pos)) {
             return false;
         }
         self.pos = pos;
@@ -9605,10 +9761,40 @@ impl<'m, 'a> Session<'m, 'a> {
         self.prefill_part(tokens, true, backend, pool, hook)
     }
 
+    /// How many tokens of the prompt follow the next [`Self::prefill_part`].
+    /// Not needed for the last part. Bounded context modes read more of the
+    /// history for the last [`PROMPT_END`] tokens.
+    pub fn set_prompt_rest(&mut self, tokens: usize) {
+        self.prompt_rest = tokens;
+    }
+
+    fn mark_prompt_end(&mut self, last: bool, left: usize) {
+        let rest = if last { 0 } else { self.prompt_rest };
+        if let Some(m) = self.managed_mut() {
+            m.set_prompt_end(rest.saturating_add(left) < PROMPT_END);
+        }
+    }
+
     /// [`Self::prefill`] for a part of a prompt. With `last` false more of the
     /// prompt follows, so models that can skip the output layer do, and
     /// `logits()` is unspecified until a call with `last` set.
     pub fn prefill_part(
+        &mut self,
+        tokens: &[u32],
+        last: bool,
+        backend: &dyn Backend,
+        pool: &dyn WorkerPool,
+        hook: &mut dyn StepHook,
+    ) -> Result<(), InferenceError> {
+        let r = self.prefill_chunks(tokens, last, backend, pool, hook);
+        self.prompt_rest = usize::MAX;
+        if let Some(m) = self.managed_mut() {
+            m.set_prompt_end(false);
+        }
+        self.name_context_failure(r)
+    }
+
+    fn prefill_chunks(
         &mut self,
         tokens: &[u32],
         last: bool,
@@ -9638,7 +9824,9 @@ impl<'m, 'a> Session<'m, 'a> {
             while done < tokens.len() {
                 let chunk_len = core::cmp::min(self.prefill_batch, tokens.len() - done);
                 let base_pos = self.pos;
+                self.mark_prompt_end(last, tokens.len() - done - chunk_len);
                 let last = last && done + chunk_len == tokens.len();
+                self.begin_chunk(&tokens[done..done + chunk_len])?;
                 self.forward_qwen35(
                     &tokens[done..done + chunk_len],
                     PlacementPhase::Prefill,
@@ -9650,6 +9838,7 @@ impl<'m, 'a> Session<'m, 'a> {
                     None,
                 )?;
                 self.pos = base_pos + chunk_len;
+                self.commit_chunk();
                 done += chunk_len;
             }
             return Ok(());
@@ -9658,6 +9847,8 @@ impl<'m, 'a> Session<'m, 'a> {
         while done < tokens.len() {
             let chunk_len = core::cmp::min(self.prefill_batch, tokens.len() - done);
             let base_pos = self.pos;
+            self.mark_prompt_end(last, tokens.len() - done - chunk_len);
+            self.begin_chunk(&tokens[done..done + chunk_len])?;
             if self.model.is_lfm3() {
                 self.forward_lfm3(
                     &tokens[done..done + chunk_len],
@@ -9668,6 +9859,7 @@ impl<'m, 'a> Session<'m, 'a> {
                 )?;
                 done += chunk_len;
                 self.pos += chunk_len;
+                self.commit_chunk();
                 continue;
             }
             self.skip_output = !(last && done + chunk_len == tokens.len());
@@ -9683,12 +9875,24 @@ impl<'m, 'a> Session<'m, 'a> {
             self.skip_output = false;
             r?;
             self.pos = base_pos + chunk_len;
+            self.commit_chunk();
             done += chunk_len;
         }
         Ok(())
     }
     /// Processes one token; afterwards `logits()` is updated.
     pub fn decode(
+        &mut self,
+        token: u32,
+        backend: &dyn Backend,
+        pool: &dyn WorkerPool,
+        hook: &mut dyn StepHook,
+    ) -> Result<(), InferenceError> {
+        let r = self.decode_one(token, backend, pool, hook);
+        self.name_context_failure(r)
+    }
+
+    fn decode_one(
         &mut self,
         token: u32,
         backend: &dyn Backend,
@@ -9703,6 +9907,7 @@ impl<'m, 'a> Session<'m, 'a> {
             return Err(InferenceError::ContextExhausted);
         }
         let pos = self.pos;
+        self.begin_chunk(&[token])?;
         if matches!(self.state, SessionState::Qwen35(_)) {
             self.forward_qwen35(
                 &[token],
@@ -9730,6 +9935,7 @@ impl<'m, 'a> Session<'m, 'a> {
             )?;
         }
         self.pos = pos + 1;
+        self.commit_chunk();
         Ok(())
     }
     /// Target forward mode for a speculative verification batch: processes
@@ -10656,6 +10862,7 @@ impl<'m, 'a> Session<'m, 'a> {
                     head_dim,
                     layer_idx,
                 ),
+                KvStorage::Managed(_) => return Err(graph_error()),
             }
             let geom = AttnGeometry {
                 n_heads: cfg.n_heads,
@@ -10702,6 +10909,7 @@ impl<'m, 'a> Session<'m, 'a> {
                     staging.as_slice(),
                     head_out,
                 ),
+                KvStorage::Managed(_) => return Err(graph_error()),
             }
             {
                 let need_q8 = needs_q8(layer.attn_output.ty());
@@ -11113,6 +11321,7 @@ impl<'m, 'a> Session<'m, 'a> {
                     head_dim,
                     layer_idx,
                 ),
+                KvStorage::Managed(_) => return Err(graph_error()),
             }
 
             let geom = AttnGeometry {
@@ -11152,6 +11361,7 @@ impl<'m, 'a> Session<'m, 'a> {
                 KvStorage::Q8_0(kv) => attention_forward::<Q8Layout>(
                     &exec, pool, &geom, c, q, kv, scores, staging, head_out,
                 ),
+                KvStorage::Managed(_) => return Err(graph_error()),
             }
 
             {
@@ -12021,5 +12231,85 @@ mod atomic_view_tests {
         });
         assert!(out.iter().enumerate().all(|(i, &v)| v == i as f32 - 0.5));
         assert!(as_atomic_bits(&mut []).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod q8_layout_tests {
+    extern crate std;
+    use super::*;
+    use std::vec::Vec;
+
+    /// A token's output has the same bits alone and in any group, and stays
+    /// close to the scalar reference; longer than two tiles, so that shared
+    /// rows, whole tiles and rows of one query are all read.
+    #[test]
+    fn a_group_of_tokens_gives_the_bits_of_each_token() {
+        let neon = backend_aarch64::Aarch64::new(platform_api::CpuFeatures {
+            neon: true,
+            fp16: true,
+            dotprod: true,
+            i8mm: false,
+            sve: false,
+        });
+        let scalar = backend_scalar::Scalar;
+        let backends: [&dyn Backend; 2] = [&neon, &scalar];
+        let mut seed = 7u32;
+        let mut value = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1 << 23) as f32 - 1.0
+        };
+        for hd in [32usize, 64, 128] {
+            let row = hd / QK * Q8_0_BLOCK_BYTES;
+            let most = 141;
+            let (mut k, mut v) = (std::vec![0u8; most * row], std::vec![0u8; most * row]);
+            for kv in [&mut k, &mut v] {
+                for t in 0..most {
+                    let src: Vec<f32> = (0..hd).map(|_| value()).collect();
+                    Q8Layout::store_slice(kv, t * hd, &src);
+                }
+            }
+            let q: Vec<f32> = (0..8 * (hd + 3)).map(|_| 2.0 * value()).collect();
+            for backend in backends {
+                for (n, base) in [(1, 0), (3, 5), (4, 0), (5, 62), (8, 0), (8, 64), (8, 133)] {
+                    let lens: Vec<usize> = (0..n).map(|i| base + i + 1).collect();
+                    let used = lens[n - 1] * row;
+                    let mut scores = std::vec![0f32; 8 * most];
+                    let mut out = std::vec![0f32; 8 * hd];
+                    Q8Layout::attention_head_batch(
+                        backend,
+                        n,
+                        &q,
+                        hd + 3,
+                        &k[..used],
+                        &v[..used],
+                        &lens,
+                        hd,
+                        0.2,
+                        &mut scores,
+                        most,
+                        &mut out,
+                        hd,
+                    );
+                    for (i, &len) in lens.iter().enumerate() {
+                        let q = &q[i * (hd + 3)..][..hd];
+                        let (k, v) = (&k[..len * row], &v[..len * row]);
+                        let (mut s, mut one) = (std::vec![0f32; len], std::vec![0f32; hd]);
+                        Q8Layout::attention_head(backend, q, k, v, len, hd, 0.2, &mut s, &mut one);
+                        let got = &out[i * hd..][..hd];
+                        assert!(
+                            got.iter()
+                                .zip(&one)
+                                .all(|(a, b)| a.to_bits() == b.to_bits()),
+                            "dims {hd}, token {i} of {n} from {base}"
+                        );
+                        scalar.attention_head_q8(q, k, v, len, hd, 0.2, &mut s, &mut one);
+                        for (a, b) in got.iter().zip(&one) {
+                            assert!((a - b).abs() < 1e-4, "{a} is not {b}");
+                        }
+                    }
+                }
+            }
+        }
     }
 }

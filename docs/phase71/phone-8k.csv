@@ -1,0 +1,4 @@
+mode,workload,form,length,seed,refused,native_context,logical_tokens,attention_slots,prefill_tok_s,decode_tok_s,ttft_ms,p50_ms,p95_ms,p99_ms,resident_bytes,storage_bytes,traffic_bytes_per_token,peak_heap_bytes,page_hit_rate,dropped_tokens,right,asked,nll,max_logit_diff,mean_logit_diff
+full,needle,cloze,8192,0,,8192,8109,8109,190.78950408071924,33.01221871347576,42548.788681,30.32401,30.573282,30.573282,188743680,0,0,192902910,,0,1,1,,,
+quantized,needle,cloze,8192,0,,8192,8114,8114,119.73579033580272,24.918642783376878,67788.157734,40.071719,40.433907,40.433907,100270080,0,0,104429381,,0,0,1,,,
+horizon,needle,cloze,8192,0,,8192,8114,1586,170.689700164929,39.585373299570705,47717.359617,13.09026,81.220781,81.220781,122342088,0,0,124423909,0.6968439716312057,0,0,1,,,

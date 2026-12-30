@@ -24,9 +24,18 @@
       },
       "missing_safety": {}
     },
+    "backends/aarch64/src/kv.rs": {
+      "counts": {
+        "asm": 1,
+        "raw_ptr": 5,
+        "unsafe_block": 21,
+        "unsafe_fn": 21
+      },
+      "missing_safety": {}
+    },
     "backends/aarch64/src/lib.rs": {
       "counts": {
-        "unsafe_block": 46,
+        "unsafe_block": 51,
         "unsafe_fn": 1
       },
       "missing_safety": {}
@@ -35,8 +44,8 @@
       "counts": {
         "asm": 17,
         "raw_ptr": 3,
-        "unsafe_block": 303,
-        "unsafe_fn": 127
+        "unsafe_block": 305,
+        "unsafe_fn": 128
       },
       "missing_safety": {
         "unsafe_fn": 15
@@ -621,14 +630,14 @@
     "platform/android/src/engine.rs": {
       "counts": {
         "raw_ptr": 1,
-        "unsafe_block": 4,
+        "unsafe_block": 5,
         "unsafe_impl": 1
       },
       "missing_safety": {}
     },
     "platform/android/src/lib.rs": {
       "counts": {
-        "ffi": 38
+        "ffi": 54
       },
       "missing_safety": {}
     },
@@ -644,6 +653,13 @@
       }
     },
     "platform/hosted/src/affinity.rs": {
+      "counts": {
+        "ffi": 1,
+        "unsafe_block": 1
+      },
+      "missing_safety": {}
+    },
+    "platform/hosted/src/context_lab.rs": {
       "counts": {
         "ffi": 1,
         "unsafe_block": 1

@@ -45,6 +45,6 @@ mod tests {
         let lower = json.to_ascii_lowercase();
         assert!(!lower.contains("\"gpu\""), "{json}");
         assert!(!lower.contains("\"npu\""), "{json}");
-        assert_eq!(bmllm_android::force_link_jni_symbols(), 19);
+        assert_eq!(bmllm_android::force_link_jni_symbols(), 27);
     }
 }

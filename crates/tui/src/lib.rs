@@ -17,6 +17,9 @@
 
 extern crate alloc;
 
+/// The types of the context panel, for front ends and the kernel.
+pub use context_memory;
+
 pub mod app;
 #[cfg(feature = "apps")]
 pub mod apps;

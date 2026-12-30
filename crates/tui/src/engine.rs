@@ -7,7 +7,18 @@ use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::vec::Vec;
 use backend_api::{CpuExecutor, OpCounters};
+use compute::kv::KvCodec;
 use compute::Backend;
+use context_memory::caps::{validate, HostFacts, Refusal};
+use context_memory::config::{ContextConfig, ContextPreset, ModelGeometry};
+use context_memory::estimate::{estimate, Fit};
+use context_memory::metrics::ContextMetrics;
+use context_memory::page::PageIdentity;
+use context_memory::policy::{self, AutoFacts, AutoState};
+use context_memory::switch::{
+    self, HistoryFacts, SwitchError, SwitchStep, SwitchSteps, Transition,
+};
+use context_memory::ContextError;
 use inference_core::audio::AudioEncoder;
 use inference_core::chat::{self, ChatTemplate, ThinkingHistory};
 use inference_core::constraint::ByteConstraint;
@@ -15,6 +26,7 @@ pub use inference_core::conversation::CancelOutcome;
 use inference_core::conversation::{
     Conversation, Recovery, TokenText, NO_ALLOWED_TOKEN, REPEATING_REPLY,
 };
+use inference_core::managed::{ContextHost, OpenError};
 use inference_core::parked::ParkedState;
 use inference_core::sampler::SamplerConfig;
 use inference_core::speech::{self, Choice, SpeechDecoder, MAX_FRAMES};
@@ -209,6 +221,33 @@ pub trait Engine {
 
     /// Drops what [`Self::park_chat`] kept.
     fn forget_chats(&mut self) {}
+
+    /// What the Context screen shows; `None` if this engine has one fixed
+    /// context.
+    fn context_panel(&self) -> Option<ContextPanel> {
+        None
+    }
+
+    /// What [`Self::set_context`] would do, without doing it. `experimental`
+    /// is the user's switch for experimental modes.
+    fn preview_context(
+        &self,
+        _config: &ContextConfig,
+        _experimental: bool,
+    ) -> Result<ContextPreview, ContextSwitchError> {
+        Err(ContextSwitchError::Unsupported)
+    }
+
+    /// Changes the context mode between turns. The conversation is kept: it
+    /// is run again where the new mode needs that, and the old mode comes
+    /// back if anything fails.
+    fn set_context(
+        &mut self,
+        _config: &ContextConfig,
+        _experimental: bool,
+    ) -> Result<ContextSwitched, ContextSwitchError> {
+        Err(ContextSwitchError::Unsupported)
+    }
 
     fn start(&mut self, prompt: &str, now_ns: u64) -> Result<(), EngineError>;
 
@@ -560,6 +599,7 @@ fn map_inference_error(err: InferenceError) -> EngineError {
         )) => EngineError::StepFailed(why),
         InferenceError::Model(_) => EngineError::LoadFailed("model error"),
         InferenceError::Accelerator(_) => EngineError::StepFailed("accelerator failure"),
+        InferenceError::ContextMemory => EngineError::StepFailed("context memory failed"),
     }
 }
 
@@ -872,6 +912,93 @@ struct NextTurn {
     reply_limit: Option<usize>,
 }
 
+/// The state of the context, for a screen.
+#[derive(Clone, Copy, Debug)]
+pub struct ContextPanel {
+    pub geometry: ModelGeometry,
+    /// `free_ram` is what a new mode may use, the running cache's bytes
+    /// included. Without [`ContextPanel::free_ram_measured`] it is the
+    /// session's memory budget.
+    pub host: HostFacts,
+    pub free_ram_measured: bool,
+    /// The session's own K/V type.
+    pub native: KvCodec,
+    pub config: ContextConfig,
+    /// What a managed context allocated.
+    pub fit: Option<Fit>,
+    pub metrics: ContextMetrics,
+    /// Tokens of the conversation, whatever of them the model still holds.
+    pub history_tokens: usize,
+    pub context_limit: usize,
+    /// A failed switch could not be undone; the chat's tokens are kept.
+    pub lost: bool,
+}
+
+/// How a switch is carried out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SwitchMethod {
+    /// Stored state stays as it is.
+    Live,
+    /// A new session reads the history again.
+    Replay,
+    /// There is no history, so the new session just starts.
+    Restart,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContextPreview {
+    /// The configuration that would run; `Auto` is resolved.
+    pub config: ContextConfig,
+    /// The plan of `context_memory::switch`.
+    pub transition: Transition,
+    pub method: SwitchMethod,
+    /// Why `Auto` chose it.
+    pub auto_reason: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContextSwitched {
+    pub method: SwitchMethod,
+    /// Tokens run again.
+    pub replayed: usize,
+    /// The old session had to go before the new one could be made.
+    pub released_first: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ContextSwitchError {
+    /// This engine has one fixed context.
+    Unsupported,
+    Busy,
+    Refused(Refusal),
+    /// The history cannot be run again in the new mode; nothing changed.
+    KeepsHistory(&'static str),
+    Failed(SwitchError),
+}
+
+impl core::fmt::Display for ContextSwitchError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Unsupported => f.write_str("the context cannot be changed here"),
+            Self::Busy => f.write_str("wait until the reply is finished"),
+            Self::Refused(r) => write!(f, "{}; {}", r.reason, r.remedy),
+            Self::KeepsHistory(why) => f.write_str(why),
+            Self::Failed(e) => match &e.rollback {
+                None => write!(f, "{:?} failed ({}); the old mode is kept", e.step, e.error),
+                Some(back) => write!(
+                    f,
+                    "{:?} failed ({}) and going back failed ({}); the chat's text is kept: choose a mode again",
+                    e.step, e.error, back
+                ),
+            },
+        }
+    }
+}
+
+/// Context of the session that holds the place of a released one.
+const PLACEHOLDER_CONTEXT: usize = 32;
+const LOST: &str = "the model state was lost; choose a context mode again";
+
 /// Adapter implementing [`Engine`] on top of the inference/tokenizer crates.
 ///
 /// The caller/platform owns the loaded [`Model`] (borrowed from `'static`
@@ -980,6 +1107,18 @@ pub struct CoreEngine<C: Clock> {
     system_turn: bool,
     timing: CoreTiming,
     weight_bytes: u64,
+    /// The chosen context mode; `None` is the plain full cache of
+    /// `config.context_len` tokens.
+    context: Option<ContextConfig>,
+    context_fit: Option<Fit>,
+    context_experimental: bool,
+    context_switching: bool,
+    free_ram_fn: Option<fn() -> u64>,
+    sessions: u64,
+    /// A failed switch left no session holding the chat.
+    lost: bool,
+    fail_at: Option<SwitchStep>,
+    fail_restore: bool,
     /// The tuner's own session; it goes with the engine, so before its model.
     #[cfg(feature = "tune")]
     tune_session: Option<Session<'static, 'static>>,
@@ -1177,6 +1316,15 @@ impl<C: Clock> CoreEngine<C> {
             system_turn: qwen35 || chat::has_system_turn(template, chat_template),
             timing: CoreTiming::default(),
             weight_bytes,
+            context: None,
+            context_fit: None,
+            context_experimental: false,
+            context_switching: true,
+            free_ram_fn: None,
+            sessions: 0,
+            lost: false,
+            fail_at: None,
+            fail_restore: false,
             #[cfg(feature = "tune")]
             tune_session: None,
             #[cfg(feature = "tune")]
@@ -1201,6 +1349,35 @@ impl<C: Clock> CoreEngine<C> {
     pub fn with_largest_free_block_fn(mut self, largest_free_block: fn() -> u64) -> Self {
         self.largest_free_block_fn = Some(largest_free_block);
         self
+    }
+
+    /// Supplies the memory that is free beside what is running, for the
+    /// context modes. Without it they are held to the session budget only.
+    pub fn with_free_ram_fn(mut self, free_ram: fn() -> u64) -> Self {
+        self.free_ram_fn = Some(free_ram);
+        self
+    }
+
+    /// For a backend that works with the full cache only.
+    pub fn without_context_switching(mut self) -> Self {
+        self.context_switching = false;
+        self
+    }
+
+    /// Makes the next switch fail at `step`, and its undoing too with
+    /// `restore`. For tests of the way back.
+    #[doc(hidden)]
+    pub fn fail_next_switch(&mut self, step: Option<SwitchStep>, restore: bool) {
+        self.fail_at = step;
+        self.fail_restore = restore;
+    }
+
+    /// How long the conversation may get.
+    fn context_limit(&self) -> usize {
+        match &self.context {
+            Some(c) => usize::try_from(c.params.requested_tokens).unwrap_or(usize::MAX),
+            None => self.config.context_len,
+        }
     }
 
     /// Typed refusal from the last refused session build/reconfigure, if any.
@@ -1244,13 +1421,14 @@ impl<C: Clock> CoreEngine<C> {
     /// its reasoning after 118-177 tokens.
     fn reply_limit(&self) -> usize {
         if let Some(limit) = self.turn_reply_limit {
-            return limit.clamp(1, self.config.context_len);
+            return limit.clamp(1, self.context_limit());
         }
         let cfg = self.config.max_new_tokens;
         if self.turn_thinking {
             cfg.max(THINKING_MIN_REPLY.min(self.config.context_len / 2))
+                .min(self.context_limit())
         } else {
-            cfg
+            cfg.min(self.context_limit())
         }
     }
 
@@ -1680,6 +1858,404 @@ impl<C: Clock> CoreEngine<C> {
             }
             Err(InferenceError::Cancelled) if hook.abort => self.interrupt(),
             Err(err) => self.failed(err),
+        }
+    }
+}
+
+/// Whether a session built for `a` is the one `b` would build.
+fn same_state(a: &ContextConfig, b: &ContextConfig) -> bool {
+    let mut b = *b;
+    b.preset = a.preset;
+    b.persistence = a.persistence;
+    b.params.checkpoint_interval = a.params.checkpoint_interval;
+    b.params.write_budget_per_mtok = a.params.write_budget_per_mtok;
+    if a.is_native() && b.is_native() {
+        // A full cache has its length and its precision, nothing else.
+        return a.key == b.key && a.params.requested_tokens == b.params.requested_tokens;
+    }
+    *a == b
+}
+
+fn open_failed(error: OpenError) -> ContextError {
+    match error {
+        OpenError::Refused(r) => ContextError::Unsupported(r.reason),
+        OpenError::Context(e) => e,
+        OpenError::Session(e) => session_failed(e),
+    }
+}
+
+fn session_failed(error: InferenceError) -> ContextError {
+    match error {
+        InferenceError::OutOfMemoryBudget { .. } | InferenceError::AllocFailed => {
+            ContextError::AllocFailed
+        }
+        _ => ContextError::Invalid("the session could not be made or filled"),
+    }
+}
+
+type Opened = (Session<'static, 'static>, Option<Fit>);
+
+impl<C: Clock> CoreEngine<C> {
+    fn native_codec(&self) -> KvCodec {
+        match self.kv_type {
+            inference_core::KvType::F32 => KvCodec::F32,
+            inference_core::KvType::F16 => KvCodec::F16,
+            inference_core::KvType::Q8_0 => KvCodec::Q8 { group: 32 },
+        }
+    }
+
+    /// The plain cache, as a configuration.
+    fn default_context(&self) -> ContextConfig {
+        let mut c = ContextConfig::default();
+        c.params.requested_tokens = self.config.context_len as u64;
+        c.params.resident_budget = self.max_bytes;
+        c
+    }
+
+    fn active_context(&self) -> ContextConfig {
+        self.context.unwrap_or_else(|| self.default_context())
+    }
+
+    fn stored_context(&self, c: ContextConfig) -> Option<ContextConfig> {
+        let plain = self.default_context();
+        (!(c.preset == plain.preset && same_state(&plain, &c))).then_some(c)
+    }
+
+    /// Bytes the running cache would give back.
+    fn held_bytes(&self) -> u64 {
+        if self.lost {
+            0
+        } else {
+            self.conv.session().memory().kv_cache_bytes
+        }
+    }
+
+    fn host_facts(&self, experimental: bool) -> HostFacts {
+        let free = match self.free_ram_fn {
+            Some(free) => free().saturating_add(self.held_bytes()),
+            None => self.max_bytes,
+        };
+        // No session store and no verified volume exist behind this engine.
+        HostFacts {
+            free_ram: free,
+            experimental,
+            ..HostFacts::default()
+        }
+    }
+
+    fn history_facts(&self) -> HistoryFacts {
+        let tokens = self.history.len() as u64;
+        let metrics = self.conv.session().context_metrics().unwrap_or_default();
+        HistoryFacts {
+            tokens,
+            replayable: !self.has_picture(&self.history) && !self.has_picture(&self.unapplied),
+            dropped: metrics.dropped_tokens,
+            pages_complete: metrics.dropped_tokens == 0,
+        }
+    }
+
+    /// An empty session in the given mode, beside whatever is live.
+    fn open_session(&mut self, context: Option<&ContextConfig>) -> Result<Opened, ContextError> {
+        let c = context.copied().unwrap_or_else(|| self.default_context());
+        let opts = SessionOptions {
+            kv_type: self.kv_type,
+            context_len: self.config.context_len,
+            max_bytes: self.max_bytes,
+        };
+        self.sessions += 1;
+        // Cold pages stay in memory, so the identity only tells sessions apart.
+        let host = ContextHost {
+            facts: HostFacts {
+                free_ram: u64::MAX,
+                experimental: true,
+                ..HostFacts::default()
+            },
+            identity: PageIdentity {
+                session: self.sessions,
+                model: self.weight_bytes,
+                sequence: 0,
+                rope: 0,
+            },
+            store: None,
+            weights_bytes: self.weight_bytes,
+        };
+        Session::open_context(self.model, opts, self.prefill_batch, &c, host).map_err(open_failed)
+    }
+
+    fn replay(
+        &mut self,
+        session: &mut Session<'static, 'static>,
+        tokens: &[u32],
+    ) -> Result<(), ContextError> {
+        if tokens.is_empty() {
+            return Ok(());
+        }
+        let backend = self.active_backend();
+        session
+            .prefill(tokens, backend, &self.pool, &mut NoHook)
+            .map_err(session_failed)
+    }
+
+    /// The chat's conversation over `session`, the template rendering of the
+    /// history carried over.
+    fn adopt(
+        &self,
+        session: Session<'static, 'static>,
+        template: &[u32],
+        complete: bool,
+    ) -> Result<Conversation<'static, 'static, 'static, 'static>, ContextError> {
+        let mut conv = self.conversation_over(session, &self.config);
+        if !template.is_empty() {
+            conv.record_template_turn(template)
+                .map_err(session_failed)?;
+        }
+        if !complete {
+            conv.mark_template_history_incomplete();
+        }
+        Ok(conv)
+    }
+
+    /// Frees the running session by putting a very small one in its place.
+    fn release_session(&mut self) -> Result<(), ContextError> {
+        let opts = SessionOptions {
+            kv_type: self.kv_type,
+            context_len: PLACEHOLDER_CONTEXT.min(self.model_max_seq_len),
+            max_bytes: self.max_bytes,
+        };
+        let session = Session::new_with_prefill_batch(self.model, opts, DEFAULT_PREFILL_BATCH)
+            .map_err(session_failed)?;
+        self.conv = self.conversation_over(session, &self.config);
+        self.context_fit = None;
+        Ok(())
+    }
+
+    fn run_context_switch(
+        &mut self,
+        to: ContextConfig,
+        method: SwitchMethod,
+    ) -> Result<ContextSwitched, ContextSwitchError> {
+        let replayed = self.history.len();
+        let mut steps = Switching {
+            old: self.context,
+            was_lost: self.lost,
+            to,
+            tokens: Vec::new(),
+            template: Vec::new(),
+            complete: true,
+            new: None,
+            ready: None,
+            release_first: false,
+            released: false,
+            engine: self,
+        };
+        let outcome = switch::run_switch(&mut steps);
+        let released_first = steps.released;
+        match outcome {
+            Ok(()) => {}
+            // After the commit the new mode stands.
+            Err(e) if e.step == SwitchStep::Release => {}
+            Err(e) => return Err(ContextSwitchError::Failed(e)),
+        }
+        Ok(ContextSwitched {
+            method,
+            replayed,
+            released_first,
+        })
+    }
+
+    /// Other workers or another backend with a context mode chosen.
+    fn reconfigure_context(
+        &mut self,
+        next: &EngineConfig,
+    ) -> Result<ReconfigOutcome, ReconfigError> {
+        let Some(context) = self.context else {
+            return Err(ReconfigError::Invalid("no context mode"));
+        };
+        if !self.history_facts().replayable {
+            return Err(ReconfigError::Invalid(
+                "this chat has a picture or sound; start a new chat first",
+            ));
+        }
+        let old = self.config;
+        self.config = *next;
+        self.pool = LimitedPool::new(self.base_pool, next.workers);
+        let method = SwitchMethod::Replay;
+        match self.run_context_switch(context, method) {
+            Ok(_) => {
+                self.clear_turn_state();
+                Ok(ReconfigOutcome::SessionRebuilt {
+                    history_restored: true,
+                })
+            }
+            Err(_) => {
+                self.config = old;
+                self.pool = LimitedPool::new(self.base_pool, old.workers);
+                Err(ReconfigError::Invalid(
+                    "the session could not be rebuilt in this context mode",
+                ))
+            }
+        }
+    }
+}
+
+/// One switch of the context mode, as `switch::run_switch` drives it. The
+/// engine's history is not changed by any step.
+struct Switching<'e, C: Clock> {
+    engine: &'e mut CoreEngine<C>,
+    old: Option<ContextConfig>,
+    was_lost: bool,
+    to: ContextConfig,
+    tokens: Vec<u32>,
+    template: Vec<u32>,
+    complete: bool,
+    new: Option<Opened>,
+    ready: Option<(
+        Conversation<'static, 'static, 'static, 'static>,
+        Option<Fit>,
+    )>,
+    release_first: bool,
+    released: bool,
+}
+
+fn copied(tokens: &[u32]) -> Result<Vec<u32>, ContextError> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(tokens.len())
+        .map_err(|_| ContextError::AllocFailed)?;
+    v.extend_from_slice(tokens);
+    Ok(v)
+}
+
+impl<C: Clock> Switching<'_, C> {
+    fn injected(&mut self, step: SwitchStep) -> Result<(), ContextError> {
+        if self.engine.fail_at == Some(step) {
+            self.engine.fail_at = None;
+            return Err(ContextError::Invalid("injected failure"));
+        }
+        Ok(())
+    }
+
+    fn open_new(&mut self) -> Result<(), ContextError> {
+        if self.release_first && !self.released {
+            self.engine.release_session()?;
+            self.released = true;
+        }
+        let to = self.to;
+        let context = self.engine.stored_context(to);
+        match self.engine.open_session(context.as_ref()) {
+            Ok(opened) => self.new = Some(opened),
+            // Both do not fit: the old one has to go first.
+            Err(ContextError::AllocFailed | ContextError::Budget { .. }) if !self.released => {
+                self.release_first = true;
+                return self.open_new();
+            }
+            Err(e) => return Err(e),
+        }
+        Ok(())
+    }
+}
+
+impl<C: Clock> SwitchSteps for Switching<'_, C> {
+    fn pause(&mut self) -> Result<(), ContextError> {
+        if !matches!(self.engine.state, CoreState::Idle) || self.engine.talking() {
+            return Err(ContextError::Invalid("a turn is running"));
+        }
+        // Parked states belong to the old mode, and hold memory.
+        self.engine.parked.clear();
+        self.injected(SwitchStep::Pause)
+    }
+
+    fn validate(&mut self) -> Result<(), ContextError> {
+        let geometry = self.engine.model.context_geometry(self.engine.weight_bytes);
+        let host = self.engine.host_facts(self.engine.context_experimental);
+        validate(&self.to, &geometry, &host).map_err(|r| ContextError::Unsupported(r.reason))?;
+        self.injected(SwitchStep::Validate)
+    }
+
+    fn estimate(&mut self) -> Result<(), ContextError> {
+        let geometry = self.engine.model.context_geometry(self.engine.weight_bytes);
+        let needed = estimate(&self.to, &geometry, self.engine.native_codec())?.resident;
+        self.release_first =
+            self.was_lost || self.engine.free_ram_fn.is_some_and(|free| needed > free());
+        self.injected(SwitchStep::Estimate)
+    }
+
+    fn preserve(&mut self) -> Result<(), ContextError> {
+        self.tokens = copied(&self.engine.history)?;
+        self.template = copied(self.engine.conv.template_history())?;
+        self.complete = self.engine.conv.template_history_complete();
+        self.injected(SwitchStep::Preserve)
+    }
+
+    fn initialise(&mut self) -> Result<(), ContextError> {
+        self.open_new()?;
+        self.injected(SwitchStep::Initialise)
+    }
+
+    fn convert(&mut self) -> Result<(), ContextError> {
+        // A conversion in place is not implemented: the history runs again.
+        let Some((mut session, fit)) = self.new.take() else {
+            return Err(ContextError::Invalid("no new session"));
+        };
+        self.engine.replay(&mut session, &self.tokens)?;
+        let conv = self.engine.adopt(session, &self.template, self.complete)?;
+        self.ready = Some((conv, fit));
+        self.injected(SwitchStep::Convert)
+    }
+
+    fn check(&mut self) -> Result<(), ContextError> {
+        let held = self.ready.as_ref().map(|(conv, _)| conv.position());
+        if held != Some(self.tokens.len()) {
+            return Err(ContextError::Invalid("the history was not all read"));
+        }
+        self.injected(SwitchStep::Check)
+    }
+
+    fn commit(&mut self) -> Result<(), ContextError> {
+        self.injected(SwitchStep::Commit)?;
+        let Some((conv, fit)) = self.ready.take() else {
+            return Err(ContextError::Invalid("no new session"));
+        };
+        self.engine.context = self.engine.stored_context(self.to);
+        self.engine.context_fit = fit;
+        self.engine.conv = conv;
+        self.engine.lost = false;
+        Ok(())
+    }
+
+    fn release(&mut self) -> Result<(), ContextError> {
+        // The old session was dropped by the commit.
+        self.injected(SwitchStep::Release)
+    }
+
+    fn rollback(&mut self) -> Result<(), ContextError> {
+        self.new = None;
+        self.ready = None;
+        if !self.released {
+            return Ok(());
+        }
+        let old = self.old;
+        let restored = if core::mem::take(&mut self.engine.fail_restore) {
+            Err(ContextError::Invalid("injected failure"))
+        } else {
+            self.engine
+                .open_session(old.as_ref())
+                .and_then(|(mut session, fit)| {
+                    self.engine.replay(&mut session, &self.tokens)?;
+                    let conv = self.engine.adopt(session, &self.template, self.complete)?;
+                    Ok((conv, fit))
+                })
+        };
+        match restored {
+            Ok((conv, fit)) => {
+                self.engine.conv = conv;
+                self.engine.context_fit = fit;
+                self.engine.lost = false;
+                Ok(())
+            }
+            Err(e) => {
+                self.engine.lost = true;
+                Err(e)
+            }
         }
     }
 }
@@ -2206,7 +2782,7 @@ impl<C: Clock> CoreEngine<C> {
             ));
         }
         let thinking = self.thinking && next.constraint.is_none();
-        let limit = self.config.context_len;
+        let limit = self.context_limit();
         let failed = |error| match error {
             tokenizer::TokenizerError::TooManyTokens => EngineError::ContextExhausted,
             _ => EngineError::StartFailed("tokenization failed"),
@@ -2268,10 +2844,13 @@ impl<C: Clock> CoreEngine<C> {
         thinking: bool,
         next: NextTurn,
     ) -> Result<(), EngineError> {
+        if self.lost {
+            return Err(EngineError::StartFailed(LOST));
+        }
         // Nothing of an old reply is left to be heard.
         self.talk = None;
         let (base, again) = self.next_base();
-        if base.saturating_add(again).saturating_add(user_tokens.len()) > self.config.context_len {
+        if base.saturating_add(again).saturating_add(user_tokens.len()) > self.context_limit() {
             return Err(EngineError::ContextExhausted);
         }
         let mut queued = Vec::new();
@@ -2376,7 +2955,7 @@ impl<C: Clock> Engine for CoreEngine<C> {
         } else {
             &tokens.generated
         };
-        if replayed.len() >= self.config.context_len {
+        if replayed.len() >= self.context_limit() {
             return Err(EngineError::ContextExhausted);
         }
         Ok(())
@@ -2604,7 +3183,7 @@ impl<C: Clock> Engine for CoreEngine<C> {
                 .position()
                 .saturating_add(self.conv.pending_prefill_len())
         };
-        Some(self.config.context_len.saturating_sub(used))
+        Some(self.context_limit().saturating_sub(used))
     }
 
     fn start_tool_result(&mut self, result: &str, _now_ns: u64) -> Result<(), EngineError> {
@@ -2749,6 +3328,19 @@ impl<C: Clock> Engine for CoreEngine<C> {
         self.talk = None;
         self.next = NextTurn::default();
         self.turn_reply_limit = None;
+        if self.lost {
+            // Nothing is left to keep, so the plain cache will do.
+            self.history.clear();
+            self.context = None;
+            let conv = self
+                .open_session(None)
+                .and_then(|(session, fit)| Ok((self.adopt(session, &[], true)?, fit)));
+            if let Ok((conv, fit)) = conv {
+                self.conv = conv;
+                self.context_fit = fit;
+                self.lost = false;
+            }
+        }
         self.conv.reset();
         self.history.clear();
         self.unapplied.clear();
@@ -2777,7 +3369,7 @@ impl<C: Clock> Engine for CoreEngine<C> {
             prefill_tok_s: self.timing.prefill_tok_s,
             decode_tok_s: self.timing.decode_tok_s,
             context_used: self.conv.position(),
-            context_limit: self.config.context_len,
+            context_limit: self.context_limit(),
             engine_memory_bytes: engine_memory,
             kv_cache_bytes: Some(mem.kv_cache_bytes),
             scratch_bytes: Some(mem.scratch_bytes),
@@ -2817,7 +3409,12 @@ impl<C: Clock> Engine for CoreEngine<C> {
             return Err(ReconfigError::Busy);
         }
         self.validate_config(next)?;
-        if next.context_len < self.history.len() {
+        if self.context.is_some() && next.context_len != self.config.context_len {
+            return Err(ReconfigError::Invalid(
+                "the context length is set on the Context screen",
+            ));
+        }
+        if self.context.is_none() && next.context_len < self.history.len() {
             return Err(ReconfigError::WouldDiscardHistory);
         }
         let needs_rebuild = next.context_len != self.config.context_len
@@ -2826,6 +3423,9 @@ impl<C: Clock> Engine for CoreEngine<C> {
         if !needs_rebuild {
             self.config = *next;
             return Ok(ReconfigOutcome::Applied);
+        }
+        if self.context.is_some() {
+            return self.reconfigure_context(next);
         }
         // The new session needs the memory.
         self.parked.clear();
@@ -2889,6 +3489,124 @@ impl<C: Clock> Engine for CoreEngine<C> {
         Ok(ReconfigOutcome::SessionRebuilt {
             history_restored: true,
         })
+    }
+
+    fn context_panel(&self) -> Option<ContextPanel> {
+        if !self.context_switching {
+            return None;
+        }
+        let session = self.conv.session();
+        let metrics = session.context_metrics().unwrap_or_else(|| {
+            let memory = session.memory();
+            let held = u32::try_from(self.conv.position()).unwrap_or(u32::MAX);
+            // The full cache reads every row it holds.
+            ContextMetrics {
+                logical_tokens: self.conv.position() as u64,
+                native_context: u32::try_from(self.model_max_seq_len).unwrap_or(u32::MAX),
+                attention_slots: held,
+                exact_tokens: held,
+                window_bytes: memory.kv_cache_bytes,
+                scratch_bytes: memory.scratch_bytes,
+                ..ContextMetrics::default()
+            }
+        });
+        Some(ContextPanel {
+            geometry: self.model.context_geometry(self.weight_bytes),
+            host: self.host_facts(false),
+            free_ram_measured: self.free_ram_fn.is_some(),
+            native: self.native_codec(),
+            config: self.active_context(),
+            fit: self.context_fit,
+            metrics,
+            history_tokens: self.history.len() + self.unapplied.len(),
+            context_limit: self.context_limit(),
+            lost: self.lost,
+        })
+    }
+
+    fn preview_context(
+        &self,
+        config: &ContextConfig,
+        experimental: bool,
+    ) -> Result<ContextPreview, ContextSwitchError> {
+        if !self.context_switching {
+            return Err(ContextSwitchError::Unsupported);
+        }
+        if !matches!(self.state, CoreState::Idle) || self.talking() {
+            return Err(ContextSwitchError::Busy);
+        }
+        let geometry = self.model.context_geometry(self.weight_bytes);
+        let host = self.host_facts(experimental);
+        let from = self.active_context();
+        let history = self.history_facts();
+        let mut config = *config;
+        let mut auto_reason = None;
+        if config.preset == ContextPreset::Auto {
+            let choice = policy::choose(
+                &AutoState {
+                    current: config,
+                    switched_at: 0,
+                },
+                &AutoFacts {
+                    host,
+                    history,
+                    hot: false,
+                    session_native: self.native_codec(),
+                },
+                &geometry,
+            );
+            if !choice.changed {
+                return Err(ContextSwitchError::KeepsHistory(choice.reason));
+            }
+            config = choice.config;
+            auto_reason = Some(choice.reason);
+        }
+        validate(&config, &geometry, &host).map_err(ContextSwitchError::Refused)?;
+        let transition = switch::plan(&from, &config, &geometry, history, &host);
+        let method = if !self.lost && same_state(&from, &config) {
+            SwitchMethod::Live
+        } else if self.history.is_empty() {
+            SwitchMethod::Restart
+        } else {
+            SwitchMethod::Replay
+        };
+        if method == SwitchMethod::Replay {
+            if !history.replayable {
+                return Err(ContextSwitchError::KeepsHistory(
+                    "this chat has a picture or sound; start a new chat first",
+                ));
+            }
+            // Room for at least one more token.
+            if self.history.len() as u64 >= config.params.requested_tokens {
+                return Err(ContextSwitchError::KeepsHistory(
+                    "the chat is longer than the requested history; start a new chat or ask for more",
+                ));
+            }
+        }
+        Ok(ContextPreview {
+            config,
+            transition,
+            method,
+            auto_reason,
+        })
+    }
+
+    fn set_context(
+        &mut self,
+        config: &ContextConfig,
+        experimental: bool,
+    ) -> Result<ContextSwitched, ContextSwitchError> {
+        let preview = self.preview_context(config, experimental)?;
+        self.context_experimental = experimental;
+        if preview.method == SwitchMethod::Live {
+            self.context = self.stored_context(preview.config);
+            return Ok(ContextSwitched {
+                method: SwitchMethod::Live,
+                replayed: 0,
+                released_first: false,
+            });
+        }
+        self.run_context_switch(preview.config, preview.method)
     }
 
     fn chat_template(&self) -> &'static str {

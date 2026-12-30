@@ -1,7 +1,7 @@
 # The OpenAI-compatible API on the phone
 
-Date: 2026-12-25. `crates/openai-api`: VERIFIED ON HOST (its own tests). Serving it from the phone: **not built**; the
-wiring below is what is still to be written. No OpenAI client library was tried against it: none is installed on the Mac.
+How to use it: [`../API.md`](../API.md). First written 2026-12-25, brought up to date 2026-12-30. PHYSICAL VERIFIED on POCO F3
+over USB and Wi-Fi ("Tried with real clients").
 
 ## What the crate does, and does not
 
@@ -21,9 +21,13 @@ would take it from the user.
 ### Fields
 
 - Used: `model`, `messages` or `prompt`, `temperature`, `top_p`, `max_tokens`, `max_completion_tokens`, `stream`,
-  `stream_options.include_usage`, `stop`, `seed`. A field that is left out means the phone's own setting, not OpenAI's.
-- Ignored: `user`, `metadata`, `store`, `service_tier`, `safety_identifier`, `prompt_cache_key`, `parallel_tool_calls`
-  (without tools), `name` in a message.
+  `stream_options.include_usage`, `stop`, `seed`, and `top_k` (not OpenAI's; 0 or -1: no limit). A field that is left out means the phone's own setting, not OpenAI's.
+- Ignored: `user`, `metadata`, `store`, `service_tier`, `safety_identifier`, `prompt_cache_key`, `prompt_cache_options`,
+  `prompt_cache_retention`, `moderation`, `prediction`, `reasoning`, `reasoning_effort`, `verbosity`, `parallel_tool_calls`
+  (without tools), `name` in a message. 
+- Refused by name, because the answer would be another: `min_p`, `repeat_penalty`, `repetition_penalty`,
+  `web_search_options`.
+- Messages of one role in a row are joined into one, unless tools are used.
 - Taken only at the value that changes nothing: `n` and `best_of` 1, penalties 0, `logprobs` and `echo` false,
   `top_logprobs` 0, empty `functions` and `logit_bias`, `function_call` "none", `response_format` text,
   `modalities` `["text"]`. `null` is always taken.
@@ -50,7 +54,8 @@ would take it from the user.
 ### Statuses
 
 400 (also `context_length_exceeded`), 401, 403 (key without the scope), 404 (URL, model), 405, 409 (the user has the
-model; `Retry-After`), 413, 429 (queue full; `Retry-After`), 500, 503 (no model, or waited too long; `Retry-After`).
+model; `Retry-After`), 413, 429 (queue full, or over Wi-Fi too many wrong keys; `Retry-After`), 500, 503 (no model, waited too
+long, or `cooling_down`: the heat guard ended it; `Retry-After`).
 
 ## The user at the touchscreen comes first
 
@@ -68,10 +73,13 @@ model; `Retry-After`), 413, 429 (queue full; `Retry-After`), 500, 503 (no model,
 
 ### Turning it on
 
-1. Start the phone with `bmllm.net=usb bmllm.api=on`. Without the second, `/health` and `/v1/*` do not exist (404).
+1. Start the phone with `bmllm.net=usb` and switch the API on, on the CONFIG screen or on the page under Settings.
+   `bmllm.api=on` has it on from the start. While it is off, `/health` and `/v1/*` do not exist (404). Switching it off
+   ends what programs are doing; the key stays.
 2. On the phone's web page (with the access code) press **API key**, then **Make a new key**. It is shown once. A new key
-   replaces the old one; **Revoke** removes it. Both cut off whatever the old key let in. The key is kept in memory only,
-   so a restart removes it.
+   replaces the old one; **Revoke** removes it. Both cut off whatever the old key let in. The phone has no storage that
+   outlives a restart, so the key is kept by a start option with its SHA-256: `bmllm.api_key=<64 hex digits>`, which also
+   switches the API on.
 3. Give a program the base address `http://192.168.77.1/v1` and the key.
 
 The connection is plain HTTP: the key and the conversation are not encrypted on the way. On the cable that is one computer;
@@ -83,7 +91,11 @@ on a network that is not the phone's own only its gateway is answered, unless th
 `crates/web-chat` (`v1.rs`, `server.rs`) serves the routes and reaches the model through the four methods of
 `web_chat::v1::Model`; `kernel/src/web.rs` and the host server give them to the App.
 
-- `Host` must be the phone's address; a request with a foreign `Origin` gets 403. `/health` needs no key.
+- **Over Wi-Fi** (`turn_air_api`) there is another switch, on the phone's Wi-Fi page alone, and another key, made over the
+  cable (`POST /api/key` with `new wifi`; `bmllm.api_wifi_key=`). Neither key works on the other network. Only `/v1/*` is
+  served there. Five wrong keys, and for a minute wrong ones get 429; the right key is never refused.
+- `Host` must be the phone's address. A web page from elsewhere may call `/v1/*` (CORS, `Access-Control-Allow-Origin: *`):
+  a browser adds no key by itself. Everything else with a foreign `Origin` gets 403. `/health` needs no key.
 - A wrong key gets 401 and does not count toward the page's pause for wrong codes. The access code is no API key, and the
   key opens no page, file or chat.
 - Bodies of the two POSTs up to 256 KiB (`request::MAX_BODY`), everything else 64 KiB. The key is checked before a byte of
@@ -120,7 +132,7 @@ While a job holds the engine `sync_chat_tokens` does nothing, so its text cannot
 speaking, opening, clearing or deleting a chat, changing a setting, a benchmark and shutting down all end the job first.
 
 - **Settings:** what the request leaves out is the phone's, not OpenAI's default. `max_tokens` can only lower the phone's
-  reply limit. `top_k` and the rest stay the phone's.
+  reply limit. The rest stays the phone's.
 - **Costs:** parking takes one of the two places for left chats and may push the older one out; if no copy can be made,
   the user's chat is read again with their next message. While a job runs, the screen's speed and context figures are the
   job's. A thermal stop during a job may add the kernel's warning line to the chat on the screen.
@@ -140,21 +152,35 @@ GGUF files; the token ids were not compared with another tokenizer.
   plain text (llama.cpp would take them as special tokens).
 - `usage` counts the engine's own prompt tokens; `length` means the reply limit or the context was reached.
 
-### Tried with a real client (VERIFIED ON HOST)
+### Tried with real clients
+
+On the phone over USB, 2026-12-30, SmolLM2-135M-Instruct Q4_0 (PHYSICAL VERIFIED):
+
+| What | Result |
+| --- | --- |
+| `openai` 2.48.0 for Python, `tools/phase36/openai_client.py` | 25 checks, none failed |
+| `openai` for JavaScript: list, whole, stream, wrong key, wrong model | 5 checks, none failed |
+| 25 requests in a row | all answered, 0.7 to 4 s each, about 44 °C |
+| The switch, both keys, the same key after a restart with `bmllm.api_key=` | work |
+| Tool calls, Qwen3.5-0.8B Q4_0 sent over the cable, `apps` build, `bmllm.governor=on` | 4 of 4: call, result, answer; whole and streamed; `auto` and `required` |
+
+Over Wi-Fi, the same day and model, the Mac on the same network: 12 of 12 chats (half streamed) with `openai` for Python,
+0.46 s in the middle, 1.6 s at most; the list of models 40 times without a fault, 12 ms in the middle, 89 ms at most.
+Neither key worked on the other network. The page, settings, chats, keys, files, `/health` and the restart were 404. After
+five wrong keys more of them got 429, and the right key went on working.
+
+The same tool test without the governor: 2 of 4. The heat guard stopped the others (`RapidRise`) and the client was told
+`cooling_down`. In the good run the first call took 16.5 s and the others 2 to 4 s; the clock was braked at 53.9 °C.
+
+Again: `python3 tools/phase36/openai_client.py http://192.168.77.1 --code <code on the screen>`. It leaves a new chat with
+two messages of the user among the saved chats, and revokes its key at the end. On a computer:
 
 ```
 cargo run --release -p platform-hosted --example api_server -- models/smollm2-135m-instruct-q4_0.gguf 8077
 python3 tools/phase36/openai_client.py http://127.0.0.1:8077 --code 314159
 ```
 
-`openai` 2.48.0, `httpx` 0.28.1, Python 3.9.6, SmolLM2-135M-Instruct Q4_0: 25 checks, none failed. The host server is the
-same `Server`, `App` and four calls as on the phone, over a network in memory. It does not test the phone's USB card,
-speed or heat.
+### Not done
 
-Against the phone: `python3 tools/phase36/openai_client.py http://192.168.77.1 --code <code on the screen>`. It leaves a
-new chat with two messages of the user among the saved chats, and revokes its key at the end.
-
-### Still to do
-
-- Nothing of this has run on the phone (ON BARE-METAL DEVICE: not tested).
-- Keys with other scopes than inference, and keeping a key across restarts.
+Pictures and sound, embeddings, the Responses API, JSON mode, `n` above 1, `logprobs`, penalties, loading another model on
+request, HTTPS, keys with other scopes than inference.

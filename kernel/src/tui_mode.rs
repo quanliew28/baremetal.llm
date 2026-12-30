@@ -21,7 +21,9 @@ use alloc::vec::Vec;
 use crate::board::mmu;
 use crate::board::KernelPlatform;
 use backend_aarch64::Aarch64;
-use benchmark::thermal_guard::{policy_for_bootargs, SensorError, ThermalGuard, ThermalPolicy};
+use benchmark::thermal_guard::{
+    policy_for_bootargs, SensorError, ThermalGuard, ThermalPolicy, ThermalState,
+};
 use compute::Backend;
 #[cfg(not(feature = "alioth"))]
 use fb_drivers::Ramfb;
@@ -52,12 +54,15 @@ use tokenizer::Tokenizer;
 use tui::app::Screen;
 use tui::app::{App, AppConfig};
 use tui::bench::{BenchModel, RealBenchRunner};
-use tui::engine::{CoreEngine, StepSignal};
+use tui::context_memory::config::ContextPreset;
+use tui::context_memory::panel::with_preset;
+use tui::engine::{CoreEngine, Engine, StepSignal};
 #[cfg(feature = "alioth")]
 use tui::input::source::{ByteSource, EarlyLine};
 #[cfg(not(feature = "alioth"))]
 use tui::input::InputItem;
 use tui::input::InputOrigin;
+#[cfg(feature = "alioth")]
 use tui::input::UiAction;
 use tui::input::{InputBackend, InputRouter, SystemRequest};
 #[cfg(feature = "alioth")]
@@ -89,6 +94,21 @@ mod load_split_test;
 const DEFAULT_FB_WIDTH: u32 = 1024;
 #[cfg(not(feature = "alioth"))]
 const DEFAULT_FB_HEIGHT: u32 = 768;
+
+/// Puts a new engine into the context mode of `bmllm.ctxmem=`; on a refusal it
+/// keeps the full cache and says why.
+fn start_context(engine: &mut CoreEngine<GenericTimer>, preset: ContextPreset) {
+    if preset == ContextPreset::FullKv {
+        return;
+    }
+    let Some(panel) = engine.context_panel() else {
+        return;
+    };
+    match engine.set_context(&with_preset(&panel.config, preset), true) {
+        Ok(_) => println!("BMLLM: TUI bmllm.ctxmem={}", preset.name()),
+        Err(e) => println!("BMLLM: TUI bmllm.ctxmem={} refused: {}; full", preset.name(), e),
+    }
+}
 
 /// Parses `bmllm.fb=<W>x<H>` from the kernel command line. Falls back to
 /// 1024x768 when absent/invalid; bounds keep the framebuffer buffer sane.
@@ -507,6 +527,8 @@ impl StoreHost for RawStoreHost {
 /// the virtio-blk FAT32 disk. Runtime selects build a fresh engine/benchmark
 /// runner; the old engine is replaced by the App only after this succeeds.
 struct KernelModelHost {
+    /// `bmllm.ctxmem=`: the context mode every engine starts in.
+    context_preset: ContextPreset,
     dtb: &'static [u8],
     embedded: Option<&'static dyn platform_api::ModelStore>,
     backend: &'static dyn Backend,
@@ -1212,7 +1234,7 @@ impl KernelModelHost {
         }
         let backends: [&'static dyn Backend; 1] = [backend];
         println!("BMLLM: TUI MODEL prefill_batch={}", batch);
-        let engine = CoreEngine::new_with_prefill_batch(
+        let mut engine = CoreEngine::new_with_prefill_batch(
             model,
             tokenizer,
             &backends,
@@ -1231,7 +1253,14 @@ impl KernelModelHost {
                 format!("engine load: {}", e.message()),
             )
         })?
-        .with_largest_free_block_fn(|| crate::board::heap::stats().largest_free_block);
+        .with_largest_free_block_fn(|| crate::board::heap::stats().largest_free_block)
+        // Contiguous space, as the other admissions count it.
+        .with_free_ram_fn(|| crate::board::heap::stats().largest_free_block);
+        if accelerated {
+            engine = engine.without_context_switching();
+        } else {
+            start_context(&mut engine, self.context_preset);
+        }
         let mut bench = RealBenchRunner::new(self.info, self.bench_clock, self.pool)
             .with_memory_budget(512 * 1024 * 1024)
             .with_free_blocks_fn(free_blocks_beside_chat)
@@ -2288,6 +2317,7 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
     let files = crate::files::Files::new(platform.bootargs());
     let persisted_selection = tui::storage::load_model_selection_with(store_host.as_mut());
     let mut model_host = KernelModelHost {
+        context_preset: crate::chat_mode::boot_context(platform.bootargs()),
         dtb,
         embedded,
         backend,
@@ -2884,14 +2914,13 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
             .bootargs()
             .is_some_and(|args| args.split_whitespace().any(|a| a == arg))
     };
-    let asked = |arg: &str| cfg!(feature = "alioth") && has_bootarg(arg);
     let mut load_gaps: Option<Box<flight_recorder::Recorder>> = None;
     let mut heat = HeatTracker::default();
     // The longest turn since the health answer was last made, and when that is
     // next due.
     #[cfg(feature = "alioth")]
     let (mut turn_max_ns, mut last_turn_ns, mut health_due_ns) = (0u64, None::<u64>, 0u64);
-    let mut idle = IdleGate::new(asked("bmllm.idle=on"));
+    let mut idle = IdleGate::new(cfg!(feature = "alioth") && !has_bootarg("bmllm.idle=off"));
     #[cfg(feature = "alioth")]
     if idle.enabled() {
         platform_alioth::platform::enable_brief_waits();
@@ -3934,7 +3963,8 @@ impl GenGuard {
             pacing,
             self.stopped_warning,
             self.temp_mc,
-            crate::thermal::CHAT_RESUME_BELOW_MC,
+            // The guard reads the sensor again and must not find it warmer.
+            crate::thermal::CHAT_RESUME_BELOW_MC - 1_000,
         );
         let cooldown = self.guard.cooldown_remaining_ns(now);
         app.set_thermal_cooldown_at(now, pacing.max(cooldown));
@@ -4032,16 +4062,20 @@ impl GenGuard {
                 self.show_hot_warning(app);
             }
             self.last_end_ns = Some(now);
+            // The reading from before the reply would let the next one begin.
+            self.temp_mc = self.sensor.and_then(ThermalSensor::read_millicelsius);
             self.update_cooldown(app, now);
         }
     }
 
     fn stop(&mut self, app: &mut App, warning: String) {
         println!("BMLLM: TUI thermal {}", warning);
-        self.stopped_warning = true;
+        // Refused only because the phone had not cooled yet: not a stop that
+        // the whole pause must follow.
+        self.stopped_warning |= self.guard.state() != ThermalState::Cooldown;
         self.braking = false;
         app.set_thermal_warning(Some(warning));
-        app.on_action(UiAction::Cancel);
+        app.thermal_stop();
         if let Some(reason) = self.guard.stop_reason() {
             app.note_reply_end(&crate::thermal::stopped_line(reason));
         }

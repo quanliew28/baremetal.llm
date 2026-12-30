@@ -15,6 +15,21 @@ development phase.
 
 ### Added
 
+- [Phases 61–76](docs/CONTEXT-MEMORY.md) add context memory, off by default: a chat can use an int8 or experimental int4
+  cache, a sliding window, or pages of old text that are read when they match, inside a memory budget. The mode can be
+  changed in a running chat, and sessions can be saved with consent, not encrypted. `quantized`, `horizon` and `sliding`
+  are PHYSICAL VERIFIED on POCO F3; `hybrid`, which adds factual memory in the Android app and is the same as `horizon` elsewhere, is HOST TESTED and was not measured with a model.
+  No mode makes a model understand more than it was trained for ([report](docs/phase72/README.md)).
+
+- The OpenAI-compatible API has a switch on the CONFIG screen and the web page, a key that can outlive a restart by its
+  fingerprint, and a switch and key of its own for Wi-Fi ([how to](docs/API.md)). It takes more of the standard's settings
+  and calls from web pages. PHYSICAL VERIFIED on POCO F3 over USB, tool calls included, and over Wi-Fi.
+
+- The idle phone rests by default and is about 10 °C cooler (`bmllm.idle=off` turns that off).
+
+- The phone's settings on its web page, over USB and, if turned on at the phone, over Wi-Fi with the settings alone
+  ([use](docs/phase74/README.md#settings-on-the-web-page)). PHYSICAL VERIFIED on POCO F3.
+
 - [Phase 58](docs/PERFORMANCE.md#phase-58-on-alioth) adds opt-in memory sizing for fixed CPU inference and soak workloads, plus a reference check for the fitted session.
 
 - [Phases 55–57](docs/DISTRIBUTED.md) add paired KV checkpoints, local takeover and remote rejoin for a split dense Llama model. The Mac and POCO F3 passed parity over USB and wireless ADB.
@@ -24,6 +39,12 @@ development phase.
 - Alioth Android shard transport, bounded worker retries and thermal scheduling profiles. See [device evidence](docs/phase50/README.md).
 
 ### Fixed
+
+- Downloads over Wi-Fi are about 16 times as fast, 9 instead of 0.55 MB/s on one POCO F3 and one network
+  ([details](docs/wifi/PHONE.md#faster-downloads-2026-12-30)).
+- Wi-Fi on the phone: answers no longer come a second late, because the chip is told again of frames it missed. The access
+  point's DTIM is kept to, and a frame the radio has no room for is no longer lost. Broadcasts
+  still do not arrive ([details](docs/wifi/PHONE.md#broadcasts-are-lost)).
 
 - [Phase 59](docs/phase59/README.md) rejects failed scanner invocations, malformed reports and empty verification filters. Concurrent flight recorder writers can no longer mix two events in one slot. Public CI checks optional app features together. Use `tools/verify-public.sh --candidate` for the extended local audit.
 

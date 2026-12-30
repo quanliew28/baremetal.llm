@@ -76,7 +76,7 @@ pub struct Lan {
     dhcp: SocketHandle,
     dns: SocketHandle,
     tcp: Vec<(u16, SocketHandle)>,
-    port: u16,
+    pub port: u16,
     /// The router alone: no phone at the other end of its wire.
     pub detached: bool,
 }
@@ -283,8 +283,19 @@ impl Lan {
     }
 
     pub fn get(&mut self, host: &str, path: &str, extra: &str) -> (u16, String) {
+        self.request("GET", host, path, extra, "")
+    }
+
+    pub fn request(
+        &mut self,
+        method: &str,
+        host: &str,
+        path: &str,
+        extra: &str,
+        body: &str,
+    ) -> (u16, String) {
         let to = self.net().address().unwrap();
-        let request = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n{extra}\r\n");
+        let request = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\n{extra}\r\n{body}");
         let h = self.open_page(to, &request);
         self.answer(h)
     }

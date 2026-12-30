@@ -29,6 +29,8 @@ members = [
     "crates/model-format",
     "crates/tokenizer",
     "crates/inference-core",
+    "crates/context-memory",
+    "crates/context-lab",
     "crates/benchmark",
     "crates/telemetry",
     "crates/tui",
@@ -86,6 +88,7 @@ exec-graph = { path = "crates/exec-graph" }
 model-format = { path = "crates/model-format" }
 tokenizer = { path = "crates/tokenizer" }
 inference-core = { path = "crates/inference-core" }
+context-memory = { path = "crates/context-memory" }
 benchmark = { path = "crates/benchmark" }
 model-store = { path = "crates/model-store" }
 paged-weights = { path = "crates/paged-weights" }

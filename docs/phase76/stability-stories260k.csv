@@ -1,0 +1,5 @@
+mode,workload,form,length,seed,refused,native_context,logical_tokens,attention_slots,prefill_tok_s,decode_tok_s,ttft_ms,p50_ms,p95_ms,p99_ms,resident_bytes,storage_bytes,traffic_bytes_per_token,peak_heap_bytes,page_hit_rate,dropped_tokens,right,asked,nll,max_logit_diff,mean_logit_diff
+sliding,memory-stability,memory-stability,262144,0,,128,262176,529,19327.81855460131,5120.819331092975,,0.186541,0.241,0.275458,461440,0,0,749582,,261647,0,0,,,
+horizon,memory-stability,memory-stability,262144,0,,128,262176,1056,540.120448916095,129.857437675846,,0.344708,55.384292,71.954583,106889976,0,0,107323571,0.33795114837768864,0,0,0,,,
+sliding,memory-stability,memory-stability,1048576,0,,128,1048608,529,21875.577163706326,5432.324776969116,,0.185667,0.20725,0.2085,461440,0,0,749592,,1048079,0,0,,,
+horizon,memory-stability,memory-stability,1048576,0,,128,1048608,1056,174.78677077131266,71.59800378948097,,0.261792,110.120709,110.4385,267634296,0,0,268608567,0.24814357567443987,390144,0,0,,,

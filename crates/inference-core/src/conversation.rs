@@ -1245,6 +1245,12 @@ impl<'m, 'a, 'b, 'p> Conversation<'m, 'a, 'b, 'p> {
     pub fn session(&self) -> &Session<'m, 'a> {
         &self.session
     }
+    /// The session between turns, for saving or restoring its state. `None`
+    /// during a turn.
+    pub fn idle_session_mut(&mut self) -> Option<&mut Session<'m, 'a>> {
+        let idle = !self.in_turn() && self.last_sampled.is_none();
+        idle.then_some(&mut self.session)
+    }
     pub fn sampler(&self) -> &Sampler {
         &self.sampler
     }
@@ -1554,6 +1560,7 @@ impl<'m, 'a, 'b, 'p> Conversation<'m, 'a, 'b, 'p> {
         let result = if self.mtp.is_some() {
             self.prefill_mtp_range(start, end, backend, pool, hook)
         } else {
+            self.session.set_prompt_rest(self.queued.len() - end);
             self.session
                 .prefill_part(&self.queued[start..end], last, backend, pool, hook)
         };

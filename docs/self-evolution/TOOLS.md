@@ -46,7 +46,8 @@ and sends the results with its next request.
 
 **State:** VERIFIED_HOST. `tui::apps::api_tools` connects it to the engine in builds with the `apps` feature
 (`crates/tui/tests/api_tools.rs`, a scripted model); without the feature a request that needs tools is answered 400
-`unsupported_parameter` (`tools`). Not run on the phone, and no OpenAI client library was run against it.
+`unsupported_parameter` (`tools`). On the phone, 2026-12-30, with OpenAI's Python library and Qwen3.5-0.8B: 4 of 4
+(`docs/phase36/OPENAI-API.md`).
 
 On a Mac, `api_server` over HTTP from Python's standard library, one weather tool with a fixed result, five cities, the
 call and then the answer from its result, `tool_choice` `"auto"` and `"required"` for the first request, whole and

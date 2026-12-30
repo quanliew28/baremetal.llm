@@ -2836,6 +2836,62 @@ unsafe fn exp_ps_n<const N: usize, const NONPOS: bool, const FAST: bool>(
     p
 }
 
+/// [`compute::kv::weights_scalar`] with NEON.
+///
+/// # Safety
+/// Requires `neon`.
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn weights(x: &mut [f32], floor: f32) -> (f32, f32) {
+    let n = x.len();
+    let p = x.as_mut_ptr();
+    let inf = vdupq_n_f32(f32::INFINITY);
+    let least = vdupq_n_f32(f32::NEG_INFINITY);
+    let mut most = vdupq_n_f32(floor);
+    let mut i = 0;
+    while i + 4 <= n {
+        // SAFETY: i + 4 <= n.
+        let v = unsafe { ld_f32x4(p.add(i)) };
+        // `|v| < inf` is false for a NaN too.
+        most = vmaxq_f32(most, vbslq_f32(vcaltq_f32(v, inf), v, least));
+        i += 4;
+    }
+    let mut top = vmaxvq_f32(most);
+    for &v in &x[i..] {
+        if v.is_finite() {
+            top = top.max(v);
+        }
+    }
+    let tops = vdupq_n_f32(top);
+    let mut sums = vdupq_n_f32(0.0);
+    let p = x.as_mut_ptr();
+    i = 0;
+    while i + 16 <= n {
+        // SAFETY: i + 16 <= n and the caller has `neon`.
+        unsafe {
+            let v: [float32x4_t; 4] = core::array::from_fn(|c| ld_f32x4(p.add(i + 4 * c)));
+            let below = core::array::from_fn(|c| vsubq_f32(v[c], tops));
+            let e = exp_ps_n::<4, true, true>(below);
+            for c in 0..4 {
+                let kept = vandq_u32(vreinterpretq_u32_f32(e[c]), vcaltq_f32(v[c], inf));
+                let w = vreinterpretq_f32_u32(kept);
+                st_f32x4(p.add(i + 4 * c), w);
+                sums = vaddq_f32(sums, w);
+            }
+        }
+        i += 16;
+    }
+    let mut sum = vaddvq_f32(sums);
+    for v in &mut x[i..] {
+        *v = if v.is_finite() {
+            compute::math::expf(*v - top)
+        } else {
+            0.0
+        };
+        sum += *v;
+    }
+    (top, sum)
+}
+
 /// In-place numerically stable softmax using [`exp_ps`].
 ///
 /// # Safety

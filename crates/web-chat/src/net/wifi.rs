@@ -1,7 +1,8 @@
 //! The second interface: the phone as a station of a Wi-Fi network. A DHCP
-//! client and connections out, never a server: no socket listens on it, and
-//! what nobody here asked for is dropped before the stack sees it. Nothing
-//! passes between it and the cable.
+//! client and connections out. What nobody here asked for is dropped before
+//! the stack sees it. The one exception is the settings page, while a person
+//! has turned it on at the phone ([`crate::Server::serve_air`]): then devices
+//! of the same network can open it. Nothing passes between it and the cable.
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;
@@ -20,6 +21,7 @@ use super::{config, Link, Net, Role, State};
 /// Frames dropped by one [`Link::receive`] before it gives up for this turn.
 const DROPPED_A_TURN: usize = 8;
 const DHCP_CLIENT: u16 = 68;
+const PAGE_PORT: u16 = 80;
 
 /// One radio with two users: the screen and the network. A use inside a use
 /// does nothing.
@@ -89,13 +91,78 @@ pub struct RadioLink {
     udp: Vec<u16>,
     /// Our connections: our port, and the other side.
     tcp: Vec<(u16, IpAddress, u16)>,
+    /// A socket waits for someone to open the settings page.
+    listens: bool,
+    /// Our address and subnet, for who may open it.
+    near: Option<(Ipv4Address, u8)>,
+    greeting: Greeting,
+    /// A frame the radio had no room for: it goes before any other.
+    waiting: Option<Vec<u8>>,
+}
+
+/// Between two neighbours greeted, and from one round to the next.
+const GREET_MS: u64 = 20;
+const GREET_AGAIN_MS: u64 = 60_000;
+
+/// While the settings page is served, asks each neighbour in turn for its
+/// address. Whoever is asked learns ours from the question (RFC 826), and
+/// needs no broadcast to reach us to find the page: on the phone the radio
+/// was seen to lose every one of them.
+#[derive(Debug, Default)]
+struct Greeting {
+    /// The last byte of the next neighbour's address.
+    next: u8,
+    at_ms: u64,
+}
+
+impl Greeting {
+    /// The question to send now, if any. At most the 254 addresses that share
+    /// our first three bytes, however large the subnet.
+    fn turn(
+        &mut self,
+        now_ms: u64,
+        mac: [u8; 6],
+        (ours, prefix): (Ipv4Address, u8),
+    ) -> Option<Vec<u8>> {
+        if now_ms < self.at_ms {
+            return None;
+        }
+        let [a, b, c, own] = ours.octets();
+        while self.next < 254 {
+            self.next += 1;
+            let theirs = Ipv4Address::new(a, b, c, self.next);
+            if self.next == own
+                || config::edge(theirs, prefix)
+                || !config::same_subnet(theirs, ours, prefix)
+            {
+                continue;
+            }
+            self.at_ms = now_ms + GREET_MS;
+            let mut frame = Vec::with_capacity(42);
+            frame.extend([0xff; 6]);
+            frame.extend(mac);
+            // ARP, Ethernet and IPv4, a request.
+            frame.extend([8, 6, 0, 1, 8, 0, 6, 4, 0, 1]);
+            frame.extend(mac);
+            frame.extend(ours.octets());
+            frame.extend([0; 6]);
+            frame.extend(theirs.octets());
+            return Some(frame);
+        }
+        *self = Greeting {
+            next: 0,
+            at_ms: now_ms + GREET_AGAIN_MS,
+        };
+        None
+    }
 }
 
 impl RadioLink {
     /// Whether a frame from the air may reach the stack: address resolution,
     /// segments of a connection of ours other than an attempt to open one, and
     /// answers of name and DHCP servers to a port that waits for them. So
-    /// nothing unasked is answered, not even with a refusal.
+    /// nothing unasked is answered, not even with a refusal. While the
+    /// settings page is served, also attempts of neighbours to open it.
     fn wanted(&self, frame: &[u8]) -> bool {
         match frame.get(12..14) {
             Some([0x08, 0x06]) => return true,
@@ -118,13 +185,21 @@ impl RadioLink {
         let (Some(from), Some(to), Some(source)) = (port(0), port(2), ip.get(12..16)) else {
             return false;
         };
-        let source = IpAddress::v4(source[0], source[1], source[2], source[3]);
+        let source = Ipv4Address::new(source[0], source[1], source[2], source[3]);
         match ip.get(9) {
-            // Not a SYN without ACK.
-            Some(6) => {
-                inner.get(13).is_some_and(|flags| flags & 0x12 != 0x02)
-                    && self.tcp.contains(&(to, source, from))
-            }
+            // A SYN without ACK opens a connection.
+            Some(6) => match inner.get(13) {
+                Some(flags) if flags & 0x12 == 0x02 => {
+                    let near = |(ours, prefix): (Ipv4Address, u8)| {
+                        ip.get(16..20) == Some(&ours.octets()[..])
+                            && source != ours
+                            && config::same_subnet(source, ours, prefix)
+                    };
+                    self.listens && to == PAGE_PORT && self.near.is_some_and(near)
+                }
+                Some(_) => self.tcp.contains(&(to, source.into(), from)),
+                None => false,
+            },
             Some(17) => matches!(from, 53 | 67) && self.udp.contains(&to),
             _ => false,
         }
@@ -132,6 +207,12 @@ impl RadioLink {
 }
 
 impl Link for RadioLink {
+    // The chip has buffers for 512 frames, and what is not taken yet waits
+    // there. With four frames at a time a download from a server 12 ms away
+    // got 0.5 MB/s.
+    const BURST: Option<usize> = None;
+    const RECEIVE: usize = 256 * 1024;
+
     fn receive(&mut self, frame: &mut [u8]) -> Option<usize> {
         for _ in 0..DROPPED_A_TURN {
             let got = self.radio.receive()?;
@@ -144,22 +225,36 @@ impl Link for RadioLink {
     }
 
     fn room(&mut self) -> bool {
-        self.radio.status() == Status::Up
+        if self.radio.status() != Status::Up {
+            self.waiting = None;
+            return false;
+        }
+        if let Some(frame) = self.waiting.take() {
+            if !self.radio.send(&frame) {
+                self.waiting = Some(frame);
+                return false;
+            }
+        }
+        true
     }
 
     fn send(&mut self, frame: &[u8]) {
-        // TCP and the lookups send a refused one again.
-        let _ = self.radio.send(frame);
+        // TCP would send a lost one again, but only after a second.
+        if self.waiting.is_none() && !self.radio.send(frame) {
+            self.waiting = Some(frame.to_vec());
+        }
     }
 
     fn expect(&mut self, sockets: &SocketSet<'static>) {
         self.udp.clear();
         self.tcp.clear();
+        self.listens = false;
         for (_, socket) in sockets.iter() {
             match socket {
                 Socket::Udp(s) => self.udp.push(s.endpoint().port),
                 Socket::Dhcpv4(_) => self.udp.push(DHCP_CLIENT),
                 Socket::Tcp(s) => {
+                    self.listens |= s.is_listening();
                     if let (Some(ours), Some(theirs)) = (s.local_endpoint(), s.remote_endpoint()) {
                         self.tcp.push((ours.port, theirs.addr, theirs.port));
                     }
@@ -178,6 +273,10 @@ pub fn interface(radio: SharedRadio, seed: u64) -> Box<Net<RadioLink>> {
             radio,
             udp: Vec::new(),
             tcp: Vec::new(),
+            listens: false,
+            near: None,
+            greeting: Greeting::default(),
+            waiting: None,
         },
         seed,
         Role::Client,
@@ -199,6 +298,16 @@ impl Net<RadioLink> {
             }
         }
         self.set_link(up);
+        let link = &mut self.card.link;
+        link.near = self.addresses.as_ref().map(|a| (a.address, a.prefix));
+        match (link.near, link.radio.mac()) {
+            (Some(near), Some(mac)) if up && link.listens => {
+                if let Some(frame) = link.greeting.turn(now_ms, mac.0, near) {
+                    let _ = link.radio.send(&frame);
+                }
+            }
+            _ => link.greeting = Greeting::default(),
+        }
         self.poll(now_ms);
     }
 }
@@ -207,6 +316,10 @@ impl<L: Link> Net<L> {
     /// Lends the stack a second interface for its connections out.
     pub fn attach_wifi(&mut self, wifi: Box<Net<RadioLink>>) {
         self.wifi = Some(wifi);
+    }
+
+    pub(crate) fn wifi_mut(&mut self) -> Option<&mut Net<RadioLink>> {
+        self.wifi.as_deref_mut()
     }
 
     pub fn wifi(&self) -> Option<&Net<RadioLink>> {

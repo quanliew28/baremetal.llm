@@ -12,6 +12,7 @@ exec-graph.workspace = true
 model-format.workspace = true
 tokenizer.workspace = true
 paged-weights.workspace = true
+context-memory.workspace = true
 
 [dev-dependencies]
 backend-scalar.workspace = true

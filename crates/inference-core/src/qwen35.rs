@@ -188,6 +188,26 @@ pub(crate) struct Qwen35Weights<'a> {
     head_rotated: Option<usize>,
 }
 
+impl Qwen35Weights<'_> {
+    /// Rotation and number of the full-attention layers.
+    pub(crate) fn manager_geometry(
+        &self,
+    ) -> Result<(context_memory::rope::RopeSpec, usize), context_memory::ContextError> {
+        let c = &self.cfg;
+        let layers = self.layers.iter();
+        let slots = layers
+            .filter(|l| matches!(l.kind, LayerKind::Attention(_)))
+            .count();
+        let rope = context_memory::rope::RopeSpec::geometric(
+            context_memory::rope::PairLayout::Halves,
+            c.rope_dims,
+            f64::from(rope_theta_scale(c.rope_theta, c.rope_dims)),
+            &[],
+        )?;
+        Ok((rope, slots))
+    }
+}
+
 /// The one rotation shared by all quantized weights a quantize step feeds.
 /// F32/F16 weights read the unrotated input, so a rotated one is refused.
 /// Counts every rotated weight it accepts in `applied`.
@@ -4765,7 +4785,11 @@ impl QwenAttentionExecutor<'_, '_> {
         let exec = CpuExecutor::new(self.backend, self.counters);
         for t in 0..self.tokens {
             let pos = self.base_pos + t;
-            rope_build_cache(pos, rotary_dim, theta_scale, &mut self.rope[..rotary_dim]);
+            let table = &mut self.rope[..rotary_dim];
+            let exact = matches!(&*self.kv, KvStorage::Managed(m) if m.rope_table(self.kv_slot, pos, table));
+            if !exact {
+                rope_build_cache(pos, rotary_dim, theta_scale, table);
+            }
             let q_row = t * q_full_rows;
             for h in 0..heads {
                 let off = q_row + h * 2 * head_dim;
@@ -4808,6 +4832,9 @@ impl QwenAttentionExecutor<'_, '_> {
         let start = self.kv_slot * layer_stride;
         let exec = CpuExecutor::new(self.backend, self.counters);
         match self.kv {
+            KvStorage::Managed(m) => {
+                crate::managed::store(m, self.kv_slot, self.base_pos, n, self.k, self.v)?;
+            }
             KvStorage::F32(kv) => {
                 let range = F32Layout::slot_range(start, layer_stride);
                 let slice = kv.get_mut(range).ok_or(ExecError::InvalidBinding)?;
@@ -4891,6 +4918,25 @@ impl QwenAttentionExecutor<'_, '_> {
         let scores = &mut self.scores;
         let mix = &mut self.mix;
         match self.kv {
+            KvStorage::Managed(m) => {
+                for (to, from) in mix
+                    .chunks_exact_mut(head_dim)
+                    .zip(proj.chunks_exact(2 * head_dim))
+                {
+                    to.copy_from_slice(&from[..head_dim]);
+                    exec.record(OpKind::AttentionHead);
+                }
+                crate::managed::attend(
+                    m,
+                    self.kv_slot,
+                    base_pos,
+                    n,
+                    scale,
+                    &mut mix[..n * attn_heads_dim],
+                    self.backend,
+                    pool,
+                )?;
+            }
             KvStorage::F32(kv) => {
                 let range = F32Layout::slot_range(start, layer_stride);
                 let slice = kv.get(range).ok_or(ExecError::InvalidBinding)?;
@@ -5641,6 +5687,17 @@ impl Qwen35State {
         self.scratch_bytes = plan.scratch_bytes();
     }
 
+    /// The length a managed session may reach.
+    pub(crate) fn set_logical_context(&mut self, context_len: usize) {
+        self.context_len = context_len;
+    }
+
+    /// State besides the attention cache.
+    pub(crate) fn recurrent_bytes(&self) -> u64 {
+        let (_, rec, conv, _) = self.memory_parts();
+        rec + conv
+    }
+
     pub(crate) fn memory(&self) -> MemoryUsage {
         MemoryUsage {
             kv_cache_bytes: self.kv_cache_bytes,
@@ -5695,6 +5752,16 @@ impl Qwen35State {
 
     pub(crate) fn logits(&self) -> &[f32] {
         self.scratch.logits.as_slice()
+    }
+
+    /// Recurrent state, convolution state and logits, to save and restore
+    /// without a second copy.
+    pub(crate) fn saved_state(&mut self) -> [&mut [f32]; 3] {
+        [
+            &mut self.rec_state,
+            &mut self.conv_state,
+            &mut self.scratch.logits,
+        ]
     }
 
     /// Runs `tokens` (1..=[`BATCH`] consecutive positions starting at
@@ -6709,6 +6776,7 @@ impl Qwen35State {
                         staging,
                     )?;
                     match &mut self.kv {
+                        KvStorage::Managed(_) => return Err(crate::graph_error()),
                         KvStorage::F32(kv) => {
                             let kv_range =
                                 F32Layout::slot_range(aw.slot * layer_stride, layer_stride);

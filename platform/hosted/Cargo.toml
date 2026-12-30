@@ -44,6 +44,9 @@ benchmark.workspace = true
 backend-scalar.workspace = true
 backend-aarch64.workspace = true
 telemetry.workspace = true
+context-memory = { path = "../../crates/context-memory" }
+context-lab = { path = "../../crates/context-lab" }
+openai-api = { path = "../../crates/openai-api" }
 persist.workspace = true
 gpu-offload = { path = "../../crates/gpu-offload" }
 kgsl = { path = "../../crates/kgsl" }

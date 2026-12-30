@@ -78,6 +78,20 @@ pub struct Station {
     own: Option<Box<Net<RadioLink>>>,
     tell_ms: u64,
     told: (Status, Option<core::net::Ipv4Addr>),
+    page: Page,
+    /// Whether the API is served; `Err`: it could not be.
+    api: Result<bool, ()>,
+    api_key: bool,
+}
+
+/// The settings page over Wi-Fi.
+#[derive(PartialEq)]
+enum Page {
+    Off,
+    /// With its code.
+    On(String),
+    /// Not tried again until it is turned off.
+    Failed(&'static str),
 }
 
 impl Station {
@@ -106,6 +120,7 @@ impl Station {
         let own = match web {
             Some(web) => {
                 web.attach_wifi(interface);
+                app.offer_wifi_page();
                 None
             }
             None => Some(interface),
@@ -116,6 +131,9 @@ impl Station {
             own,
             tell_ms: 0,
             told: (Status::Off, None),
+            page: Page::Off,
+            api: Ok(false),
+            api_key: false,
         })
     }
 
@@ -128,8 +146,11 @@ impl Station {
     }
 
     /// [`Self::poll`], and tell the screen and the console what changed.
-    pub fn turn(&mut self, app: &mut App, web: Option<&mut Web>, now_ns: u64) {
+    pub fn turn(&mut self, app: &mut App, mut web: Option<&mut Web>, now_ns: u64) {
         self.poll(now_ns);
+        if let Some(web) = web.as_deref_mut() {
+            self.serve(app, web);
+        }
         let now_ms = now_ns / 1_000_000;
         if now_ms < self.tell_ms {
             return;
@@ -141,6 +162,21 @@ impl Station {
         };
         let Some(net) = net else { return };
         let (address, gateway) = (net.address(), net.gateway());
+        app.set_wifi_page(match (&self.page, address) {
+            (Page::Off, _) => None,
+            (Page::On(code), Some(ip)) => Some(format!("Open http://{ip}  code: {code}")),
+            (Page::On(_), None) => Some("Waiting for an address...".into()),
+            (Page::Failed(why), _) => Some(format!("The page is off: {why}.")),
+        });
+        app.set_wifi_api(match (self.api, address) {
+            (Ok(false), _) => None,
+            (Ok(true), Some(ip)) if self.api_key => Some(format!("Address http://{ip}/v1")),
+            (Ok(true), Some(_)) => {
+                Some("No key yet: make one for Wi-Fi on the web page over the cable.".into())
+            }
+            (Ok(true), None) => Some("Waiting for an address...".into()),
+            (Err(()), _) => Some("The API is off: there is no Wi-Fi interface.".into()),
+        });
         let line = address.map(|address| {
             let router = gateway.map_or(String::from("none"), |g| format!("{g}"));
             let ready = if net.internet_ready() {
@@ -163,6 +199,38 @@ impl Station {
                 net.name_servers().len()
             );
         }
+    }
+
+    /// Turns the page on or off as the screen has it. At once, not with the
+    /// next telling: off is off.
+    fn serve(&mut self, app: &App, web: &mut Web) {
+        self.api_key = web.has_wifi_key();
+        let api = app.wifi_api_wanted();
+        if api != (self.api != Ok(false)) {
+            self.api = match web.serve_wifi_api(api) {
+                true => Ok(api),
+                false => Err(()),
+            };
+            println!("BMLLM: WIFI api {}", if self.api == Ok(true) { "on" } else { "off" });
+            self.tell_ms = 0;
+        }
+        let on = app.wifi_page_wanted();
+        if on != (self.page == Page::Off) {
+            return;
+        }
+        self.page = match web.serve_wifi(on) {
+            Ok(Some(code)) => Page::On(code),
+            Ok(None) => Page::Off,
+            Err(why) => Page::Failed(why),
+        };
+        // The code is for the screen alone.
+        let word = match self.page {
+            Page::Off => "off",
+            Page::On(_) => "on",
+            Page::Failed(why) => why,
+        };
+        println!("BMLLM: WIFI settings page {}", word);
+        self.tell_ms = 0;
     }
 
     /// Before a restart.

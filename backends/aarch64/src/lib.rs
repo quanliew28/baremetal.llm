@@ -152,6 +152,8 @@ mod kquant_fast;
 #[cfg(target_arch = "aarch64")]
 mod kquant_low;
 #[cfg(target_arch = "aarch64")]
+mod kv;
+#[cfg(target_arch = "aarch64")]
 mod neon;
 #[cfg(target_arch = "aarch64")]
 pub mod probe;
@@ -492,6 +494,80 @@ impl Backend for Aarch64 {
         out: &mut [f32],
     ) {
         crate::matmul(self, w, x, xq, xq_k, tokens, rows, out);
+    }
+
+    fn kv_scores4(
+        &self,
+        codec: compute::kv::KvCodec,
+        q: [&[f32]; 4],
+        rows: &[u8],
+        scale: f32,
+        out: &mut [f32],
+    ) {
+        assert_eq!(out.len() % 4, 0);
+        let n = out.len() / 4;
+        #[cfg(target_arch = "aarch64")]
+        if self.neon() && codec.is_valid() && kv::four_fit(q[0].len()) {
+            // SAFETY: `neon` is set and the codec is valid; the kernel checks
+            // the shapes before it reads.
+            unsafe { kv::scores4(codec, q, rows, scale, out) };
+            return;
+        }
+        for (i, q) in q.into_iter().enumerate() {
+            self.kv_scores(codec, q, rows, scale, &mut out[i * n..(i + 1) * n]);
+        }
+    }
+
+    fn kv_accumulate4(&self, codec: compute::kv::KvCodec, p: &[f32], rows: &[u8], out: &mut [f32]) {
+        assert_eq!((p.len() % 4, out.len() % 4), (0, 0));
+        let (n, d) = (p.len() / 4, out.len() / 4);
+        #[cfg(target_arch = "aarch64")]
+        if self.neon() && codec.is_valid() && kv::four_fit(d) {
+            // SAFETY: as in `kv_scores4`.
+            unsafe { kv::accumulate4(codec, p, rows, out) };
+            return;
+        }
+        for i in 0..4 {
+            let out = &mut out[i * d..(i + 1) * d];
+            self.kv_accumulate(codec, &p[i * n..(i + 1) * n], rows, out);
+        }
+    }
+
+    fn kv_weights(&self, logits: &mut [f32], floor: f32) -> (f32, f32) {
+        #[cfg(target_arch = "aarch64")]
+        if self.neon() {
+            // SAFETY: `neon` is set.
+            return unsafe { neon::weights(logits, floor) };
+        }
+        compute::kv::weights_scalar(logits, floor)
+    }
+
+    fn kv_scores(
+        &self,
+        codec: compute::kv::KvCodec,
+        q: &[f32],
+        rows: &[u8],
+        scale: f32,
+        out: &mut [f32],
+    ) {
+        #[cfg(target_arch = "aarch64")]
+        if self.neon() && codec.is_valid() {
+            // SAFETY: `neon` is set and the codec is valid; the kernel checks
+            // the shapes before it reads.
+            unsafe { kv::scores(codec, q, rows, scale, out) };
+            return;
+        }
+        compute::kv::scores_scalar(codec, q, rows, scale, out);
+    }
+
+    fn kv_accumulate(&self, codec: compute::kv::KvCodec, p: &[f32], rows: &[u8], out: &mut [f32]) {
+        #[cfg(target_arch = "aarch64")]
+        if self.neon() && codec.is_valid() {
+            // SAFETY: as in `kv_scores`.
+            unsafe { kv::accumulate(codec, p, rows, out) };
+            return;
+        }
+        compute::kv::accumulate_scalar(codec, p, rows, out);
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -6,26 +6,37 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use crate::context::{self, HostOptions, PanelSession, Place, SessionContext};
+use crate::saved::{self, Meta};
 use backend_aarch64::Aarch64;
 use backend_api::{AcceleratorBackend, Alignment, DeviceClass, FallbackPolicy, FallbackReason};
 use backend_scalar::Scalar;
 use compute::Backend;
+use context_memory::config::{Persistence, RetrievalPolicy, StorageBackend};
+use context_memory::panel_json::write_choice;
+use context_memory::session::{
+    encode_config, Container, Generation, SessionVault, Source, EXTRAS, HEAD,
+};
+use context_memory::ContextError;
 use inference_core::chat::{
     detect_qwen35, qwen35_close_reasoning_tokens, qwen35_end_turn_suffix,
     qwen35_history_turn_tokens, qwen35_is_stop_token, qwen35_turn_tokens, user_turn_tokens,
     ChatTemplate, ThinkPart, ThinkSplit, ThinkingHistory,
 };
 use inference_core::conversation::{CancelOutcome, Conversation, Recovery};
+use inference_core::managed_session::{Extras, SessionKey};
 use inference_core::memory::BackendMemory;
 use inference_core::{
     AcceleratorAttachFallback, AcceleratorAttachReport, AcceleratorConfig, InferenceError, Model,
-    PlacementMode, PlacementPolicy, Sampler, SamplerConfig, Session, SessionOptions,
+    NoHook, PlacementMode, PlacementPolicy, Sampler, SamplerConfig, Session, SessionOptions,
 };
 use model_format::{Gguf, Limits, LlamaConfig, MetaValue};
 use platform_api::{Clock, WorkerPool};
-use platform_hosted::{detect_cpu_features, HostClock, ThreadPool, HOSTED_PREFILL_BATCH};
+use platform_hosted::{
+    detect_cpu_features, FsFileStore, HostClock, ThreadPool, HOSTED_PREFILL_BATCH,
+};
 use telemetry::{InferenceMetrics, MemoryBreakdown, StorageMetrics, ThermalMetrics, MAX_CORES};
 use tokenizer::{Tokenizer, Utf8Stream};
 
@@ -252,6 +263,8 @@ pub struct ModelHandle {
     pub quantization: String,
     pub config: LlamaConfig,
     pub model_load_ns: u64,
+    /// What a saved session is checked against.
+    pub(crate) digests: Digests,
     #[cfg_attr(not(has_agent_f_runner), allow(dead_code))]
     pub model_sha256: Option<String>,
     pub license_name: Option<String>,
@@ -275,6 +288,10 @@ pub struct ModelHandle {
 }
 
 impl ModelHandle {
+    pub(crate) fn file_bytes(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+
     /// Template name reported to the app ("qwen35" for Qwen3.5).
     fn template_name(&self) -> &'static str {
         if self.qwen35 {
@@ -290,6 +307,38 @@ fn meta_string(gguf: &Gguf<'_>, key: &str) -> Option<String> {
         Some(MetaValue::Str(s)) => Some(s.to_string()),
         _ => None,
     }
+}
+
+/// SHA-256 of the model file and of its tokenizer metadata.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Digests {
+    pub model: [u8; 32],
+    pub tokenizer: [u8; 32],
+}
+
+/// Every `tokenizer.*` entry of the file: the key, the type and the bytes.
+fn tokenizer_digest(gguf: &Gguf<'_>) -> [u8; 32] {
+    let mut hash = benchmark::sha256::Sha256::new();
+    for (key, value) in gguf.metadata() {
+        if !key.starts_with("tokenizer.") {
+            continue;
+        }
+        let mut part = |bytes: &[u8]| {
+            hash.update(&(bytes.len() as u64).to_le_bytes());
+            hash.update(bytes);
+        };
+        part(key.as_bytes());
+        match value {
+            MetaValue::Str(s) => part(s.as_bytes()),
+            MetaValue::Array(a) => {
+                part(&a.elem_type.to_le_bytes());
+                part(a.raw);
+            }
+            // The scalars print all their bits.
+            other => part(format!("{other:?}").as_bytes()),
+        }
+    }
+    hash.finalize()
 }
 
 fn detect_quantization(gguf: &Gguf<'_>) -> String {
@@ -337,12 +386,11 @@ fn open_model_with_kind(path: &str, kind: BackendKind) -> Result<ModelHandle, St
         return Err(format!("model file is empty: {path}"));
     }
     // The file hash must be taken before the repack below rewrites weights.
+    // One pass over the whole file at each load: the provenance record needs
+    // it, and saved sessions are checked against it.
+    let file_digest = benchmark::sha256::sha256(&bytes);
     #[cfg(has_agent_f_runner)]
-    let model_sha256 = {
-        let mut hasher = benchmark::sha256::Sha256::new();
-        hasher.update(&bytes);
-        Some(benchmark::sha256::hex(&hasher.finalize()))
-    };
+    let model_sha256 = Some(benchmark::sha256::hex(&file_digest));
     #[cfg(not(has_agent_f_runner))]
     let model_sha256: Option<String> = None;
     // Phase 20 B2 / G4b: interleave Q4_0 and Q8_0 weights in place on DotProd
@@ -391,6 +439,10 @@ fn open_model_with_kind(path: &str, kind: BackendKind) -> Result<ModelHandle, St
     let gguf = Gguf::parse(static_bytes, &Limits::default())
         .map_err(|e| format!("gguf parse error: {e:?}"))?;
     let tokenizer = Tokenizer::from_gguf(&gguf).map_err(|e| format!("tokenizer error: {e:?}"))?;
+    let digests = Digests {
+        model: file_digest,
+        tokenizer: tokenizer_digest(&gguf),
+    };
     let mut model = Model::load(&gguf).map_err(|e| format!("model error: {e:?}"))?;
     let (repack_ns, q4_repack_ns, q8_repack_ns) = match &repack {
         Some((proof4, q4_ns, proof8, q8_ns, proof_k, total_ns)) => {
@@ -453,6 +505,7 @@ fn open_model_with_kind(path: &str, kind: BackendKind) -> Result<ModelHandle, St
         quantization,
         config,
         model_load_ns,
+        digests,
         model_sha256,
         license_name,
         license_link,
@@ -629,6 +682,8 @@ pub struct SessionState {
     /// Attach report carrying the actual chosen prefill/decode modes and any
     /// fallback reason; default report means no accelerator was attached.
     pub attach_report: AcceleratorAttachReport,
+    /// Context memory choice, the history a switch replays, and records.
+    pub context: SessionContext,
 }
 
 // SAFETY: (P231-JNI-2) `SessionState` is `!Send` only because it owns
@@ -1313,6 +1368,56 @@ fn create_session_with_limits_and_policy(
                 .map_err(|e| format!("session init error: {e:?} (context_len={context_len})"))?;
         (session, AcceleratorAttachReport::default(), None)
     };
+    let state = assemble(
+        &model,
+        session,
+        Assembly {
+            kind,
+            workers,
+            context_len,
+            requested_backend,
+            placement,
+            attach_report,
+            accelerator_device_class,
+            context: SessionContext::plain(context_len),
+        },
+        &[],
+        None,
+    )?;
+    Ok(handle_of(model, state))
+}
+
+/// What a session is wrapped with.
+struct Assembly {
+    kind: BackendKind,
+    workers: usize,
+    context_len: usize,
+    requested_backend: String,
+    placement: PlacementPolicy,
+    attach_report: AcceleratorAttachReport,
+    accelerator_device_class: Option<DeviceClass>,
+    context: SessionContext,
+}
+
+/// Runs `history` through a new session and wraps it in its conversation.
+/// `cancel` stops the replay between two chunks.
+fn assemble(
+    model: &ModelHandle,
+    mut session: Session<'static, 'static>,
+    with: Assembly,
+    history: &[u32],
+    cancel: Option<&AtomicBool>,
+) -> Result<SessionState, String> {
+    let Assembly {
+        kind,
+        workers,
+        context_len,
+        requested_backend,
+        placement,
+        attach_report,
+        accelerator_device_class,
+        context,
+    } = with;
     let pool = Box::new(ThreadPool::new(workers));
     let backend = Box::new(BackendImpl::new(kind));
     // A session whose phases were all placed on the CPU must not be labelled
@@ -1324,7 +1429,6 @@ fn create_session_with_limits_and_policy(
     } else {
         backend.as_backend().name().to_string()
     };
-    let live_memory = session_memory_breakdown(&model, &session);
     // SAFETY: `backend` is a Box allocation owned by the SessionState below
     // and never moved or reallocated while it exists; SessionState declares
     // `conversation` before `backend`/`_pool`, so the Conversation holding
@@ -1334,6 +1438,19 @@ fn create_session_with_limits_and_policy(
     // SAFETY: `pool` is a Box allocation owned by the SessionState below and
     // never moved or reallocated while it exists; dropped after `conversation`.
     let pool_ref: &'static dyn WorkerPool = unsafe { &*(&*pool as *const ThreadPool) };
+    let chunks = history.chunks(HOSTED_PREFILL_BATCH);
+    let last = chunks.len().saturating_sub(1);
+    for (i, chunk) in chunks.enumerate() {
+        if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+            return Err("the switch was cancelled".to_string());
+        }
+        if let Err(e) = session.prefill_part(chunk, i == last, backend_ref, pool_ref, &mut NoHook) {
+            let why = session
+                .take_context_error()
+                .map_or_else(|| format!("{e:?}"), |c| c.to_string());
+            return Err(format!("history replay failed: {why}"));
+        }
+    }
     let mut conversation = Conversation::with_template(
         session,
         backend_ref,
@@ -1345,63 +1462,655 @@ fn create_session_with_limits_and_policy(
     if model.qwen35 {
         conversation.set_end_turn_suffix(&qwen35_end_turn_suffix(&model.tokenizer));
     }
-    let mut live_inference = EMPTY_INFERENCE;
-    live_inference.context_limit = context_len as u32;
-    live_inference.active_workers = workers as u32;
-    Ok(Box::new(SessionHandle {
-        state: Mutex::new(SessionState {
-            conversation,
-            backend,
-            requested_backend: requested_backend.clone(),
-            effective_backend: effective_backend.clone(),
-            accelerator_device_class,
-            _pool: pool,
-            context_len,
-            workers,
-            prefill_chunk: if accelerator_device_class.is_some() {
-                PREFILL_CHUNK
-            } else {
-                HOSTED_PREFILL_BATCH
-            },
-            clock: HostClock::new(),
-            prefill_tokens: 0,
-            prefill_ns: 0,
-            decode_tokens: 0,
-            decode_ns: 0,
-            ttft_ns: 0,
-            generated_tokens: 0,
-            itl_p50_ms: None,
-            itl_p95_ms: None,
-            cancelled: false,
-            cancel_outcome: None,
-            cancel_assistant_tokens: 0,
-            context_exhausted: false,
-            history_reset: false,
-            recovery: None,
-            thinking: false,
-            placement_policy: placement,
-            attach_report,
-        }),
+    Ok(SessionState {
+        conversation,
+        backend,
+        requested_backend,
+        effective_backend,
+        accelerator_device_class,
+        _pool: pool,
+        context_len,
+        workers,
+        prefill_chunk: if accelerator_device_class.is_some() {
+            PREFILL_CHUNK
+        } else {
+            HOSTED_PREFILL_BATCH
+        },
+        clock: HostClock::new(),
+        prefill_tokens: 0,
+        prefill_ns: 0,
+        decode_tokens: 0,
+        decode_ns: 0,
+        ttft_ns: 0,
+        generated_tokens: 0,
+        itl_p50_ms: None,
+        itl_p95_ms: None,
+        cancelled: false,
+        cancel_outcome: None,
+        cancel_assistant_tokens: 0,
+        context_exhausted: false,
+        history_reset: false,
+        recovery: None,
+        thinking: false,
+        placement_policy: placement,
+        attach_report,
+        context,
+    })
+}
+
+fn handle_of(model: Arc<ModelHandle>, state: SessionState) -> Box<SessionHandle> {
+    let live = live_of(&model, &state);
+    Box::new(SessionHandle {
+        state: Mutex::new(state),
         cancel: AtomicBool::new(false),
         model,
-        live: Mutex::new(LiveMetrics {
-            inference: live_inference,
-            memory: live_memory,
-            position: 0,
-            backend: effective_backend,
-            requested_backend,
-            device_class: accelerator_device_class,
-            accelerator_ops: 0,
-            cpu_ops: 0,
-            fallback_ops: 0,
-            last_fallback_reason: None,
-            workers: workers as u32,
-            cancel_outcome: None,
-            cancel_assistant_tokens: 0,
-            recovery: None,
-            attach_report,
-        }),
-    }))
+        live: Mutex::new(live),
+    })
+}
+
+fn live_of(model: &ModelHandle, state: &SessionState) -> LiveMetrics {
+    let mut inference = EMPTY_INFERENCE;
+    inference.context_limit = state.context_len as u32;
+    inference.active_workers = state.workers as u32;
+    LiveMetrics {
+        inference,
+        memory: session_memory_breakdown(model, state.conversation.session()),
+        position: u32::try_from(state.conversation.position()).unwrap_or(u32::MAX),
+        backend: state.effective_backend.clone(),
+        requested_backend: state.requested_backend.clone(),
+        device_class: state.accelerator_device_class,
+        accelerator_ops: 0,
+        cpu_ops: 0,
+        fallback_ops: 0,
+        last_fallback_reason: None,
+        workers: state.workers as u32,
+        cancel_outcome: None,
+        cancel_assistant_tokens: 0,
+        recovery: None,
+        attach_report: state.attach_report,
+    }
+}
+
+/// Opens the empty conversation anew when its memory belongs to a saved one.
+/// On a failure the old memory stays; saving it again replaces the save.
+fn renew(handle: &SessionHandle, state: &mut SessionState) {
+    if state.context.lineage.is_empty() {
+        return;
+    }
+    let Some(choice) = state.context.choice.clone() else {
+        state.context.lineage.clear();
+        return;
+    };
+    let host = state.context.host.clone();
+    let Ok((session, context)) = context::open(
+        model_static(&handle.model),
+        &handle.model,
+        state.context_len,
+        &state.requested_backend,
+        &choice,
+        &host,
+        None,
+    ) else {
+        return;
+    };
+    let Ok(mut next) = successor(handle, state, session, context, &[]) else {
+        return;
+    };
+    next.thinking = state.thinking;
+    next.conversation
+        .set_thinking_history(state.conversation.thinking_history());
+    *state = next;
+}
+
+/// A session state that takes the place of `old`, on the same backend and
+/// workers, with `history` replayed into `session`.
+fn successor(
+    handle: &SessionHandle,
+    old: &SessionState,
+    session: Session<'static, 'static>,
+    context: SessionContext,
+    history: &[u32],
+) -> Result<SessionState, String> {
+    let limit = session.context_len();
+    assemble(
+        &handle.model,
+        session,
+        Assembly {
+            kind: BackendKind::parse(&old.requested_backend)?,
+            workers: old.workers,
+            context_len: limit,
+            requested_backend: old.requested_backend.clone(),
+            placement: old.placement_policy,
+            attach_report: old.attach_report,
+            accelerator_device_class: None,
+            context,
+        },
+        history,
+        Some(&handle.cancel),
+    )
+}
+
+/// The model borrowed for as long as the handle that keeps it alive.
+fn model_static(model: &Arc<ModelHandle>) -> &'static Model<'static> {
+    // SAFETY: the `ModelHandle` lives in the Arc's heap allocation and is
+    // never moved or mutated while a clone exists. Every `SessionHandle`
+    // holding a session on this borrow holds a clone and drops its state
+    // before it.
+    unsafe { &*(&model.model as *const Model<'static>) }
+}
+
+fn lock(handle: &SessionHandle) -> Result<std::sync::MutexGuard<'_, SessionState>, String> {
+    handle
+        .state
+        .lock()
+        .map_err(|_| "session mutex poisoned".to_string())
+}
+
+/// A session as the stored `choice` asks. An empty choice is
+/// [`create_session`], unchanged.
+pub fn create_context_session(
+    model: Arc<ModelHandle>,
+    context_len: usize,
+    workers: usize,
+    backend_name: &str,
+    choice: &str,
+    host: &HostOptions,
+) -> Result<Box<SessionHandle>, String> {
+    if choice.trim().is_empty() {
+        return create_session(model, context_len, workers, backend_name);
+    }
+    if context_len == 0 {
+        return Err("context length must be >= 1".to_string());
+    }
+    let kind = BackendKind::parse(backend_name)?;
+    let workers = workers.max(1);
+    let (session, context) = context::open(
+        model_static(&model),
+        &model,
+        context_len,
+        backend_name,
+        choice,
+        host,
+        None,
+    )?;
+    let state = assemble(
+        &model,
+        session,
+        Assembly {
+            kind,
+            workers,
+            context_len: usize::try_from(context.active.params.requested_tokens)
+                .map_err(|_| "context length".to_string())?,
+            requested_backend: backend_name.to_string(),
+            placement: default_placement_for_backend(kind),
+            attach_report: AcceleratorAttachReport::default(),
+            accelerator_device_class: None,
+            context,
+        },
+        &[],
+        None,
+    )?;
+    Ok(handle_of(model, state))
+}
+
+/// Switches the session to `choice` and replays its history into the new
+/// memory. On any failure the session stays as it was. Both exist while the
+/// replay runs.
+pub fn apply_context(
+    handle: &SessionHandle,
+    context_len: usize,
+    choice: &str,
+    host: &HostOptions,
+) -> Result<String, String> {
+    let mut guard = lock(handle)?;
+    let old = &*guard;
+    if old.conversation.in_turn() {
+        return Err("stop the current reply before switching".to_string());
+    }
+    if old.accelerator_device_class.is_some() {
+        return Err("an accelerator session cannot be switched".to_string());
+    }
+    if !old.context.replayable {
+        return Err(
+            "the history of this conversation cannot be replayed; start a new chat to switch"
+                .to_string(),
+        );
+    }
+    handle.cancel.store(false, Ordering::SeqCst);
+    let model = Arc::clone(&handle.model);
+    // Under the template policy the model was last given the rendered history,
+    // so that is what the new session gets.
+    let policy = old.conversation.thinking_history();
+    let template = old.conversation.template_history();
+    let history = if policy == ThinkingHistory::TemplateCompatible
+        && old.conversation.template_history_complete()
+        && !template.is_empty()
+    {
+        template
+    } else {
+        &old.context.transcript[..]
+    };
+    let (session, context) = if choice.trim().is_empty() {
+        let opts = SessionOptions {
+            kv_type: inference_core::KvType::F32,
+            context_len,
+            max_bytes: u64::MAX,
+        };
+        let session =
+            Session::new_with_prefill_batch(model_static(&model), opts, HOSTED_PREFILL_BATCH)
+                .map_err(|e| format!("session init error: {e:?} (context_len={context_len})"))?;
+        (session, SessionContext::plain(context_len))
+    } else {
+        context::open(
+            model_static(&model),
+            &model,
+            context_len,
+            &old.requested_backend,
+            choice,
+            host,
+            None,
+        )?
+    };
+    let limit = session.context_len();
+    if history.len() >= limit {
+        return Err(format!(
+            "the history has {} tokens and the new choice holds {limit}; start a new chat to switch",
+            history.len()
+        ));
+    }
+    let replayed = history.len();
+    let mut next = successor(handle, old, session, context, history)?;
+    next.context.lineage = old.context.lineage.clone();
+    next.context.host = host.clone();
+    next.thinking = old.thinking;
+    next.conversation.set_thinking_history(policy);
+    if !template.is_empty() {
+        next.conversation
+            .record_template_turn(template)
+            .map_err(|e| format!("cannot keep the history: {e:?}"))?;
+    }
+    if !old.conversation.template_history_complete() {
+        next.conversation.mark_template_history_incomplete();
+    }
+    next.context.transcript = history.to_vec();
+    // The statements belong to the conversation, not to the memory under it.
+    if let (Some(new), Some(was)) = (next.context.recall.as_mut(), old.context.recall.as_ref()) {
+        new.adopt(was).map_err(|e| format!("factual memory: {e}"))?;
+    }
+    let records = next.context.recall.as_ref().map_or(0, |r| r.memory().len());
+    let live = live_of(&model, &next);
+    *guard = next;
+    drop(guard);
+    if let Ok(mut shown) = handle.live.lock() {
+        *shown = live;
+    }
+    Ok(format!(
+        "{{\"replayed\":{replayed},\"context_len\":{limit},\"records\":{records}}}"
+    ))
+}
+
+/// Clears the conversation, its records, its page files and its saved
+/// sessions.
+pub fn forget_context(handle: &SessionHandle) -> Result<(), String> {
+    let (lineage, files_dir) = {
+        let state = lock(handle)?;
+        (
+            state.context.lineage.clone(),
+            state.context.host.files_dir.clone(),
+        )
+    };
+    reset(handle)?;
+    for id in lineage {
+        saved::delete(&files_dir, id)?;
+    }
+    let state = lock(handle)?;
+    // The reset emptied the page store; a failure would be a file left behind.
+    if state
+        .conversation
+        .session()
+        .context_metrics()
+        .is_some_and(|m| m.storage_bytes != 0)
+    {
+        return Err("some stored pages could not be deleted".to_string());
+    }
+    Ok(())
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Saves the conversation between turns. `chat` is what the app shows, kept
+/// beside it. Returns `{"id":..,"bytes":..}`.
+pub fn save_context(
+    handle: &SessionHandle,
+    chat: &str,
+    host: &HostOptions,
+) -> Result<String, String> {
+    let mut guard = lock(handle)?;
+    save_locked(handle, &mut guard, chat, host)
+}
+
+/// [`save_context`] when the choice asks for automatic checkpoints and enough
+/// tokens came since the last one; an empty string when it does not.
+pub fn checkpoint_context(
+    handle: &SessionHandle,
+    chat: &str,
+    host: &HostOptions,
+) -> Result<String, String> {
+    let mut guard = lock(handle)?;
+    let context = &guard.context;
+    let interval = u64::from(context.active.params.checkpoint_interval.max(1));
+    let grown = (guard.conversation.position() as u64).saturating_sub(context.last_saved);
+    if context.active.persistence != Persistence::Automatic
+        || !host.consent
+        || guard.conversation.in_turn()
+        || grown < interval
+    {
+        return Ok(String::new());
+    }
+    save_locked(handle, &mut guard, chat, host)
+}
+
+fn save_locked(
+    handle: &SessionHandle,
+    state: &mut SessionState,
+    chat: &str,
+    host: &HostOptions,
+) -> Result<String, String> {
+    let model = &handle.model;
+    if state.conversation.in_turn() {
+        return Err("Busy: stop the current reply before saving".to_string());
+    }
+    if state.accelerator_device_class.is_some() {
+        return Err("Unsupported: an accelerator session cannot be saved".to_string());
+    }
+    if state.conversation.session().context_metrics().is_none() {
+        return Err(format!("FullCache: {}", context::FULL_CACHE));
+    }
+    let mut vault = saved::vault(&host.files_dir, host.consent)?;
+    let context = &state.context;
+    let choice = write_choice(&context.active);
+    let again = context::parse(&choice, state.context_len)?;
+    if encode_config(&again) != encode_config(&context.active) {
+        return Err("Unsupported: this configuration cannot be written down".to_string());
+    }
+    let in_files = context.active.retrieval != RetrievalPolicy::Disabled
+        && matches!(
+            context.active.storage,
+            StorageBackend::File | StorageBackend::Tiered
+        );
+    if in_files && context.hold.is_none() {
+        return Err(
+            "ReopenNeeded: this session was opened before saving was allowed; apply the context choice again"
+                .to_string(),
+        );
+    }
+    let id = context.id;
+    let mut lineage = context.lineage.clone();
+    if !lineage.contains(&id) {
+        lineage.push(id);
+    }
+    let policy = state.conversation.thinking_history();
+    let meta = Meta {
+        choice,
+        context_len: state.context_len as u64,
+        thinking: state.thinking,
+        template_policy: policy == ThinkingHistory::TemplateCompatible,
+        template_incomplete: !state.conversation.template_history_complete(),
+        replayable: context.replayable,
+        template_history: state.conversation.template_history().to_vec(),
+        lineage: lineage.clone(),
+        chat: chat.to_string(),
+    }
+    .encode();
+    let records = match context.recall.as_ref() {
+        Some(r) => r.export().map_err(|e| format!("factual memory: {e}"))?,
+        None => Vec::new(),
+    };
+    let tokens = state.conversation.position() as u64;
+    let key = session_key(model, id);
+    let extras = Extras {
+        sampler: &meta,
+        orbital: &records,
+        history: Some(&context.transcript),
+    };
+    let session = state
+        .conversation
+        .idle_session_mut()
+        .ok_or("Busy: stop the current reply before saving")?;
+    let report = {
+        let _files = saved::lock();
+        session
+            .save_session(
+                &mut vault,
+                &key,
+                &context.active,
+                extras,
+                context.hold.as_ref(),
+            )
+            .map_err(named)?
+    };
+    saved::write_info(&host.files_dir, id, &model.name, now_ms(), tokens)?;
+    state.context.lineage = lineage;
+    state.context.last_saved = tokens;
+    state.context.host = host.clone();
+    Ok(format!(
+        "{{\"id\":\"{id:016x}\",\"bytes\":{},\"tokens\":{tokens}}}",
+        report.bytes
+    ))
+}
+
+fn session_key(model: &ModelHandle, id: u64) -> SessionKey {
+    SessionKey {
+        session: id,
+        model: model.digests.model,
+        tokenizer: model.digests.tokenizer,
+    }
+}
+
+/// A context error with the name the app can tell it by.
+fn named(e: ContextError) -> String {
+    let name = match e {
+        ContextError::Mismatch("another model") => "OtherModel",
+        ContextError::Mismatch("another tokenizer") => "OtherTokenizer",
+        ContextError::Mismatch(_) => "Mismatch",
+        ContextError::Corrupt(_) => "Damaged",
+        ContextError::Storage(_) => "Storage",
+        ContextError::Unsupported(_) => "Unsupported",
+        ContextError::Budget { .. } | ContextError::AllocFailed => "Memory",
+        ContextError::Invalid(_) => "Invalid",
+    };
+    format!("{name}: {e}")
+}
+
+/// What is checked before a session is built for a saved generation.
+fn read_saved(src: &mut dyn Source, model: &ModelHandle) -> Result<Meta, String> {
+    let container = Container::open(src).map_err(named)?;
+    let mut head = container.section(src, HEAD).map_err(named)?;
+    head.u64().map_err(named)?;
+    if head.bytes(32).map_err(named)? != model.digests.model {
+        return Err("OtherModel: this session was saved with another model file".to_string());
+    }
+    if head.bytes(32).map_err(named)? != model.digests.tokenizer {
+        return Err("OtherTokenizer: this session was saved with another tokenizer".to_string());
+    }
+    let mut extras = container.section(src, EXTRAS).map_err(named)?;
+    let n = extras.u64().map_err(named)?;
+    Meta::decode(&extras.bytes(n).map_err(named)?)
+}
+
+/// Puts the saved session `id` in the place of this one. The newest
+/// generation that can be read is taken. On any failure this session stays as
+/// it was. Returns the messages and settings the app has to show.
+pub fn restore_context(
+    handle: &SessionHandle,
+    id: &str,
+    host: &HostOptions,
+) -> Result<String, String> {
+    let id = saved::parse_id(id).ok_or("NotFound: no such saved session")?;
+    let mut guard = lock(handle)?;
+    if guard.conversation.in_turn() {
+        return Err("Busy: stop the current reply before restoring".to_string());
+    }
+    if guard.accelerator_device_class.is_some() {
+        return Err("Unsupported: an accelerator session cannot be restored".to_string());
+    }
+    handle.cancel.store(false, Ordering::SeqCst);
+    let mut vault = saved::vault(&host.files_dir, host.consent)?;
+    let generations = vault.generations(id).map_err(named)?;
+    if generations.is_empty() {
+        let dir = std::path::Path::new(&host.files_dir)
+            .join(saved::page_path(id))
+            .with_file_name("a.commit");
+        return Err(if dir.exists() || dir.with_file_name("b.commit").exists() {
+            "Damaged: the saved session's files are incomplete or changed".to_string()
+        } else {
+            "NotFound: no such saved session".to_string()
+        });
+    }
+    let mut first = None;
+    for generation in generations {
+        match restore_generation(handle, &guard, &mut vault, id, &generation, host) {
+            Ok((next, answer)) => {
+                let live = live_of(&handle.model, &next);
+                *guard = next;
+                drop(guard);
+                if let Ok(mut shown) = handle.live.lock() {
+                    *shown = live;
+                }
+                return Ok(answer);
+            }
+            Err(e) => first = first.or(Some(e)),
+        }
+    }
+    Err(first.unwrap_or_else(|| "NotFound: no such saved session".to_string()))
+}
+
+fn restore_generation(
+    handle: &SessionHandle,
+    old: &SessionState,
+    vault: &mut SessionVault<FsFileStore>,
+    id: u64,
+    generation: &Generation,
+    host: &HostOptions,
+) -> Result<(SessionState, String), String> {
+    let model = &handle.model;
+    let meta = {
+        let mut src = vault.source(id, generation).map_err(named)?;
+        read_saved(&mut src, model)?
+    };
+    let context_len =
+        usize::try_from(meta.context_len).map_err(|_| "Damaged: context length".to_string())?;
+    let (mut session, mut context) = context::open(
+        model_static(model),
+        model,
+        context_len,
+        &old.requested_backend,
+        &meta.choice,
+        host,
+        Some(Place { id }),
+    )
+    .map_err(|e| format!("Refused: {e}"))?;
+    let restored = {
+        let mut src = vault.source(id, generation).map_err(named)?;
+        session
+            .restore_from(&session_key(model, id), &context.active, &mut src)
+            .map_err(named)?
+    };
+    if let Some(hold) = context.hold.as_ref() {
+        hold.set(vault.held_pages(id).map_err(named)?);
+    }
+    context.transcript = restored.history.unwrap_or_default();
+    context.replayable = meta.replayable;
+    context.lineage = meta.lineage;
+    if let Some(recall) = context.recall.as_mut() {
+        if !restored.orbital.is_empty() {
+            recall
+                .import(&restored.orbital)
+                .map_err(|e| format!("Damaged: factual memory: {e}"))?;
+        }
+    }
+    let records = context.recall.as_ref().map_or(0, |r| r.memory().len());
+    let tokens = session.position();
+    context.last_saved = tokens as u64;
+    let choice = meta.choice.clone();
+    // The session is already filled: nothing is replayed.
+    let mut next = successor(handle, old, session, context, &[])?;
+    next.thinking = meta.thinking;
+    next.conversation
+        .set_thinking_history(if meta.template_policy {
+            ThinkingHistory::TemplateCompatible
+        } else {
+            ThinkingHistory::RetainGenerated
+        });
+    if !meta.template_history.is_empty() {
+        next.conversation
+            .record_template_turn(&meta.template_history)
+            .map_err(|e| format!("Memory: {e:?}"))?;
+    }
+    if meta.template_incomplete {
+        next.conversation.mark_template_history_incomplete();
+    }
+    let answer = format!(
+        "{{\"chat\":\"{}\",\"choice\":\"{}\",\"thinking\":{},\"template_history\":{},\"tokens\":{tokens},\"context_len\":{},\"records\":{records}}}",
+        json_escape(&meta.chat),
+        json_escape(&choice),
+        next.thinking,
+        meta.template_policy,
+        next.context_len,
+    );
+    Ok((next, answer))
+}
+
+/// What is stored, as a JSON array; needs no consent.
+pub fn list_saved(files_dir: &str) -> String {
+    saved::list(files_dir)
+}
+
+/// Removes one saved session, or all of them for an empty `id`.
+pub fn delete_saved(files_dir: &str, id: &str) -> Result<(), String> {
+    if id.is_empty() {
+        return saved::delete_all(files_dir);
+    }
+    let id = saved::parse_id(id).ok_or("NotFound: no such saved session")?;
+    saved::delete(files_dir, id)
+}
+
+/// The Context Manager panel. `session` may be absent.
+pub fn context_panel(
+    model: &Arc<ModelHandle>,
+    session: Option<&SessionHandle>,
+    context_len: usize,
+    backend_name: &str,
+    choice: &str,
+    host: &HostOptions,
+) -> Result<String, String> {
+    let Some(handle) = session else {
+        return context::panel_json(model, None, context_len, backend_name, choice, host);
+    };
+    let state = lock(handle)?;
+    let s = state.conversation.session();
+    let metrics = s.context_metrics();
+    let memory = s.memory();
+    let view = PanelSession {
+        context: &state.context,
+        metrics,
+        resident_bytes: metrics.map_or(memory.kv_cache_bytes, |m| m.resident_bytes()),
+        logical_tokens: state.conversation.position() as u64,
+        decode_tok_s: (state.decode_ns > 0)
+            .then(|| (state.decode_tokens as f64 * 1e9 / state.decode_ns as f64) as f32),
+    };
+    context::panel_json(
+        &handle.model,
+        Some(view),
+        state.context_len,
+        &state.requested_backend,
+        choice,
+        host,
+    )
 }
 
 pub fn stats_json(state: &SessionState, model: &ModelHandle) -> String {
@@ -1497,6 +2206,10 @@ pub fn reset(handle: &SessionHandle) -> Result<(), String> {
         .lock()
         .map_err(|_| "session mutex poisoned".to_string())?;
     state.conversation.reset();
+    state.context.clear_history();
+    // The saved session keeps the old memory's id and pages, so the next
+    // conversation gets its own.
+    renew(handle, &mut state);
     state.prefill_tokens = 0;
     state.prefill_ns = 0;
     state.decode_tokens = 0;
@@ -1695,6 +2408,30 @@ fn close_reasoning_if_needed(state: &mut SessionState, stream: &TurnStream<'_>) 
     }
 }
 
+/// One greedy turn of at most `max_tokens`, for tests of the crate.
+#[doc(hidden)]
+pub fn generate_greedy(
+    handle: &SessionHandle,
+    prompt: &str,
+    max_tokens: usize,
+    tokens: &mut Vec<u32>,
+) -> Result<(), String> {
+    let params = GenerateParams {
+        prompt: prompt.to_string(),
+        max_tokens,
+        temperature: 0.0,
+        top_k: 1,
+        top_p: 1.0,
+        seed: 1,
+        stop_at_eos: true,
+    };
+    generate(handle, params, &mut |token, _, _, _| {
+        tokens.push(token);
+        Ok(())
+    })
+    .map(|_| ())
+}
+
 /// Per-token stream callback: token id, decoded text, reasoning/answer part,
 /// timing progress.
 pub type TokenCallback<'a> =
@@ -1787,15 +2524,29 @@ pub fn generate(
     let _ = state.conversation.take_history_dropped();
     state.recovery = state.conversation.take_recovery();
     state.history_reset = state.recovery == Some(Recovery::Reset);
+    if state.history_reset {
+        state.context.clear_history();
+    }
+    // A switch replays the transcript, so it has to be what the session holds.
+    if !state.conversation.in_turn()
+        && state.context.transcript.len() != state.conversation.position()
+    {
+        state.context.replayable = false;
+    }
     if let Ok(mut live) = handle.live.lock() {
         live.recovery = state.recovery;
     }
     // Every successful path reports the final stats; recompute them so they
     // include `history_reset` and `recovery`.
-    match result {
+    let answer = match result {
         Ok(_) => Ok(stats_json(state, &handle.model)),
         Err(e) => Err(e),
+    };
+    // The emptied conversation must not write over what was saved.
+    if state.history_reset {
+        renew(handle, state);
     }
+    answer
 }
 
 fn generate_locked(
@@ -1836,22 +2587,37 @@ fn generate_locked(
     state.context_exhausted = false;
 
     let first_turn = state.conversation.boundary() == 0;
+    // Recalled records become part of the user's own turn, never system text.
+    let text = state
+        .context
+        .turn_text(&params.prompt, &handle.model.tokenizer, state.context_len);
     let turn_thinking = handle.model.qwen35 && state.thinking;
     let ids = build_turn_tokens(
         &handle.model.tokenizer,
         handle.model.qwen35,
         handle.model.chat_template,
         handle.model.tokenizer.add_bos,
-        &params.prompt,
+        &text,
         first_turn,
         turn_thinking,
     );
     if ids.is_empty() {
         return Err("prompt produced no tokens".to_string());
     }
+    let template = if state.conversation.thinking_history() == ThinkingHistory::TemplateCompatible {
+        state.conversation.template_history().to_vec()
+    } else {
+        Vec::new()
+    };
     if let Err(e) = state.conversation.begin_user_turn(&ids) {
         return Err(format!("begin turn error: {e:?}"));
     }
+    // The session was emptied and the rendered history goes in first.
+    if state.conversation.last_replay_tokens() > 0 {
+        state.context.transcript = template;
+        state.context.replayable = true;
+    }
+    let mut sampled: Vec<u32> = Vec::new();
 
     // Prefill in bounded chunks, checking cancellation between chunks.
     let mut prefilled_total = 0usize;
@@ -1915,8 +2681,14 @@ fn generate_locked(
 
     if params.max_tokens == 0 {
         close_reasoning_if_needed(state, &turn_stream);
+        let tail = state.conversation.commit_tail();
         match state.conversation.finish_turn() {
-            Ok(()) => record_template_turn(state, &handle.model, &params.prompt, ""),
+            Ok(()) => {
+                state
+                    .context
+                    .commit(&ids, &sampled, &tail, &params.prompt, "");
+                record_template_turn(state, &handle.model, &params.prompt, "")
+            }
             Err(InferenceError::ContextExhausted) => context_exhausted = true,
             Err(e) => {
                 state.conversation.discard_turn();
@@ -1947,7 +2719,12 @@ fn generate_locked(
                 }
                 Err(InferenceError::Cancelled) => {
                     close_reasoning_if_needed(state, &turn_stream);
+                    let tail = state.conversation.commit_tail();
                     if matches!(finish_cancel(state), CancelOutcome::CommittedPartial { .. }) {
+                        let answer = turn_stream.answer();
+                        state
+                            .context
+                            .commit(&ids, &sampled, &tail, &params.prompt, answer);
                         record_template_turn(
                             state,
                             &handle.model,
@@ -1968,6 +2745,7 @@ fn generate_locked(
                     return Err(format!("decode error: {e:?}"));
                 }
             };
+            sampled.push(token);
             if ttft_ns == 0 {
                 ttft_ns = state.clock.now_ns().saturating_sub(start_ns);
                 state.ttft_ns = ttft_ns;
@@ -2033,7 +2811,12 @@ fn generate_locked(
     state.generated_tokens = generated;
     if cancelled && state.cancel_outcome.is_none() {
         close_reasoning_if_needed(state, &turn_stream);
+        let tail = state.conversation.commit_tail();
         if matches!(finish_cancel(state), CancelOutcome::CommittedPartial { .. }) {
+            let answer = turn_stream.answer();
+            state
+                .context
+                .commit(&ids, &sampled, &tail, &params.prompt, answer);
             record_template_turn(state, &handle.model, &params.prompt, turn_stream.answer());
         }
     }
@@ -2065,8 +2848,13 @@ fn generate_locked(
 
     if params.max_tokens > 0 {
         close_reasoning_if_needed(state, &turn_stream);
+        let tail = state.conversation.commit_tail();
         match state.conversation.finish_turn() {
             Ok(()) => {
+                let answer = turn_stream.answer();
+                state
+                    .context
+                    .commit(&ids, &sampled, &tail, &params.prompt, answer);
                 record_template_turn(state, &handle.model, &params.prompt, turn_stream.answer())
             }
             Err(InferenceError::ContextExhausted) => context_exhausted = true,

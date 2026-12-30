@@ -279,6 +279,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
+name = "context-lab"
+version = "0.1.0"
+
+[[package]]
+name = "context-memory"
+version = "0.1.0"
+dependencies = [
+ "agent",
+ "backend-aarch64",
+ "backend-scalar",
+ "compute",
+ "platform-api",
+ "storage-api",
+]
+
+[[package]]
 name = "cpubits"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -743,6 +759,7 @@ dependencies = [
  "backend-api",
  "backend-scalar",
  "compute",
+ "context-memory",
  "exec-graph",
  "mock-accel",
  "model-format",
@@ -1083,12 +1100,15 @@ dependencies = [
  "backend-scalar",
  "benchmark",
  "compute",
+ "context-lab",
+ "context-memory",
  "exec-planner",
  "gpu-offload",
  "inference-core",
  "kgsl",
  "model-format",
  "model-store",
+ "openai-api",
  "paged-weights",
  "persist",
  "platform-api",
@@ -1630,6 +1650,7 @@ dependencies = [
  "benchcmp",
  "benchmark",
  "compute",
+ "context-memory",
  "exec-planner",
  "gpu-offload",
  "gpu-runner",
@@ -1700,6 +1721,7 @@ version = "0.1.0"
 dependencies = [
  "block-device",
  "compute",
+ "context-memory",
  "file-share",
  "fs-exfat",
  "model-format",

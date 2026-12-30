@@ -1,0 +1,19 @@
+[package]
+name = "context-memory"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Bounded context memory: KV pages, sparse retrieval and factual records (Phases 61-76)"
+
+[dependencies]
+compute.workspace = true
+platform-api.workspace = true
+storage-api = { path = "../storage-api" }
+
+[dev-dependencies]
+backend-scalar.workspace = true
+backend-aarch64.workspace = true
+agent = { path = "../agent" }
+
+[lints]
+workspace = true

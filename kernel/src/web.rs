@@ -24,6 +24,9 @@ use crate::files::Shared;
 const NEWS_NS: u64 = 50_000_000;
 /// For an answer to leave before the App loads a model and nothing else runs.
 const FLUSH_NS: u64 = 100_000_000;
+/// Between two publications of the context panel. A change the page asks for
+/// waits as long.
+const CONTEXT_NS: u64 = 1_000_000_000;
 
 struct Card;
 
@@ -71,10 +74,21 @@ impl v1::Model for Phone<'_> {
     }
 }
 
+/// The panel is the App's, so the page and the phone's screen show one thing.
+impl web_chat::Context for Phone<'_> {
+    fn status(&mut self) -> String {
+        self.0.web_context().unwrap_or_else(|| "null".into())
+    }
+    fn change(&mut self, choice: &str) -> Result<(), String> {
+        self.0.web_context_change(choice)
+    }
+}
+
 pub struct Web {
     server: Server<Card>,
     fetcher: Fetcher<Net<Card>>,
     next_news_ns: u64,
+    next_context_ns: u64,
     up: bool,
     /// The phone's address now; none until a network gives one.
     address: Option<core::net::Ipv4Addr>,
@@ -109,6 +123,17 @@ fn from_bytes(bytes: &[u8; 16]) -> (String, u64) {
     let number = u128::from_le_bytes(*bytes);
     let (low, high) = (number as u64, (number >> 64) as u64);
     (format!("{:06}", low % 1_000_000), high)
+}
+
+fn from_hex(text: &str) -> Option<[u8; 32]> {
+    let mut out = [0; 32];
+    if text.len() != 64 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(text.get(i * 2..i * 2 + 2)?, 16).ok()?;
+    }
+    Some(out)
 }
 
 fn words(bootargs: Option<&str>) -> impl Iterator<Item = &str> {
@@ -146,6 +171,7 @@ impl Web {
             server: Server::with_role(Card, code.clone(), seed, role),
             fetcher: Fetcher::default(),
             next_news_ns: 0,
+            next_context_ns: 0,
             up: false,
             address: None,
             code,
@@ -154,11 +180,29 @@ impl Web {
         if words(bootargs).any(|w| w == "bmllm.net_page=all") {
             web.server.answer_all();
         }
-        // Allowed only: nobody gets in before a person makes a key on the page.
-        if words(bootargs).any(|w| w == "bmllm.api=on") {
-            web.server.allow_api(|out| crate::random::fill(out).is_ok());
-            println!("BMLLM: WEB api=on");
+        // Nobody gets in before a person switches it on and makes a key on the
+        // page, or gave this start the hash of one made before.
+        web.server
+            .offer_api(|out| crate::random::fill(out).is_ok());
+        let kept = words(bootargs).find_map(|w| w.strip_prefix("bmllm.api_key="));
+        let kept = kept.map(from_hex);
+        match kept {
+            Some(Some(sha256)) => web.server.keep_api_key(sha256),
+            Some(None) => println!("BMLLM: WEB bmllm.api_key refused: 64 hex digits are needed"),
+            None => {}
         }
+        let air = words(bootargs).find_map(|w| w.strip_prefix("bmllm.api_wifi_key="));
+        match air.map(from_hex) {
+            Some(Some(sha256)) => web.server.keep_air_api_key(sha256),
+            Some(None) => {
+                println!("BMLLM: WEB bmllm.api_wifi_key refused: 64 hex digits are needed");
+            }
+            None => {}
+        }
+        let on = matches!(kept, Some(Some(_))) || words(bootargs).any(|w| w == "bmllm.api=on");
+        app.offer_api(on);
+        web.server.turn_api(on);
+        println!("BMLLM: WEB api={}", if on { "on" } else { "off" });
         // Until the cable's network is open: a lease is asked for only then.
         web.server.net().set_link(false);
         web.address = web.server.net().address();
@@ -212,6 +256,28 @@ impl Web {
         self.server.net().attach_wifi(wifi);
     }
 
+    /// Serves the settings page to the Wi-Fi network, or no more. Answers with
+    /// its code: new each time, and never one that could be guessed.
+    pub fn serve_wifi(&mut self, on: bool) -> Result<Option<String>, &'static str> {
+        let code = match on {
+            true => Some(secrets()?.0),
+            false => None,
+        };
+        match self.server.serve_air(code.clone()) || !on {
+            true => Ok(code),
+            false => Err("there is no Wi-Fi interface"),
+        }
+    }
+
+    /// Serves the API to that network, or no more.
+    pub fn serve_wifi_api(&mut self, on: bool) -> bool {
+        self.server.turn_air_api(on)
+    }
+
+    pub fn has_wifi_key(&self) -> bool {
+        self.server.has_air_api_key()
+    }
+
     pub fn wifi(&mut self) -> Option<&Net<RadioLink>> {
         self.server.net().wifi()
     }
@@ -232,6 +298,7 @@ impl Web {
 
     pub fn serve(&mut self, app: &mut App, clock: &dyn Fn() -> u64) {
         self.poll(clock());
+        self.server.turn_api(app.api_on());
         if self.server.take_stop() {
             app.on_action(UiAction::Cancel);
         }
@@ -241,6 +308,14 @@ impl Web {
         }
         if self.server.serve_api(&mut Phone(app), clock() / 1_000_000) {
             self.poll(clock());
+        }
+        // The loop is between engine steps here; the engine refuses a change
+        // while a turn runs.
+        if clock() >= self.next_context_ns {
+            self.server
+                .serve_context(&mut Phone(app), clock() / 1_000_000);
+            self.next_context_ns = clock() + CONTEXT_NS;
+            self.next_news_ns = 0;
         }
         let now = clock();
         if now >= self.next_news_ns {
@@ -294,6 +369,13 @@ impl Web {
                 true => Ok("{}".into()),
                 false => Err("That is not the time of day."),
             },
+            Ask::Settings(None) => Ok(app.web_settings()),
+            // Its refusals are JSON already.
+            Ask::Settings(Some(sent)) => match app.web_settings_change(&sent) {
+                Ok(json) => Ok(json),
+                Err(json) => return self.server.answer(ticket, 409, &json, clock() / 1_000_000),
+            },
+            Ask::Reboot => app.web_reboot().map(|()| "{}".into()),
             Ask::Open(id) => app.web_open(id).map(|()| "{}".into()),
             Ask::Rename(id, name) => app.web_rename(id, &name).map(|()| "{}".into()),
             Ask::Export(id) => match app.web_export(id) {

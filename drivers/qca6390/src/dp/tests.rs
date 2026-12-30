@@ -657,3 +657,29 @@ fn a_made_up_subframe_and_a_handshake_for_another_are_dropped() {
     assert!(rig.settle().is_empty());
     assert_eq!(rig.dp.stats().rx_bad_frame, 2);
 }
+
+#[test]
+fn a_frame_the_chip_was_not_told_of_goes_at_the_next_reminder() {
+    let mut rig = Rig::up(small());
+    let _ = rig.settle();
+    rig.chip.take_tx(&mut rig.ram);
+    let before = rig.chip.regs.0.clone();
+    let bytes = frame(1, 400, AP.0, OWN.0);
+    rig.send(&bytes).unwrap();
+    // The write to the register is lost.
+    rig.chip.regs.0 = before.clone();
+    rig.poll();
+    rig.chip.take_tx(&mut rig.ram);
+    assert!(rig.chip.tx.is_empty());
+    rig.dp.remind(io!(rig));
+    rig.chip.take_tx(&mut rig.ram);
+    assert_eq!(rig.chip.tx.len(), 1);
+    assert_eq!(rig.chip.tx[0].bytes, bytes);
+    // Nothing is written while the chip is up to date.
+    let quiet = rig.chip.regs.0.clone();
+    rig.chip.regs.0.values_mut().for_each(|v| *v ^= 1 << 30);
+    let marked = rig.chip.regs.0.clone();
+    rig.dp.remind(io!(rig));
+    assert_eq!(rig.chip.regs.0, marked);
+    rig.chip.regs.0 = quiet;
+}

@@ -367,8 +367,14 @@ impl<L: Link> Net<L> {
         }
         let context = self.iface.context();
         let to = (ip, port);
-        self.outbound
-            .connect(&mut self.sockets, context, to, from, self.now_ms)
+        self.outbound.connect(
+            &mut self.sockets,
+            context,
+            to,
+            from,
+            L::RECEIVE,
+            self.now_ms,
+        )
     }
 
     /// How a connection is. After [`Self::close`] or [`Self::abort`]:
@@ -485,6 +491,18 @@ impl<L: Link> Net<L> {
     /// A new listening socket with these buffers.
     pub(crate) fn add_tcp(&mut self, socket: tcp::Socket<'static>) -> SocketHandle {
         self.sockets.add(socket)
+    }
+
+    pub(crate) fn remove_tcp(&mut self, old: SocketHandle) {
+        self.sockets.remove(old);
+    }
+
+    /// A socket of this interface or, with `air`, of the Wi-Fi one.
+    pub(crate) fn tcp(&mut self, air: bool, handle: SocketHandle) -> &mut tcp::Socket<'static> {
+        match &mut self.wifi {
+            Some(wifi) if air => wifi.sockets.get_mut(handle),
+            _ => self.sockets.get_mut(handle),
+        }
     }
 
     /// Put `socket` where `old` was: what the old one had is gone without a word.

@@ -1,9 +1,12 @@
 # Idle wait, screen blank, power profiles and the restart
 
 The idle wait and the screen blank have run on the phone (below); so have the profiles ([PHONE.md](../phase29/PHONE.md)); the restart rules are
-host tested. No power or temperature effect is claimed: neither has been measured.
+host tested. The idle wait makes the phone cooler (below); what it saves in power has not been measured.
 
-## Idle wait (`bmllm.idle=on`, off by default)
+## Idle wait (on by default since 2026-12-30, `bmllm.idle=off` turns it off)
+
+On by default after 16 minutes on the POCO F3 without trouble: the main core rested 812 of 982 s and the idle phone stood at
+40 to 43 °C, about 53 °C before.
 
 After 500 ms without work the main core waits once a loop turn: `SEVL`, `WFE` to
 use up an event that the loop's own locks left, and a second `WFE`. Its own

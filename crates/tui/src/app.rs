@@ -26,6 +26,7 @@ mod files;
 mod guest;
 mod history;
 pub mod job;
+pub(crate) mod settings;
 #[cfg(feature = "tune")]
 pub mod tune;
 mod web;
@@ -102,6 +103,8 @@ pub enum SystemView {
     Files,
     /// Only when the boot asked for Wi-Fi.
     Wifi,
+    /// Only when the engine can change its context mode.
+    Context,
 }
 
 impl SystemView {
@@ -113,6 +116,7 @@ impl SystemView {
             Self::Storage => "storage",
             Self::Files => "files",
             Self::Wifi => "wifi",
+            Self::Context => "context",
         }
     }
 }
@@ -137,7 +141,7 @@ impl FontChoice {
     }
 
     fn cycle(self, delta: i32) -> Self {
-        let order = [Self::Auto, Self::Small, Self::Large];
+        let order = Self::ALL;
         let pos = order.iter().position(|&f| f == self).unwrap_or(0) as i32;
         let next = (pos + delta).rem_euclid(order.len() as i32) as usize;
         order[next]
@@ -178,6 +182,8 @@ pub(crate) enum Setting {
     PowerProfile,
     /// Minutes without input before the picture dims; twice that, black.
     ScreenBlank,
+    /// Whether other programs may use the model, with a key; session-only.
+    Api,
 }
 
 /// User-adjustable settings. Engine fields are desired/pending values; the
@@ -211,9 +217,21 @@ pub struct Settings {
     pub thinking: bool,
     /// `ThinkingHistory::TemplateCompatible` when true (session-only).
     pub template_history: bool,
+    /// Other programs may use the model (session-only).
+    pub api: bool,
 }
 
 impl Settings {
+    fn engine_config(&self) -> EngineConfig {
+        EngineConfig {
+            context_len: self.context_len,
+            max_new_tokens: self.max_new_tokens,
+            workers: self.workers,
+            backend: self.backend,
+            sampler: self.sampler_config(),
+        }
+    }
+
     pub fn default_for(platform: &PlatformInfo) -> Self {
         Self {
             temperature: 0.0,
@@ -240,6 +258,7 @@ impl Settings {
             ui_enabled: true,
             thinking: false,
             template_history: false,
+            api: false,
         }
     }
 
@@ -603,12 +622,16 @@ pub(crate) enum HitAction {
     WifiPower,
     WifiScan,
     WifiLeave,
+    /// Serve the settings page to the joined network, or no more.
+    WifiPage,
+    WifiApi,
     /// A network of the list, by its place in it.
     WifiRow(usize),
     WifiShow,
     WifiSubmit,
     WifiClose,
     WifiKeyboard,
+    Context(screens::context::ContextAction),
 }
 
 impl HitAction {
@@ -661,11 +684,14 @@ impl HitAction {
             Self::WifiPower => String::from("wifi_power"),
             Self::WifiScan => String::from("wifi_scan"),
             Self::WifiLeave => String::from("wifi_leave"),
+            Self::WifiPage => String::from("wifi_page"),
+            Self::WifiApi => String::from("wifi_api"),
             Self::WifiRow(i) => format!("wifi_row_{i}"),
             Self::WifiShow => String::from("wifi_show"),
             Self::WifiSubmit => String::from("wifi_submit"),
             Self::WifiClose => String::from("wifi_close"),
             Self::WifiKeyboard => String::from("wifi_keyboard"),
+            Self::Context(action) => format!("context_{action:?}"),
         }
     }
 }
@@ -724,6 +750,7 @@ pub struct App {
     pub(crate) cfg: AppConfig,
     pub(crate) screen: Screen,
     pub(crate) system_view: SystemView,
+    pub(crate) context_ui: screens::context::ContextUi,
     pub(crate) settings: Settings,
     pub(crate) config_selected: usize,
     /// First settings row shown, and whether the selected row must be brought
@@ -804,7 +831,7 @@ pub struct App {
     pub(crate) confirm: ConfirmGesture,
     command_clear_until: Option<u64>,
     last_layout: Option<Layout>,
-    dirty_full: bool,
+    pub(crate) dirty_full: bool,
     dirty_rects: Vec<Rect>,
     pub(crate) hits: Vec<Hit>,
     collecting_hits: bool,
@@ -827,6 +854,8 @@ pub struct App {
     attention: bool,
     /// A restart is on its way: nothing new is started.
     ending: bool,
+    /// There is a server that can give the API to other programs.
+    api_offered: bool,
     system_request: Option<crate::input::SystemRequest>,
     guest: guest::GuestCommand,
     pub(crate) last_info: Option<FramebufferInfo>,
@@ -982,6 +1011,7 @@ impl App {
             cfg: config,
             screen: Screen::System,
             system_view: SystemView::Overview,
+            context_ui: screens::context::ContextUi::default(),
             settings,
             config_selected: 0,
             config_top: 0,
@@ -1093,6 +1123,7 @@ impl App {
             screen_shown: ScreenLevel::Normal,
             attention: false,
             ending: false,
+            api_offered: false,
             system_request: None,
             guest: guest::GuestCommand::default(),
         };
@@ -1177,6 +1208,17 @@ impl App {
             BenchStatus::Failed(msg) => format!("failed {}", msg),
             BenchStatus::Cancelled => String::from("cancelled"),
         }
+    }
+
+    /// The context mode that runs, by name, for tests and diagnostics.
+    pub fn debug_context_preset(&self) -> Option<&'static str> {
+        screens::context::panel(self).map(|p| p.config.preset.name())
+    }
+
+    /// Back to the first line of a System page, for tests.
+    pub fn system_scroll_top(&mut self) {
+        self.system_scroll = 0;
+        self.dirty_full = true;
     }
 
     pub fn reconfig_epoch(&self) -> u64 {
@@ -1310,7 +1352,10 @@ impl App {
             SystemView::Models => self.refresh_models(),
             SystemView::Storage => self.refresh_storage(),
             SystemView::Files => self.files_entered(),
-            SystemView::Overview | SystemView::Diagnostics | SystemView::Wifi => {}
+            SystemView::Overview
+            | SystemView::Diagnostics
+            | SystemView::Wifi
+            | SystemView::Context => {}
         }
     }
 
@@ -2603,7 +2648,7 @@ impl App {
         }
     }
 
-    fn push_log(&mut self, line: &str) {
+    pub(crate) fn push_log(&mut self, line: &str) {
         let stamped = format!("{} {}", screens::format_clock(self.now_ns), line);
         if self.log.len() >= LOG_CAPACITY {
             self.log.pop_front();
@@ -3682,13 +3727,7 @@ impl App {
     }
 
     fn engine_config_from_settings(&self) -> EngineConfig {
-        EngineConfig {
-            context_len: self.settings.context_len,
-            max_new_tokens: self.settings.max_new_tokens,
-            workers: self.settings.workers,
-            backend: self.settings.backend,
-            sampler: self.settings.sampler_config(),
-        }
+        self.settings.engine_config()
     }
 
     fn try_reconfigure(&mut self, mut previous: Settings) -> bool {
@@ -3841,8 +3880,8 @@ impl App {
                 engine_changed = true;
             }
             Setting::TopK => {
-                const VALUES: [usize; 8] = [0, 1, 5, 10, 20, 40, 100, 200];
-                self.settings.top_k = step_list(&VALUES, self.settings.top_k, sign);
+                self.settings.top_k =
+                    step_list(settings::values(setting), self.settings.top_k, sign);
                 engine_changed = true;
             }
             Setting::TopP => {
@@ -3860,14 +3899,16 @@ impl App {
                 engine_changed = true;
             }
             Setting::ContextLen => {
-                const VALUES: [usize; 7] = [128, 256, 512, 1024, 2048, 4096, 8192];
-                self.settings.context_len = step_list(&VALUES, self.settings.context_len, sign);
+                self.settings.context_len =
+                    step_list(settings::values(setting), self.settings.context_len, sign);
                 engine_changed = true;
             }
             Setting::MaxNewTokens => {
-                const VALUES: [usize; 8] = [16, 32, 64, 128, 256, 512, 1024, 2048];
-                self.settings.max_new_tokens =
-                    step_list(&VALUES, self.settings.max_new_tokens, sign);
+                self.settings.max_new_tokens = step_list(
+                    settings::values(setting),
+                    self.settings.max_new_tokens,
+                    sign,
+                );
                 engine_changed = true;
             }
             Setting::Workers => {
@@ -3904,9 +3945,8 @@ impl App {
                 self.dirty_full = true;
             }
             Setting::TelemetryRefresh => {
-                const VALUES: [usize; 5] = [100, 250, 500, 1000, 2000];
                 let cur = self.settings.telemetry_refresh_ms as usize;
-                let next = step_list(&VALUES, cur, sign) as u32;
+                let next = step_list(settings::values(setting), cur, sign) as u32;
                 if next != self.settings.telemetry_refresh_ms {
                     self.settings.telemetry_refresh_ms = next;
                     self.sampler.set_interval_ms(next);
@@ -3916,8 +3956,7 @@ impl App {
             }
             Setting::ScreenBlank => {
                 let cur = self.settings.screen_minutes as usize;
-                let values = power::SCREEN_MINUTES.map(|m| m as usize);
-                let next = step_list(&values, cur, sign) as u32;
+                let next = step_list(settings::values(setting), cur, sign) as u32;
                 if next != self.settings.screen_minutes {
                     self.settings.screen_minutes = next;
                     self.dirty_full = true;
@@ -3945,9 +3984,8 @@ impl App {
                 self.dirty_full = true;
             }
             Setting::PacingInterval => {
-                const VALUES: [usize; 7] = [0, 5, 10, 30, 60, 120, 300];
                 let cur = self.settings.pacing_interval_s as usize;
-                let next = step_list(&VALUES, cur, sign) as u32;
+                let next = step_list(settings::values(setting), cur, sign) as u32;
                 if next != self.settings.pacing_interval_s {
                     self.settings.pacing_interval_s = next;
                     self.dirty_full = true;
@@ -3955,6 +3993,10 @@ impl App {
             }
             Setting::KeyboardLargeTargets => {
                 self.settings.keyboard_large_targets = !self.settings.keyboard_large_targets;
+                self.dirty_full = true;
+            }
+            Setting::Api => {
+                self.settings.api = !self.settings.api && self.api_offered;
                 self.dirty_full = true;
             }
             Setting::SplitPane => {
@@ -4377,6 +4419,11 @@ impl App {
                     self.set_system_view(view);
                 }
             }
+            HitAction::Context(action) => {
+                if self.screen == Screen::System && self.system_view == SystemView::Context {
+                    screens::context::act(self, action);
+                }
+            }
             HitAction::ModelRow(id) => {
                 if self.screen == Screen::System && self.system_view == SystemView::Models {
                     if let Some(listing) = self.models_listing.as_ref() {
@@ -4461,6 +4508,8 @@ impl App {
             HitAction::WifiPower
             | HitAction::WifiScan
             | HitAction::WifiLeave
+            | HitAction::WifiPage
+            | HitAction::WifiApi
             | HitAction::WifiRow(_)
             | HitAction::WifiShow
             | HitAction::WifiSubmit
@@ -4954,8 +5003,15 @@ impl App {
                         SystemView::Storage | SystemView::Files if self.wifi.offered => {
                             SystemView::Wifi
                         }
-                        SystemView::Storage | SystemView::Files => SystemView::Overview,
-                        SystemView::Wifi => SystemView::Overview,
+                        SystemView::Storage | SystemView::Files | SystemView::Wifi
+                            if screens::context::panel(self).is_some() =>
+                        {
+                            SystemView::Context
+                        }
+                        SystemView::Storage
+                        | SystemView::Files
+                        | SystemView::Wifi
+                        | SystemView::Context => SystemView::Overview,
                     };
                     if self.system_view == SystemView::Models {
                         self.refresh_models();
@@ -4978,7 +5034,7 @@ impl App {
                     }
                 }
                 UiAction::ScrollDown => {
-                    if self.config_selected + 1 < screens::config::ROWS.len() {
+                    if self.config_selected + 1 < settings::ITEMS.len() {
                         self.config_selected += 1;
                         self.config_follow = true;
                         self.dirty_full = true;
@@ -5002,7 +5058,7 @@ impl App {
                     self.dirty_full = true;
                 }
                 UiAction::CursorEnd => {
-                    self.config_selected = screens::config::ROWS.len() - 1;
+                    self.config_selected = settings::ITEMS.len() - 1;
                     self.config_follow = true;
                     self.dirty_full = true;
                 }
@@ -7553,9 +7609,9 @@ mod tests {
         app.navigate(Screen::Config);
         app.tick(1_000_000_000);
         app.render(&mut fb);
-        let want = crate::screens::config::ROWS
+        let want = settings::ITEMS
             .iter()
-            .position(|s| *s == Setting::ContextLen)
+            .position(|i| i.setting == Setting::ContextLen)
             .unwrap();
         let hit = app
             .hits
@@ -7571,7 +7627,7 @@ mod tests {
 
     #[test]
     fn a_finger_reaches_every_setting_and_a_key_brings_its_row_back() {
-        let last = crate::screens::config::ROWS.len() - 1;
+        let last = settings::ITEMS.len() - 1;
         for (w, h) in [(1024, 768), (1080, 2400), (2400, 1080)] {
             let mut app = make_app(FakeEngine::new(&["ok"]));
             let mut fb = MemFb::new(w, h);
@@ -9984,6 +10040,7 @@ mod tests {
     mod api;
     mod camera;
     mod files;
+    mod settings_page;
     mod wifi;
 
     // ----- power: screen blank, profiles, the end --------------------------

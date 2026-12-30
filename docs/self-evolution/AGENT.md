@@ -45,6 +45,28 @@ When the conversation is nearly full, a new one is opened with a summary made by
 results, what failed, and the last results. A reply holds at most 4 calls and 32 KiB. A bad call stops the calls after
 it. A tool cannot start an agent: a toolbox is given neither a model nor an agent.
 
+## Context memory
+
+A run uses the context mode that is chosen for the chat ([Context memory](../CONTEXT-MEMORY.md)); a new conversation keeps
+it. The room that decides when a new conversation is opened is that of the mode, so with `horizon` or `sliding` a run can go on
+past the length the engine was opened with. On this computer:
+
+    bmllm agent MODEL.gguf "TASK" --context 4096 --context-mode horizon
+
+`--context` is then how long the conversation may get, not what is allocated. Page files and factual memory are refused.
+
+Four calculator tasks with Qwen3.5-0.8B Q4_0, one greedy run each, conversations of 610 to 1170 tokens, `--context 4096`:
+
+| Mode | Runs that ended with an answer | Tool calls, task 1 to 4 | Held at the end |
+|---|---|---|---|
+| `full` | 4 of 4 | 6, 4, 8, 4 | 67 MiB |
+| `horizon` | 4 of 4 | 14, 4, 8, 4 | 29 to 36 MiB |
+| `quantized` | 3 of 4, one repeated itself | 6, 6, 8, 4 | 45 MiB |
+
+This is too few to rank the modes. The extra calls of `horizon` are not from forgotten text: `sliding` and `horizon` with a
+window of 4096, where nothing is left out, make the same ones. On Q4_0 weights the modes round differently (largest logit
+difference 0.42 at 512 tokens, 0.0023 with f16 weights), which is enough to change a greedy reply.
+
 ## The answer's check
 
 `Verified`: every number in the answer is in a result of a tool in this run, or repeats one of the task beside one that

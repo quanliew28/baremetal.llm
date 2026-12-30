@@ -38,6 +38,7 @@ use core::ops::Range;
 
 pub mod f16;
 pub mod hadamard;
+pub mod kv;
 pub mod math;
 pub mod timing;
 
@@ -1332,6 +1333,52 @@ pub trait Backend: Sync {
             );
         }
     }
+    /// `out[t] = scale * dot(q, row t)` over `out.len()` rows of `codec`.
+    /// Overrides stay within `1e-5 * max(1, |ref|)` of [`kv::scores_scalar`]
+    /// per unit of `|q||k|`. Panics on shape mismatch.
+    fn kv_scores(&self, codec: kv::KvCodec, q: &[f32], rows: &[u8], scale: f32, out: &mut [f32]) {
+        kv::scores_scalar(codec, q, rows, scale, out);
+    }
+
+    /// `out += p[t] * row t` over `p.len()` rows of `codec`, with the
+    /// tolerance of [`Backend::kv_scores`]. Panics on shape mismatch.
+    fn kv_accumulate(&self, codec: kv::KvCodec, p: &[f32], rows: &[u8], out: &mut [f32]) {
+        kv::accumulate_scalar(codec, p, rows, out);
+    }
+
+    /// [`Backend::kv_scores`] for four queries over the same rows; query `i`
+    /// writes the `i`-th quarter of `out`.
+    fn kv_scores4(
+        &self,
+        codec: kv::KvCodec,
+        q: [&[f32]; 4],
+        rows: &[u8],
+        scale: f32,
+        out: &mut [f32],
+    ) {
+        assert_eq!(out.len() % 4, 0);
+        let n = out.len() / 4;
+        for (i, q) in q.into_iter().enumerate() {
+            self.kv_scores(codec, q, rows, scale, &mut out[i * n..(i + 1) * n]);
+        }
+    }
+
+    /// [`Backend::kv_accumulate`] for four queries over the same rows: quarter
+    /// `i` of `p` into quarter `i` of `out`.
+    fn kv_accumulate4(&self, codec: kv::KvCodec, p: &[f32], rows: &[u8], out: &mut [f32]) {
+        assert_eq!((p.len() % 4, out.len() % 4), (0, 0));
+        let (n, d) = (p.len() / 4, out.len() / 4);
+        for i in 0..4 {
+            let out = &mut out[i * d..(i + 1) * d];
+            self.kv_accumulate(codec, &p[i * n..(i + 1) * n], rows, out);
+        }
+    }
+
+    /// See [`kv::weights_scalar`]; overrides stay within `1e-6` per weight.
+    fn kv_weights(&self, logits: &mut [f32], floor: f32) -> (f32, f32) {
+        kv::weights_scalar(logits, floor)
+    }
+
     /// Single-token gated DeltaNet recurrence (Qwen3.5). Default is the
     /// scalar reference [`delta_net_step_scalar`]; a backend override must
     /// document its numerical tolerance in its tests. Panics on shape

@@ -44,8 +44,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "block-device"
+version = "0.1.0"
+
+[[package]]
 name = "compute"
 version = "0.1.0"
+
+[[package]]
+name = "context-memory"
+version = "0.1.0"
+dependencies = [
+ "compute",
+ "platform-api",
+ "storage-api",
+]
 
 [[package]]
 name = "exec-graph"
@@ -55,6 +68,41 @@ dependencies = [
  "compute",
  "platform-api",
  "telemetry",
+]
+
+[[package]]
+name = "file-share"
+version = "0.1.0"
+dependencies = [
+ "block-device",
+ "fs-mount",
+ "storage-api",
+]
+
+[[package]]
+name = "fs-exfat"
+version = "0.1.0"
+dependencies = [
+ "block-device",
+ "storage-api",
+]
+
+[[package]]
+name = "fs-fat32"
+version = "0.1.0"
+dependencies = [
+ "block-device",
+ "storage-api",
+]
+
+[[package]]
+name = "fs-mount"
+version = "0.1.0"
+dependencies = [
+ "block-device",
+ "fs-exfat",
+ "fs-fat32",
+ "storage-api",
 ]
 
 [[package]]
@@ -86,6 +134,7 @@ version = "0.1.0"
 dependencies = [
  "backend-api",
  "compute",
+ "context-memory",
  "exec-graph",
  "model-format",
  "paged-weights",
@@ -127,6 +176,7 @@ version = "0.1.0"
 dependencies = [
  "benchmark",
  "compute",
+ "file-share",
  "model-format",
  "platform-api",
  "storage-api",

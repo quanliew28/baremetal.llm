@@ -1,0 +1,2467 @@
+{
+ "revision": "28cf1994",
+ "host": "Apple M5, 24 GB, macOS",
+ "note": "3 reps + 1 warm-up, 4 workers, load average about 5 from other programs; host development evidence, not a phone result",
+ "runs": [
+  {
+   "file": "qwen3.5-0.8b-q4_0-512-f32.json",
+   "record": {
+    "schema_version": 2,
+    "device": "hosted-macos",
+    "hardware_variant": null,
+    "boot_env": "macos-hosted",
+    "firmware": null,
+    "git_commit": "28cf1994f19568df36984fea980595d988532fab",
+    "build_id": "0.1.0+g28cf1994f195-release",
+    "compiler": "rustc 1.94.1 (e408947bf 2026-03-25)",
+    "target_features": "neon,fp16,dotprod",
+    "cpu_features": {
+     "neon": true,
+     "fp16": true,
+     "dotprod": true,
+     "i8mm": true,
+     "sve": false
+    },
+    "backend": "aarch64-neon-dotprod-fp16",
+    "model_sha256": "c538dee0f2f34c2beaa765001d9a385ab20d47f9ac0841c6740312c72270e1e3",
+    "model_arch": "qwen35",
+    "quantization": "f32,q4_0",
+    "prompt_sha256": "6b38da7e367df2824002c01045d6e0c86c2258c424f90e4e1690e590e935e9e9",
+    "config": {
+     "prompt_tokens": "[512 entries, omitted]",
+     "output_tokens": 32,
+     "context_len": 576,
+     "workers": 4,
+     "warmup_runs": 1,
+     "measured_runs": 3,
+     "sampler": {
+      "temperature": 0,
+      "top_k": 0,
+      "top_p": 1,
+      "seed": 0
+     },
+     "stop_at_eos": false,
+     "ui_enabled": false
+    },
+    "model_load_ns": 116929250,
+    "engine_init_ns": 2730000,
+    "weight_bytes": 436458752,
+    "kv_cache_bytes": 34357248,
+    "scratch_bytes": 8857516,
+    "peak_engine_alloc_bytes": 43215276,
+    "system_available_bytes": null,
+    "runs": [
+     {
+      "prefill_ns": 1353067585,
+      "ttft_ns": 1353238000,
+      "token_latencies_ns": [
+       7693917,
+       8510167,
+       7822042,
+       7348375,
+       8181708,
+       7721917,
+       7670458,
+       8109167,
+       8054791,
+       7374083,
+       7857666,
+       8018417,
+       7658333,
+       8207917,
+       7889167,
+       7469709,
+       8079875,
+       8098208,
+       8162833,
+       7859041,
+       7332750,
+       8181625,
+       8104667,
+       8329709,
+       7407083,
+       7637333,
+       8153084,
+       9478333,
+       7822250,
+       7761000,
+       8462709
+      ],
+      "generated": [
+       1292,
+       5924,
+       279,
+       51624,
+       11339,
+       11,
+       321,
+       2748,
+       3571,
+       310,
+       2466,
+       1024,
+       1204,
+       279,
+       27056,
+       6237,
+       13,
+       2838,
+       2590,
+       18018,
+       279,
+       1788,
+       1560,
+       25,
+       264,
+       23271,
+       3000,
+       11,
+       264,
+       16097,
+       1375,
+       321
+      ],
+      "temperature_start_mc": null,
+      "temperature_end_mc": null,
+      "temperature_min_mc": null,
+      "temperature_max_mc": null,
+      "temperature_samples": 0,
+      "cpu_khz_start": null,
+      "cpu_khz_end": null,
+      "cpu_khz_min": null,
+      "cpu_khz_max": null,
+      "cpu_khz_samples": 0,
+      "cancelled": false
+     },
+     {
+      "prefill_ns": 1333021584,
+      "ttft_ns": 1333212834,
+      "token_latencies_ns": [
+       8861625,
+       8645292,
+       8303667,
+       8349208,
+       8801667,
+       8028583,
+       8339250,
+       8264709,
+       8677583,
+       8780583,
+       8214125,
+       8639292,
+       8362917,
+       8528250,
+       8988750,
+       8827750,
+       9090166,
+       8336667,
+       8941959,
+       8705000,
+       9017959,
+       8788875,
+       8223458,
+       8498083,
+       8722459,
+       8307000,
+       8722708,
+       8884375,
+       8788958,
+       8076000,
+       7885000
+      ],
+      "generated": [
+       1292,
+       5924,
+       279,
+       51624,
+       11339,
+       11,
+       321,
+       2748,
+       3571,
+       310,
+       2466,
+       1024,
+       1204,
+       279,
+       27056,
+       6237,
+       13,
+       2838,
+       2590,
+       18018,
+       279,
+       1788,
+       1560,
+       25,
+       264,
+       23271,
+       3000,
+       11,
+       264,
+       16097,
+       1375,
+       321
+      ],
+      "temperature_start_mc": null,
+      "temperature_end_mc": null,
+      "temperature_min_mc": null,
+      "temperature_max_mc": null,
+      "temperature_samples": 0,
+      "cpu_khz_start": null,
+      "cpu_khz_end": null,
+      "cpu_khz_min": null,
+      "cpu_khz_max": null,
+      "cpu_khz_samples": 0,
+      "cancelled": false
+     },
+     {
+      "prefill_ns": 1347493292,
+      "ttft_ns": 1347685209,
+      "token_latencies_ns": [
+       9667834,
+       8161500,
+       9067167,
+       7419834,
+       7286917,
+       7335667,
+       7250292,
+       7706583,
+       7268792,
+       8140833,
+       7220625,
+       7042417,
+       6991375,
+       7091542,
+       8457500,
+       7361875,
+       7573208,
+       7805750,
+       7913750,
+       7507666,
+       7837166,
+       7582917,
+       7240792,
+       7133125,
+       7841250,
+       7847042,
+       7367791,
+       7382792,
+       7363500,
+       7135792,
+       7471583
+      ],
+      "generated": [
+       1292,
+       5924,
+       279,
+       51624,
+       11339,
+       11,
+       321,
+       2748,
+       3571,
+       310,
+       2466,
+       1024,
+       1204,
+       279,
+       27056,
+       6237,
+       13,
+       2838,
+       2590,
+       18018,
+       279,
+       1788,
+       1560,
+       25,
+       264,
+       23271,
+       3000,
+       11,
+       264,
+       16097,
+       1375,
+       321
+      ],
+      "temperature_start_mc": null,
+      "temperature_end_mc": null,
+      "temperature_min_mc": null,
+      "temperature_max_mc": null,
+      "temperature_samples": 0,
+      "cpu_khz_start": null,
+      "cpu_khz_end": null,
+      "cpu_khz_min": null,
+      "cpu_khz_max": null,
+      "cpu_khz_samples": 0,
+      "cancelled": false
+     }
+    ],
+    "energy_method": "not-measured",
+    "energy_boundary": null,
+    "energy_joules": null,
+    "evidence": "host-development",
+    "failure": null,
+    "provenance": {
+     "git_revision": {
+      "status": "measured",
+      "value": "28cf1994f19568df36984fea980595d988532fab"
+     },
+     "source_tree_hash": {
+      "status": "measured",
+      "value": "412ae71cc8cd0b716d61c0fa7dd616431f07f101"
+     },
+     "source_tree_dirty": {
+      "status": "measured",
+      "value": false
+     },
+     "build_profile": {
+      "status": "measured",
+      "value": "release"
+     },
+     "build_features": {
+      "status": "measured",
+      "value": []
+     },
+     "build_target": {
+      "status": "measured",
+      "value": "aarch64-apple-darwin"
+     },
+     "rustc_version": {
+      "status": "measured",
+      "value": "rustc 1.94.1 (e408947bf 2026-03-25)"
+     },
+     "model_sha256": {
+      "status": "measured",
+      "value": "c538dee0f2f34c2beaa765001d9a385ab20d47f9ac0841c6740312c72270e1e3"
+     },
+     "prompt_sha256": {
+      "status": "measured",
+      "value": "6b38da7e367df2824002c01045d6e0c86c2258c424f90e4e1690e590e935e9e9"
+     },
+     "binary_sha256": {
+      "status": "measured",
+      "value": "9dcad58bd05a41c043864592776e0da6019504f493c5f612344120a62da4d4f4"
+     },
+     "boot_image_sha256": {
+      "status": "unavailable",
+      "reason": "boot_image_sha256 (set BMLLM_BOOT_IMAGE_SHA256 or fill at runtime) is missing or not a 64-hex SHA-256 digest"
+     },
+     "campaign_id": {
+      "status": "unavailable",
+      "reason": "campaign ID was not set by the benchmark caller"
+     },
+     "cpu_topology": {
+      "status": "measured",
+      "value": [
+       {
+        "cpu": 0,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 1,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 2,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 3,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 4,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 5,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 6,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 7,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 8,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 9,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       }
+      ]
+     },
+     "worker_affinity": {
+      "status": "unavailable",
+      "reason": "caller did not provide worker affinity"
+     },
+     "frequency_observations": {
+      "status": "unavailable",
+      "reason": "no CPU frequency samples were recorded during the measured runs"
+     },
+     "thermal_observations": {
+      "status": "unavailable",
+      "reason": "no thermal sensor readings were recorded during the measured runs"
+     },
+     "evidence_classification": {
+      "status": "measured",
+      "value": "host-development"
+     },
+     "environment_class": {
+      "status": "measured",
+      "value": "host_development"
+     },
+     "model_fingerprint": {
+      "status": "measured",
+      "value": "c538dee0f2f34c2beaa765001d9a385ab20d47f9ac0841c6740312c72270e1e3"
+     },
+     "prompt_token_ids": {
+      "status": "measured",
+      "value": "6b38da7e367df2824002c01045d6e0c86c2258c424f90e4e1690e590e935e9e9"
+     },
+     "context_len": {
+      "status": "measured",
+      "value": 576
+     },
+     "workers": {
+      "status": "measured",
+      "value": 4
+     },
+     "backend": {
+      "status": "measured",
+      "value": "aarch64-neon-dotprod-fp16"
+     },
+     "backend_fallback": {
+      "status": "measured",
+      "value": false
+     },
+     "weight_layout": {
+      "status": "measured",
+      "value": "q4_0"
+     },
+     "cpu_affinity": {
+      "status": "unavailable",
+      "reason": "cores are set for the whole process if at all (--affinity); this record does not say"
+     },
+     "thermal_sensor": {
+      "status": "unavailable",
+      "reason": "hosted bench RunEnv has no thermal sensor configured (thermal: None)"
+     },
+     "thermal_boundary": {
+      "status": "unavailable",
+      "reason": "no thermal sensor is sampled by the hosted bench path"
+     }
+    },
+    "workload": null,
+    "kv_type": "f32",
+    "prefill_batch": 64,
+    "prefill_workers": 4,
+    "decode_workers": 4
+   }
+  },
+  {
+   "file": "smollm2-135m-instruct-q4_0-4096-f32.json",
+   "record": {
+    "schema_version": 2,
+    "device": "hosted-macos",
+    "hardware_variant": null,
+    "boot_env": "macos-hosted",
+    "firmware": null,
+    "git_commit": "28cf1994f19568df36984fea980595d988532fab",
+    "build_id": "0.1.0+g28cf1994f195-release",
+    "compiler": "rustc 1.94.1 (e408947bf 2026-03-25)",
+    "target_features": "neon,fp16,dotprod",
+    "cpu_features": {
+     "neon": true,
+     "fp16": true,
+     "dotprod": true,
+     "i8mm": true,
+     "sve": false
+    },
+    "backend": "aarch64-neon-dotprod-fp16",
+    "model_sha256": "5ab8ee8147fac257c03e273399c0b7f095cb69f4157200afdfba22605268920e",
+    "model_arch": "llama",
+    "quantization": "f32,q4_0",
+    "prompt_sha256": "84f9402cb8121890662520de3069cfbb3c0efb6054c3ec0aa75d38c87ae6e3b7",
+    "config": {
+     "prompt_tokens": "[4096 entries, omitted]",
+     "output_tokens": 32,
+     "context_len": 4160,
+     "workers": 4,
+     "warmup_runs": 1,
+     "measured_runs": 3,
+     "sampler": {
+      "temperature": 0,
+      "top_k": 0,
+      "top_p": 1,
+      "seed": 0
+     },
+     "stop_at_eos": false,
+     "ui_enabled": false
+    },
+    "model_load_ns": 21019208,
+    "engine_init_ns": 10136583,
+    "weight_bytes": 75785472,
+    "kv_cache_bytes": 191692800,
+    "scratch_bytes": 3125808,
+    "peak_engine_alloc_bytes": 194819120,
+    "system_available_bytes": null,
+    "runs": [
+     {
+      "prefill_ns": 5426771368,
+      "ttft_ns": 5426865917,
+      "token_latencies_ns": [
+       6939083,
+       6658500,
+       7006458,
+       6840375,
+       6889959,
+       6768167,
+       6769750,
+       6949000,
+       6999458,
+       6840709,
+       6832542,
+       6560042,
+       6989292,
+       7007125,
+       6867000,
+       6910458,
+       7063417,
+       6860834,
+       6667791,
+       6849750,
+       6774500,
+       6659333,
+       6642875,
+       6816750,
+       7032083,
+       6805916,
+       6910000,
+       6853000,
+       6802833,
+       6787167,
+       6775875
+      ],
+      "generated": [
+       4147,
+       30,
+       2306,
+       1811,
+       11739,
+       260,
+       1142,
+       970,
+       42,
+       253,
+       11621,
+       1420,
+       28,
+       253,
+       5649,
+       1369,
+       284,
+       253,
+       3091,
+       1911,
+       359,
+       2001,
+       288,
+       3948,
+       253,
+       9741,
+       1478,
+       30,
+       198,
+       6403,
+       1980,
+       253
+      ],
+      "temperature_start_mc": null,
+      "temperature_end_mc": null,
+      "temperature_min_mc": null,
+      "temperature_max_mc": null,
+      "temperature_samples": 0,
+      "cpu_khz_start": null,
+      "cpu_khz_end": null,
+      "cpu_khz_min": null,
+      "cpu_khz_max": null,
+      "cpu_khz_samples": 0,
+      "cancelled": false
+     },
+     {
+      "prefill_ns": 5208974208,
+      "ttft_ns": 5209067833,
+      "token_latencies_ns": [
+       6852834,
+       7159541,
+       6822459,
+       6923542,
+       6981333,
+       7008583,
+       7050042,
+       7289458,
+       7075958,
+       6889625,
+       6861500,
+       6858916,
+       6963291,
+       7305875,
+       6777959,
+       6669625,
+       6835000,
+       6753667,
+       6630084,
+       6884167,
+       6944583,
+       7075208,
+       7124042,
+       6951250,
+       6966000,
+       6749583,
+       7129250,
+       6891500,
+       6860166,
+       6812750,
+       6757625
+      ],
+      "generated": [
+       4147,
+       30,
+       2306,
+       1811,
+       11739,
+       260,
+       1142,
+       970,
+       42,
+       253,
+       11621,
+       1420,
+       28,
+       253,
+       5649,
+       1369,
+       284,
+       253,
+       3091,
+       1911,
+       359,
+       2001,
+       288,
+       3948,
+       253,
+       9741,
+       1478,
+       30,
+       198,
+       6403,
+       1980,
+       253
+      ],
+      "temperature_start_mc": null,
+      "temperature_end_mc": null,
+      "temperature_min_mc": null,
+      "temperature_max_mc": null,
+      "temperature_samples": 0,
+      "cpu_khz_start": null,
+      "cpu_khz_end": null,
+      "cpu_khz_min": null,
+      "cpu_khz_max": null,
+      "cpu_khz_samples": 0,
+      "cancelled": false
+     },
+     {
+      "prefill_ns": 5641484420,
+      "ttft_ns": 5641577375,
+      "token_latencies_ns": [
+       7512708,
+       7076916,
+       7023625,
+       7052375,
+       7222000,
+       7097292,
+       7405166,
+       9198292,
+       7067041,
+       6863834,
+       5767500,
+       6059541,
+       5768208,
+       5586583,
+       5888750,
+       5610417,
+       5593041,
+       5731209,
+       5695291,
+       5606833,
+       5821709,
+       5676500,
+       5731416,
+       5800167,
+       5674041,
+       5936167,
+       6016167,
+       5682041,
+       5916125,
+       5718416,
+       5543042
+      ],
+      "generated": [
+       4147,
+       30,
+       2306,
+       1811,
+       11739,
+       260,
+       1142,
+       970,
+       42,
+       253,
+       11621,
+       1420,
+       28,
+       253,
+       5649,
+       1369,
+       284,
+       253,
+       3091,
+       1911,
+       359,
+       2001,
+       288,
+       3948,
+       253,
+       9741,
+       1478,
+       30,
+       198,
+       6403,
+       1980,
+       253
+      ],
+      "temperature_start_mc": null,
+      "temperature_end_mc": null,
+      "temperature_min_mc": null,
+      "temperature_max_mc": null,
+      "temperature_samples": 0,
+      "cpu_khz_start": null,
+      "cpu_khz_end": null,
+      "cpu_khz_min": null,
+      "cpu_khz_max": null,
+      "cpu_khz_samples": 0,
+      "cancelled": false
+     }
+    ],
+    "energy_method": "not-measured",
+    "energy_boundary": null,
+    "energy_joules": null,
+    "evidence": "host-development",
+    "failure": null,
+    "provenance": {
+     "git_revision": {
+      "status": "measured",
+      "value": "28cf1994f19568df36984fea980595d988532fab"
+     },
+     "source_tree_hash": {
+      "status": "measured",
+      "value": "412ae71cc8cd0b716d61c0fa7dd616431f07f101"
+     },
+     "source_tree_dirty": {
+      "status": "measured",
+      "value": false
+     },
+     "build_profile": {
+      "status": "measured",
+      "value": "release"
+     },
+     "build_features": {
+      "status": "measured",
+      "value": []
+     },
+     "build_target": {
+      "status": "measured",
+      "value": "aarch64-apple-darwin"
+     },
+     "rustc_version": {
+      "status": "measured",
+      "value": "rustc 1.94.1 (e408947bf 2026-03-25)"
+     },
+     "model_sha256": {
+      "status": "measured",
+      "value": "5ab8ee8147fac257c03e273399c0b7f095cb69f4157200afdfba22605268920e"
+     },
+     "prompt_sha256": {
+      "status": "measured",
+      "value": "84f9402cb8121890662520de3069cfbb3c0efb6054c3ec0aa75d38c87ae6e3b7"
+     },
+     "binary_sha256": {
+      "status": "measured",
+      "value": "9dcad58bd05a41c043864592776e0da6019504f493c5f612344120a62da4d4f4"
+     },
+     "boot_image_sha256": {
+      "status": "unavailable",
+      "reason": "boot_image_sha256 (set BMLLM_BOOT_IMAGE_SHA256 or fill at runtime) is missing or not a 64-hex SHA-256 digest"
+     },
+     "campaign_id": {
+      "status": "unavailable",
+      "reason": "campaign ID was not set by the benchmark caller"
+     },
+     "cpu_topology": {
+      "status": "measured",
+      "value": [
+       {
+        "cpu": 0,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 1,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 2,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 3,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 4,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 5,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 6,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 7,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 8,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 9,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       }
+      ]
+     },
+     "worker_affinity": {
+      "status": "unavailable",
+      "reason": "caller did not provide worker affinity"
+     },
+     "frequency_observations": {
+      "status": "unavailable",
+      "reason": "no CPU frequency samples were recorded during the measured runs"
+     },
+     "thermal_observations": {
+      "status": "unavailable",
+      "reason": "no thermal sensor readings were recorded during the measured runs"
+     },
+     "evidence_classification": {
+      "status": "measured",
+      "value": "host-development"
+     },
+     "environment_class": {
+      "status": "measured",
+      "value": "host_development"
+     },
+     "model_fingerprint": {
+      "status": "measured",
+      "value": "5ab8ee8147fac257c03e273399c0b7f095cb69f4157200afdfba22605268920e"
+     },
+     "prompt_token_ids": {
+      "status": "measured",
+      "value": "84f9402cb8121890662520de3069cfbb3c0efb6054c3ec0aa75d38c87ae6e3b7"
+     },
+     "context_len": {
+      "status": "measured",
+      "value": 4160
+     },
+     "workers": {
+      "status": "measured",
+      "value": 4
+     },
+     "backend": {
+      "status": "measured",
+      "value": "aarch64-neon-dotprod-fp16"
+     },
+     "backend_fallback": {
+      "status": "measured",
+      "value": false
+     },
+     "weight_layout": {
+      "status": "measured",
+      "value": "q4_0"
+     },
+     "cpu_affinity": {
+      "status": "unavailable",
+      "reason": "cores are set for the whole process if at all (--affinity); this record does not say"
+     },
+     "thermal_sensor": {
+      "status": "unavailable",
+      "reason": "hosted bench RunEnv has no thermal sensor configured (thermal: None)"
+     },
+     "thermal_boundary": {
+      "status": "unavailable",
+      "reason": "no thermal sensor is sampled by the hosted bench path"
+     }
+    },
+    "workload": null,
+    "kv_type": "f32",
+    "prefill_batch": 64,
+    "prefill_workers": 4,
+    "decode_workers": 4
+   }
+  },
+  {
+   "file": "smollm2-135m-instruct-q4_0-512-f32.json",
+   "record": {
+    "schema_version": 2,
+    "device": "hosted-macos",
+    "hardware_variant": null,
+    "boot_env": "macos-hosted",
+    "firmware": null,
+    "git_commit": "28cf1994f19568df36984fea980595d988532fab",
+    "build_id": "0.1.0+g28cf1994f195-release",
+    "compiler": "rustc 1.94.1 (e408947bf 2026-03-25)",
+    "target_features": "neon,fp16,dotprod",
+    "cpu_features": {
+     "neon": true,
+     "fp16": true,
+     "dotprod": true,
+     "i8mm": true,
+     "sve": false
+    },
+    "backend": "aarch64-neon-dotprod-fp16",
+    "model_sha256": "5ab8ee8147fac257c03e273399c0b7f095cb69f4157200afdfba22605268920e",
+    "model_arch": "llama",
+    "quantization": "f32,q4_0",
+    "prompt_sha256": "e539c1f16ab1e599895ed5a1d8745a43421d1d931a5c2d14e9b720689e5c2cd4",
+    "config": {
+     "prompt_tokens": "[512 entries, omitted]",
+     "output_tokens": 32,
+     "context_len": 576,
+     "workers": 4,
+     "warmup_runs": 1,
+     "measured_runs": 3,
+     "sampler": {
+      "temperature": 0,
+      "top_k": 0,
+      "top_p": 1,
+      "seed": 0
+     },
+     "stop_at_eos": false,
+     "ui_enabled": false
+    },
+    "model_load_ns": 23245250,
+    "engine_init_ns": 1451584,
+    "weight_bytes": 75785472,
+    "kv_cache_bytes": 26542080,
+    "scratch_bytes": 2208304,
+    "peak_engine_alloc_bytes": 28750896,
+    "system_available_bytes": null,
+    "runs": [
+     {
+      "prefill_ns": 233140210,
+      "ttft_ns": 233171834,
+      "token_latencies_ns": [
+       2083625,
+       2793541,
+       2168416,
+       2060333,
+       2009250,
+       2020750,
+       1971458,
+       1984042,
+       2106458,
+       2018250,
+       2037125,
+       2001917,
+       2019041,
+       2060000,
+       2136458,
+       2140792,
+       2238958,
+       2262125,
+       2068583,
+       2026292,
+       2000875,
+       1988417,
+       2006708,
+       2134000,
+       2252000,
+       2250500,
+       2150166,
+       2034625,
+       2029500,
+       2109667,
+       2149709
+      ],
+      "generated": [
+       284,
+       1122,
+       2422,
+       288,
+       1998,
+       874,
+       638,
+       260,
+       17559,
+       4147,
+       30,
+       2306,
+       1811,
+       11739,
+       260,
+       1142,
+       970,
+       42,
+       253,
+       11621,
+       1420,
+       28,
+       253,
+       5649,
+       1369,
+       284,
+       253,
+       3091,
+       1911,
+       359,
+       2001,
+       288
+      ],
+      "temperature_start_mc": null,
+      "temperature_end_mc": null,
+      "temperature_min_mc": null,
+      "temperature_max_mc": null,
+      "temperature_samples": 0,
+      "cpu_khz_start": null,
+      "cpu_khz_end": null,
+      "cpu_khz_min": null,
+      "cpu_khz_max": null,
+      "cpu_khz_samples": 0,
+      "cancelled": false
+     },
+     {
+      "prefill_ns": 309229626,
+      "ttft_ns": 309282083,
+      "token_latencies_ns": [
+       2328792,
+       2381875,
+       2399709,
+       2416875,
+       2479625,
+       2393417,
+       2373625,
+       2380041,
+       2320791,
+       2292084,
+       2298333,
+       2419417,
+       2355458,
+       2268750,
+       2279209,
+       2303417,
+       2255625,
+       2294292,
+       2361000,
+       2675084,
+       2317042,
+       2311292,
+       2388458,
+       2270084,
+       2195583,
+       2264875,
+       2272583,
+       2341375,
+       2467750,
+       2478791,
+       2393500
+      ],
+      "generated": [
+       284,
+       1122,
+       2422,
+       288,
+       1998,
+       874,
+       638,
+       260,
+       17559,
+       4147,
+       30,
+       2306,
+       1811,
+       11739,
+       260,
+       1142,
+       970,
+       42,
+       253,
+       11621,
+       1420,
+       28,
+       253,
+       5649,
+       1369,
+       284,
+       253,
+       3091,
+       1911,
+       359,
+       2001,
+       288
+      ],
+      "temperature_start_mc": null,
+      "temperature_end_mc": null,
+      "temperature_min_mc": null,
+      "temperature_max_mc": null,
+      "temperature_samples": 0,
+      "cpu_khz_start": null,
+      "cpu_khz_end": null,
+      "cpu_khz_min": null,
+      "cpu_khz_max": null,
+      "cpu_khz_samples": 0,
+      "cancelled": false
+     },
+     {
+      "prefill_ns": 299213291,
+      "ttft_ns": 299245125,
+      "token_latencies_ns": [
+       2340583,
+       2257708,
+       1984959,
+       1780750,
+       1758459,
+       1918042,
+       2301583,
+       2371500,
+       2200375,
+       2258375,
+       2331125,
+       2264667,
+       2231500,
+       2294708,
+       2122083,
+       2201875,
+       2236000,
+       2129042,
+       2156125,
+       2113792,
+       2158167,
+       2152958,
+       2220166,
+       2133875,
+       2147291,
+       2239292,
+       2152292,
+       2129334,
+       2137708,
+       2157084,
+       2179250
+      ],
+      "generated": [
+       284,
+       1122,
+       2422,
+       288,
+       1998,
+       874,
+       638,
+       260,
+       17559,
+       4147,
+       30,
+       2306,
+       1811,
+       11739,
+       260,
+       1142,
+       970,
+       42,
+       253,
+       11621,
+       1420,
+       28,
+       253,
+       5649,
+       1369,
+       284,
+       253,
+       3091,
+       1911,
+       359,
+       2001,
+       288
+      ],
+      "temperature_start_mc": null,
+      "temperature_end_mc": null,
+      "temperature_min_mc": null,
+      "temperature_max_mc": null,
+      "temperature_samples": 0,
+      "cpu_khz_start": null,
+      "cpu_khz_end": null,
+      "cpu_khz_min": null,
+      "cpu_khz_max": null,
+      "cpu_khz_samples": 0,
+      "cancelled": false
+     }
+    ],
+    "energy_method": "not-measured",
+    "energy_boundary": null,
+    "energy_joules": null,
+    "evidence": "host-development",
+    "failure": null,
+    "provenance": {
+     "git_revision": {
+      "status": "measured",
+      "value": "28cf1994f19568df36984fea980595d988532fab"
+     },
+     "source_tree_hash": {
+      "status": "measured",
+      "value": "412ae71cc8cd0b716d61c0fa7dd616431f07f101"
+     },
+     "source_tree_dirty": {
+      "status": "measured",
+      "value": false
+     },
+     "build_profile": {
+      "status": "measured",
+      "value": "release"
+     },
+     "build_features": {
+      "status": "measured",
+      "value": []
+     },
+     "build_target": {
+      "status": "measured",
+      "value": "aarch64-apple-darwin"
+     },
+     "rustc_version": {
+      "status": "measured",
+      "value": "rustc 1.94.1 (e408947bf 2026-03-25)"
+     },
+     "model_sha256": {
+      "status": "measured",
+      "value": "5ab8ee8147fac257c03e273399c0b7f095cb69f4157200afdfba22605268920e"
+     },
+     "prompt_sha256": {
+      "status": "measured",
+      "value": "e539c1f16ab1e599895ed5a1d8745a43421d1d931a5c2d14e9b720689e5c2cd4"
+     },
+     "binary_sha256": {
+      "status": "measured",
+      "value": "9dcad58bd05a41c043864592776e0da6019504f493c5f612344120a62da4d4f4"
+     },
+     "boot_image_sha256": {
+      "status": "unavailable",
+      "reason": "boot_image_sha256 (set BMLLM_BOOT_IMAGE_SHA256 or fill at runtime) is missing or not a 64-hex SHA-256 digest"
+     },
+     "campaign_id": {
+      "status": "unavailable",
+      "reason": "campaign ID was not set by the benchmark caller"
+     },
+     "cpu_topology": {
+      "status": "measured",
+      "value": [
+       {
+        "cpu": 0,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 1,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 2,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 3,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 4,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 5,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 6,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 7,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 8,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 9,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       }
+      ]
+     },
+     "worker_affinity": {
+      "status": "unavailable",
+      "reason": "caller did not provide worker affinity"
+     },
+     "frequency_observations": {
+      "status": "unavailable",
+      "reason": "no CPU frequency samples were recorded during the measured runs"
+     },
+     "thermal_observations": {
+      "status": "unavailable",
+      "reason": "no thermal sensor readings were recorded during the measured runs"
+     },
+     "evidence_classification": {
+      "status": "measured",
+      "value": "host-development"
+     },
+     "environment_class": {
+      "status": "measured",
+      "value": "host_development"
+     },
+     "model_fingerprint": {
+      "status": "measured",
+      "value": "5ab8ee8147fac257c03e273399c0b7f095cb69f4157200afdfba22605268920e"
+     },
+     "prompt_token_ids": {
+      "status": "measured",
+      "value": "e539c1f16ab1e599895ed5a1d8745a43421d1d931a5c2d14e9b720689e5c2cd4"
+     },
+     "context_len": {
+      "status": "measured",
+      "value": 576
+     },
+     "workers": {
+      "status": "measured",
+      "value": 4
+     },
+     "backend": {
+      "status": "measured",
+      "value": "aarch64-neon-dotprod-fp16"
+     },
+     "backend_fallback": {
+      "status": "measured",
+      "value": false
+     },
+     "weight_layout": {
+      "status": "measured",
+      "value": "q4_0"
+     },
+     "cpu_affinity": {
+      "status": "unavailable",
+      "reason": "cores are set for the whole process if at all (--affinity); this record does not say"
+     },
+     "thermal_sensor": {
+      "status": "unavailable",
+      "reason": "hosted bench RunEnv has no thermal sensor configured (thermal: None)"
+     },
+     "thermal_boundary": {
+      "status": "unavailable",
+      "reason": "no thermal sensor is sampled by the hosted bench path"
+     }
+    },
+    "workload": null,
+    "kv_type": "f32",
+    "prefill_batch": 64,
+    "prefill_workers": 4,
+    "decode_workers": 4
+   }
+  },
+  {
+   "file": "smollm2-135m-instruct-q4_0-512-q8_0.json",
+   "record": {
+    "schema_version": 2,
+    "device": "hosted-macos",
+    "hardware_variant": null,
+    "boot_env": "macos-hosted",
+    "firmware": null,
+    "git_commit": "28cf1994f19568df36984fea980595d988532fab",
+    "build_id": "0.1.0+g28cf1994f195-release",
+    "compiler": "rustc 1.94.1 (e408947bf 2026-03-25)",
+    "target_features": "neon,fp16,dotprod",
+    "cpu_features": {
+     "neon": true,
+     "fp16": true,
+     "dotprod": true,
+     "i8mm": true,
+     "sve": false
+    },
+    "backend": "aarch64-neon-dotprod-fp16",
+    "model_sha256": "5ab8ee8147fac257c03e273399c0b7f095cb69f4157200afdfba22605268920e",
+    "model_arch": "llama",
+    "quantization": "f32,q4_0",
+    "prompt_sha256": "e539c1f16ab1e599895ed5a1d8745a43421d1d931a5c2d14e9b720689e5c2cd4",
+    "config": {
+     "prompt_tokens": "[512 entries, omitted]",
+     "output_tokens": 32,
+     "context_len": 576,
+     "workers": 4,
+     "warmup_runs": 1,
+     "measured_runs": 3,
+     "sampler": {
+      "temperature": 0,
+      "top_k": 0,
+      "top_p": 1,
+      "seed": 0
+     },
+     "stop_at_eos": false,
+     "ui_enabled": false
+    },
+    "model_load_ns": 21351459,
+    "engine_init_ns": 534334,
+    "weight_bytes": 75785472,
+    "kv_cache_bytes": 7050240,
+    "scratch_bytes": 2208304,
+    "peak_engine_alloc_bytes": 9259056,
+    "system_available_bytes": null,
+    "runs": [
+     {
+      "prefill_ns": 295189292,
+      "ttft_ns": 295222000,
+      "token_latencies_ns": [
+       1928917,
+       1901166,
+       1893834,
+       1873125,
+       1873959,
+       1946750,
+       1869292,
+       1874334,
+       1922917,
+       1894083,
+       1858833,
+       1872334,
+       1870417,
+       1861083,
+       1924625,
+       1862125,
+       1865000,
+       1886125,
+       1868416,
+       1869458,
+       1892917,
+       1877125,
+       1944458,
+       1878083,
+       1878459,
+       1876458,
+       1889125,
+       1881750,
+       1879167,
+       1874833,
+       1880792
+      ],
+      "generated": [
+       284,
+       1122,
+       2422,
+       288,
+       1998,
+       874,
+       638,
+       260,
+       17559,
+       4147,
+       30,
+       2306,
+       1811,
+       11739,
+       260,
+       1142,
+       970,
+       42,
+       253,
+       11621,
+       1420,
+       28,
+       253,
+       5649,
+       1369,
+       284,
+       253,
+       3091,
+       1911,
+       359,
+       2001,
+       288
+      ],
+      "temperature_start_mc": null,
+      "temperature_end_mc": null,
+      "temperature_min_mc": null,
+      "temperature_max_mc": null,
+      "temperature_samples": 0,
+      "cpu_khz_start": null,
+      "cpu_khz_end": null,
+      "cpu_khz_min": null,
+      "cpu_khz_max": null,
+      "cpu_khz_samples": 0,
+      "cancelled": false
+     },
+     {
+      "prefill_ns": 295123042,
+      "ttft_ns": 295155208,
+      "token_latencies_ns": [
+       1917417,
+       1902000,
+       1886792,
+       1882167,
+       1868917,
+       1974791,
+       1886208,
+       1880583,
+       1873291,
+       1869250,
+       1869000,
+       1862250,
+       1945166,
+       1863458,
+       1877167,
+       1870375,
+       1879250,
+       1884166,
+       1871625,
+       2063875,
+       2182000,
+       1927792,
+       1904750,
+       1910459,
+       1906208,
+       1985792,
+       2074709,
+       1950000,
+       1905083,
+       1970250,
+       1896041
+      ],
+      "generated": [
+       284,
+       1122,
+       2422,
+       288,
+       1998,
+       874,
+       638,
+       260,
+       17559,
+       4147,
+       30,
+       2306,
+       1811,
+       11739,
+       260,
+       1142,
+       970,
+       42,
+       253,
+       11621,
+       1420,
+       28,
+       253,
+       5649,
+       1369,
+       284,
+       253,
+       3091,
+       1911,
+       359,
+       2001,
+       288
+      ],
+      "temperature_start_mc": null,
+      "temperature_end_mc": null,
+      "temperature_min_mc": null,
+      "temperature_max_mc": null,
+      "temperature_samples": 0,
+      "cpu_khz_start": null,
+      "cpu_khz_end": null,
+      "cpu_khz_min": null,
+      "cpu_khz_max": null,
+      "cpu_khz_samples": 0,
+      "cancelled": false
+     },
+     {
+      "prefill_ns": 410885957,
+      "ttft_ns": 410918000,
+      "token_latencies_ns": [
+       2501750,
+       2383250,
+       2374584,
+       2584458,
+       2492500,
+       2474667,
+       2480708,
+       2365250,
+       2370375,
+       2618750,
+       2585709,
+       2478458,
+       2512625,
+       2482458,
+       2425875,
+       2450500,
+       2640333,
+       2645500,
+       2664416,
+       2490917,
+       2402334,
+       2389458,
+       2411792,
+       2497792,
+       2338458,
+       2344042,
+       2345584,
+       2421000,
+       2413792,
+       2342417,
+       2547208
+      ],
+      "generated": [
+       284,
+       1122,
+       2422,
+       288,
+       1998,
+       874,
+       638,
+       260,
+       17559,
+       4147,
+       30,
+       2306,
+       1811,
+       11739,
+       260,
+       1142,
+       970,
+       42,
+       253,
+       11621,
+       1420,
+       28,
+       253,
+       5649,
+       1369,
+       284,
+       253,
+       3091,
+       1911,
+       359,
+       2001,
+       288
+      ],
+      "temperature_start_mc": null,
+      "temperature_end_mc": null,
+      "temperature_min_mc": null,
+      "temperature_max_mc": null,
+      "temperature_samples": 0,
+      "cpu_khz_start": null,
+      "cpu_khz_end": null,
+      "cpu_khz_min": null,
+      "cpu_khz_max": null,
+      "cpu_khz_samples": 0,
+      "cancelled": false
+     }
+    ],
+    "energy_method": "not-measured",
+    "energy_boundary": null,
+    "energy_joules": null,
+    "evidence": "host-development",
+    "failure": null,
+    "provenance": {
+     "git_revision": {
+      "status": "measured",
+      "value": "28cf1994f19568df36984fea980595d988532fab"
+     },
+     "source_tree_hash": {
+      "status": "measured",
+      "value": "412ae71cc8cd0b716d61c0fa7dd616431f07f101"
+     },
+     "source_tree_dirty": {
+      "status": "measured",
+      "value": false
+     },
+     "build_profile": {
+      "status": "measured",
+      "value": "release"
+     },
+     "build_features": {
+      "status": "measured",
+      "value": []
+     },
+     "build_target": {
+      "status": "measured",
+      "value": "aarch64-apple-darwin"
+     },
+     "rustc_version": {
+      "status": "measured",
+      "value": "rustc 1.94.1 (e408947bf 2026-03-25)"
+     },
+     "model_sha256": {
+      "status": "measured",
+      "value": "5ab8ee8147fac257c03e273399c0b7f095cb69f4157200afdfba22605268920e"
+     },
+     "prompt_sha256": {
+      "status": "measured",
+      "value": "e539c1f16ab1e599895ed5a1d8745a43421d1d931a5c2d14e9b720689e5c2cd4"
+     },
+     "binary_sha256": {
+      "status": "measured",
+      "value": "9dcad58bd05a41c043864592776e0da6019504f493c5f612344120a62da4d4f4"
+     },
+     "boot_image_sha256": {
+      "status": "unavailable",
+      "reason": "boot_image_sha256 (set BMLLM_BOOT_IMAGE_SHA256 or fill at runtime) is missing or not a 64-hex SHA-256 digest"
+     },
+     "campaign_id": {
+      "status": "unavailable",
+      "reason": "campaign ID was not set by the benchmark caller"
+     },
+     "cpu_topology": {
+      "status": "measured",
+      "value": [
+       {
+        "cpu": 0,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 1,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 2,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 3,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 4,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 5,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 6,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 7,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 8,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 9,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       }
+      ]
+     },
+     "worker_affinity": {
+      "status": "unavailable",
+      "reason": "caller did not provide worker affinity"
+     },
+     "frequency_observations": {
+      "status": "unavailable",
+      "reason": "no CPU frequency samples were recorded during the measured runs"
+     },
+     "thermal_observations": {
+      "status": "unavailable",
+      "reason": "no thermal sensor readings were recorded during the measured runs"
+     },
+     "evidence_classification": {
+      "status": "measured",
+      "value": "host-development"
+     },
+     "environment_class": {
+      "status": "measured",
+      "value": "host_development"
+     },
+     "model_fingerprint": {
+      "status": "measured",
+      "value": "5ab8ee8147fac257c03e273399c0b7f095cb69f4157200afdfba22605268920e"
+     },
+     "prompt_token_ids": {
+      "status": "measured",
+      "value": "e539c1f16ab1e599895ed5a1d8745a43421d1d931a5c2d14e9b720689e5c2cd4"
+     },
+     "context_len": {
+      "status": "measured",
+      "value": 576
+     },
+     "workers": {
+      "status": "measured",
+      "value": 4
+     },
+     "backend": {
+      "status": "measured",
+      "value": "aarch64-neon-dotprod-fp16"
+     },
+     "backend_fallback": {
+      "status": "measured",
+      "value": false
+     },
+     "weight_layout": {
+      "status": "measured",
+      "value": "q4_0"
+     },
+     "cpu_affinity": {
+      "status": "unavailable",
+      "reason": "cores are set for the whole process if at all (--affinity); this record does not say"
+     },
+     "thermal_sensor": {
+      "status": "unavailable",
+      "reason": "hosted bench RunEnv has no thermal sensor configured (thermal: None)"
+     },
+     "thermal_boundary": {
+      "status": "unavailable",
+      "reason": "no thermal sensor is sampled by the hosted bench path"
+     }
+    },
+    "workload": null,
+    "kv_type": "q8_0",
+    "prefill_batch": 64,
+    "prefill_workers": 4,
+    "decode_workers": 4
+   }
+  },
+  {
+   "file": "tinyllama-1.1b-q4_0-512-f32.json",
+   "record": {
+    "schema_version": 2,
+    "device": "hosted-macos",
+    "hardware_variant": null,
+    "boot_env": "macos-hosted",
+    "firmware": null,
+    "git_commit": "28cf1994f19568df36984fea980595d988532fab",
+    "build_id": "0.1.0+g28cf1994f195-release",
+    "compiler": "rustc 1.94.1 (e408947bf 2026-03-25)",
+    "target_features": "neon,fp16,dotprod",
+    "cpu_features": {
+     "neon": true,
+     "fp16": true,
+     "dotprod": true,
+     "i8mm": true,
+     "sve": false
+    },
+    "backend": "aarch64-neon-dotprod-fp16",
+    "model_sha256": "c835c7830779bcfdfeaecd7eb9e8bc19dbd1ab1dfa603e536131ad19a29c9b01",
+    "model_arch": "llama",
+    "quantization": "f32,q4_0",
+    "prompt_sha256": "69e4c9ac656666b5550346afa2b07f3e94a851e050d2b594a5262ac8006231f1",
+    "config": {
+     "prompt_tokens": "[512 entries, omitted]",
+     "output_tokens": 32,
+     "context_len": 576,
+     "workers": 4,
+     "warmup_runs": 1,
+     "measured_runs": 3,
+     "sampler": {
+      "temperature": 0,
+      "top_k": 0,
+      "top_p": 1,
+      "seed": 0
+     },
+     "stop_at_eos": false,
+     "ui_enabled": false
+    },
+    "model_load_ns": 59217542,
+    "engine_init_ns": 1613417,
+    "weight_bytes": 619094016,
+    "kv_cache_bytes": 25952256,
+    "scratch_bytes": 6727216,
+    "peak_engine_alloc_bytes": 32679984,
+    "system_available_bytes": null,
+    "runs": [
+     {
+      "prefill_ns": 2037287582,
+      "ttft_ns": 2037315125,
+      "token_latencies_ns": [
+       11499250,
+       10922917,
+       11168375,
+       11550250,
+       11109041,
+       10979833,
+       11163459,
+       11477708,
+       10997667,
+       11115500,
+       10939500,
+       11135958,
+       10919625,
+       11415458,
+       11461875,
+       11749625,
+       11026625,
+       11147958,
+       11007167,
+       11004167,
+       11431166,
+       11840042,
+       11527125,
+       11232000,
+       11232875,
+       11203542,
+       11690083,
+       11128000,
+       11089125,
+       11533834,
+       11844458
+      ],
+      "generated": [
+       278,
+       19372,
+       29892,
+       322,
+       278,
+       1589,
+       11356,
+       5429,
+       963,
+       393,
+       278,
+       3578,
+       28911,
+       304,
+       14332,
+       1058,
+       274,
+       1965,
+       363,
+       372,
+       29889,
+       3645,
+       393,
+       2462,
+       373,
+       29892,
+       278,
+       7826,
+       16669,
+       278,
+       11359,
+       1269
+      ],
+      "temperature_start_mc": null,
+      "temperature_end_mc": null,
+      "temperature_min_mc": null,
+      "temperature_max_mc": null,
+      "temperature_samples": 0,
+      "cpu_khz_start": null,
+      "cpu_khz_end": null,
+      "cpu_khz_min": null,
+      "cpu_khz_max": null,
+      "cpu_khz_samples": 0,
+      "cancelled": false
+     },
+     {
+      "prefill_ns": 2179390290,
+      "ttft_ns": 2179417917,
+      "token_latencies_ns": [
+       10124458,
+       10294000,
+       10155333,
+       10136083,
+       10134500,
+       10177500,
+       10181708,
+       10693250,
+       10471125,
+       10817750,
+       10136708,
+       10201500,
+       10461791,
+       10739292,
+       10731667,
+       10208042,
+       10471708,
+       10749542,
+       11185167,
+       11372459,
+       11595209,
+       11326333,
+       11428042,
+       11441542,
+       11262042,
+       11540166,
+       11585250,
+       11490125,
+       11675625,
+       11078625,
+       11612417
+      ],
+      "generated": [
+       278,
+       19372,
+       29892,
+       322,
+       278,
+       1589,
+       11356,
+       5429,
+       963,
+       393,
+       278,
+       3578,
+       28911,
+       304,
+       14332,
+       1058,
+       274,
+       1965,
+       363,
+       372,
+       29889,
+       3645,
+       393,
+       2462,
+       373,
+       29892,
+       278,
+       7826,
+       16669,
+       278,
+       11359,
+       1269
+      ],
+      "temperature_start_mc": null,
+      "temperature_end_mc": null,
+      "temperature_min_mc": null,
+      "temperature_max_mc": null,
+      "temperature_samples": 0,
+      "cpu_khz_start": null,
+      "cpu_khz_end": null,
+      "cpu_khz_min": null,
+      "cpu_khz_max": null,
+      "cpu_khz_samples": 0,
+      "cancelled": false
+     },
+     {
+      "prefill_ns": 2048684082,
+      "ttft_ns": 2048715958,
+      "token_latencies_ns": [
+       11672375,
+       11611291,
+       11766708,
+       11155959,
+       11458167,
+       11579959,
+       10818292,
+       11960833,
+       11131667,
+       11512334,
+       11064500,
+       10989458,
+       11469667,
+       11574458,
+       11623750,
+       11029917,
+       10372792,
+       10625958,
+       10148833,
+       10598166,
+       10587458,
+       10129666,
+       11260917,
+       11410459,
+       11457125,
+       11711125,
+       12160375,
+       11962875,
+       11713291,
+       11588333,
+       11653500
+      ],
+      "generated": [
+       278,
+       19372,
+       29892,
+       322,
+       278,
+       1589,
+       11356,
+       5429,
+       963,
+       393,
+       278,
+       3578,
+       28911,
+       304,
+       14332,
+       1058,
+       274,
+       1965,
+       363,
+       372,
+       29889,
+       3645,
+       393,
+       2462,
+       373,
+       29892,
+       278,
+       7826,
+       16669,
+       278,
+       11359,
+       1269
+      ],
+      "temperature_start_mc": null,
+      "temperature_end_mc": null,
+      "temperature_min_mc": null,
+      "temperature_max_mc": null,
+      "temperature_samples": 0,
+      "cpu_khz_start": null,
+      "cpu_khz_end": null,
+      "cpu_khz_min": null,
+      "cpu_khz_max": null,
+      "cpu_khz_samples": 0,
+      "cancelled": false
+     }
+    ],
+    "energy_method": "not-measured",
+    "energy_boundary": null,
+    "energy_joules": null,
+    "evidence": "host-development",
+    "failure": null,
+    "provenance": {
+     "git_revision": {
+      "status": "measured",
+      "value": "28cf1994f19568df36984fea980595d988532fab"
+     },
+     "source_tree_hash": {
+      "status": "measured",
+      "value": "412ae71cc8cd0b716d61c0fa7dd616431f07f101"
+     },
+     "source_tree_dirty": {
+      "status": "measured",
+      "value": false
+     },
+     "build_profile": {
+      "status": "measured",
+      "value": "release"
+     },
+     "build_features": {
+      "status": "measured",
+      "value": []
+     },
+     "build_target": {
+      "status": "measured",
+      "value": "aarch64-apple-darwin"
+     },
+     "rustc_version": {
+      "status": "measured",
+      "value": "rustc 1.94.1 (e408947bf 2026-03-25)"
+     },
+     "model_sha256": {
+      "status": "measured",
+      "value": "c835c7830779bcfdfeaecd7eb9e8bc19dbd1ab1dfa603e536131ad19a29c9b01"
+     },
+     "prompt_sha256": {
+      "status": "measured",
+      "value": "69e4c9ac656666b5550346afa2b07f3e94a851e050d2b594a5262ac8006231f1"
+     },
+     "binary_sha256": {
+      "status": "measured",
+      "value": "9dcad58bd05a41c043864592776e0da6019504f493c5f612344120a62da4d4f4"
+     },
+     "boot_image_sha256": {
+      "status": "unavailable",
+      "reason": "boot_image_sha256 (set BMLLM_BOOT_IMAGE_SHA256 or fill at runtime) is missing or not a 64-hex SHA-256 digest"
+     },
+     "campaign_id": {
+      "status": "unavailable",
+      "reason": "campaign ID was not set by the benchmark caller"
+     },
+     "cpu_topology": {
+      "status": "measured",
+      "value": [
+       {
+        "cpu": 0,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 1,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 2,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 3,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 4,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 5,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 6,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 7,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 8,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       },
+       {
+        "cpu": 9,
+        "mpidr": null,
+        "cluster": null,
+        "part": null,
+        "max_khz": null
+       }
+      ]
+     },
+     "worker_affinity": {
+      "status": "unavailable",
+      "reason": "caller did not provide worker affinity"
+     },
+     "frequency_observations": {
+      "status": "unavailable",
+      "reason": "no CPU frequency samples were recorded during the measured runs"
+     },
+     "thermal_observations": {
+      "status": "unavailable",
+      "reason": "no thermal sensor readings were recorded during the measured runs"
+     },
+     "evidence_classification": {
+      "status": "measured",
+      "value": "host-development"
+     },
+     "environment_class": {
+      "status": "measured",
+      "value": "host_development"
+     },
+     "model_fingerprint": {
+      "status": "measured",
+      "value": "c835c7830779bcfdfeaecd7eb9e8bc19dbd1ab1dfa603e536131ad19a29c9b01"
+     },
+     "prompt_token_ids": {
+      "status": "measured",
+      "value": "69e4c9ac656666b5550346afa2b07f3e94a851e050d2b594a5262ac8006231f1"
+     },
+     "context_len": {
+      "status": "measured",
+      "value": 576
+     },
+     "workers": {
+      "status": "measured",
+      "value": 4
+     },
+     "backend": {
+      "status": "measured",
+      "value": "aarch64-neon-dotprod-fp16"
+     },
+     "backend_fallback": {
+      "status": "measured",
+      "value": false
+     },
+     "weight_layout": {
+      "status": "measured",
+      "value": "q4_0"
+     },
+     "cpu_affinity": {
+      "status": "unavailable",
+      "reason": "cores are set for the whole process if at all (--affinity); this record does not say"
+     },
+     "thermal_sensor": {
+      "status": "unavailable",
+      "reason": "hosted bench RunEnv has no thermal sensor configured (thermal: None)"
+     },
+     "thermal_boundary": {
+      "status": "unavailable",
+      "reason": "no thermal sensor is sampled by the hosted bench path"
+     }
+    },
+    "workload": null,
+    "kv_type": "f32",
+    "prefill_batch": 64,
+    "prefill_workers": 4,
+    "decode_workers": 4
+   }
+  }
+ ]
+}

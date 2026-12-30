@@ -7,7 +7,8 @@ Start with the [quick start](QUICKSTART.md) to generate a reply on a computer. A
 | Run a model | [Choose weights](../models/README.md) | [Inference](inference.md) · [Android](android.md) |
 | Try a freestanding kernel | [QEMU and host builds](QUICKSTART.md) | [Kernel](kernel.md) · [Chat interface](tui.md) |
 | Boot a POCO F3 | [Hardware evidence](PORTING.md) | [Recovery](RECOVERY.md) · [RAM-only deployment](deployment.md) |
-| Use the phone as a server | [API setup](phase36/OPENAI-API.md) | [Distribute work](DISTRIBUTED.md) |
+| Hold long conversations in little memory | [Context memory](CONTEXT-MEMORY.md) | [Benchmarks](CONTEXT-BENCHMARKS.md) · [Saved sessions](SESSION-PERSISTENCE.md) |
+| Use the phone as a server | [API setup](API.md) | [Distribute work](DISTRIBUTED.md) |
 | Build a Tap app | [Builder](phase38/README.md) | [Original programs](phase39/README.md) · [Evaluation](phase54/README.md) |
 | Compare backends | [Performance guide](PERFORMANCE.md) | [Methodology](benchmarking-methodology.md) · [Thermal guard](thermal.md) |
 | Trace inference | [Architecture](ARCHITECTURE.md) | [Compute kernels](kernels.md) · [Platform contracts](M3B2-BOOT-CONTRACT.md) |

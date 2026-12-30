@@ -157,4 +157,75 @@ object NativeBridge {
 
     @JvmStatic
     external fun nativeCancelBenchmark()
+
+    /** The Context Manager panel as JSON; [session] 0 when there is none. */
+    @JvmStatic
+    external fun nativeContextPanel(
+        model: Long,
+        session: Long,
+        contextLen: Int,
+        backend: String,
+        choice: String,
+        filesDir: String,
+        experimental: Boolean,
+        consent: Boolean,
+        freeStorage: Long,
+    ): String
+
+    /** With an empty [choice] this is [nativeCreateSession]. */
+    @JvmStatic
+    external fun nativeOpenContextSession(
+        model: Long,
+        contextLen: Int,
+        workers: Int,
+        backend: String,
+        choice: String,
+        filesDir: String,
+        experimental: Boolean,
+        consent: Boolean,
+        freeStorage: Long,
+    ): Long
+
+    /** Switches and replays the history; on failure the session is unchanged. */
+    @JvmStatic
+    external fun nativeApplyContext(
+        session: Long,
+        contextLen: Int,
+        choice: String,
+        filesDir: String,
+        experimental: Boolean,
+        consent: Boolean,
+        freeStorage: Long,
+    ): String
+
+    @JvmStatic
+    external fun nativeForgetContext(session: Long)
+
+    /** With [onlyIfDue], an automatic checkpoint that is due, else "". */
+    @JvmStatic
+    external fun nativeSaveSession(
+        session: Long,
+        chat: String,
+        filesDir: String,
+        consent: Boolean,
+        onlyIfDue: Boolean,
+    ): String
+
+    /** Replaces the session by a saved one; on failure it is unchanged. */
+    @JvmStatic
+    external fun nativeRestoreSession(
+        session: Long,
+        id: String,
+        filesDir: String,
+        experimental: Boolean,
+        consent: Boolean,
+        freeStorage: Long,
+    ): String
+
+    @JvmStatic
+    external fun nativeListSessions(filesDir: String): String
+
+    /** An empty [id] deletes all. */
+    @JvmStatic
+    external fun nativeDeleteSession(filesDir: String, id: String)
 }

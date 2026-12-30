@@ -24,6 +24,7 @@ touch-transform = { path = "../touch-transform" }
 platform-api.workspace = true
 benchmark.workspace = true
 compute.workspace = true
+context-memory.workspace = true
 backend-api.workspace = true
 model-format.workspace = true
 tokenizer.workspace = true

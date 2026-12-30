@@ -58,7 +58,48 @@ interface NativeEngine {
     fun setTemplateHistory(session: Long, enabled: Boolean)
     fun reset(session: Long)
     fun metrics(session: Long): String
+
+    fun openContextSession(
+        model: Long,
+        contextLen: Int,
+        workers: Int,
+        backend: String,
+        options: ContextOptions,
+    ): Long = throw UnsupportedOperationException("context choices are not supported")
+
+    fun applyContext(session: Long, contextLen: Int, options: ContextOptions): String =
+        throw UnsupportedOperationException("context choices are not supported")
+
+    fun forgetContext(session: Long) = reset(session)
+
+    fun saveSession(session: Long, chat: String, options: ContextOptions, onlyIfDue: Boolean): String =
+        throw UnsupportedOperationException("saved sessions are not supported")
+
+    fun restoreSession(session: Long, id: String, options: ContextOptions): String =
+        throw UnsupportedOperationException("saved sessions are not supported")
+
+    fun listSessions(filesDir: String): String = "[]"
+
+    fun deleteSession(filesDir: String, id: String): Unit =
+        throw UnsupportedOperationException("saved sessions are not supported")
+
+    fun contextPanel(
+        model: Long,
+        session: Long,
+        contextLen: Int,
+        backend: String,
+        options: ContextOptions,
+    ): String = throw UnsupportedOperationException("context choices are not supported")
 }
+
+/** What the app knows of a context choice; no choice leaves sessions as they were. */
+data class ContextOptions(
+    val choice: String = "",
+    val filesDir: String = "",
+    val experimental: Boolean = false,
+    val consent: Boolean = false,
+    val freeStorage: Long = 0L,
+)
 
 private const val DESTROY_RECANCEL_NS = 50_000_000L
 
@@ -163,6 +204,83 @@ object JniNativeEngine : NativeEngine {
     override fun reset(session: Long) = NativeBridge.nativeReset(session)
 
     override fun metrics(session: Long): String = NativeBridge.nativeMetrics(session)
+
+    override fun openContextSession(
+        model: Long,
+        contextLen: Int,
+        workers: Int,
+        backend: String,
+        options: ContextOptions,
+    ): Long = NativeBridge.nativeOpenContextSession(
+        model,
+        contextLen,
+        workers,
+        backend,
+        options.choice,
+        options.filesDir,
+        options.experimental,
+        options.consent,
+        options.freeStorage,
+    )
+
+    override fun applyContext(session: Long, contextLen: Int, options: ContextOptions): String =
+        NativeBridge.nativeApplyContext(
+            session,
+            contextLen,
+            options.choice,
+            options.filesDir,
+            options.experimental,
+            options.consent,
+            options.freeStorage,
+        )
+
+    override fun forgetContext(session: Long) = NativeBridge.nativeForgetContext(session)
+
+    override fun saveSession(
+        session: Long,
+        chat: String,
+        options: ContextOptions,
+        onlyIfDue: Boolean,
+    ): String = NativeBridge.nativeSaveSession(
+        session,
+        chat,
+        options.filesDir,
+        options.consent,
+        onlyIfDue,
+    )
+
+    override fun restoreSession(session: Long, id: String, options: ContextOptions): String =
+        NativeBridge.nativeRestoreSession(
+            session,
+            id,
+            options.filesDir,
+            options.experimental,
+            options.consent,
+            options.freeStorage,
+        )
+
+    override fun listSessions(filesDir: String): String = NativeBridge.nativeListSessions(filesDir)
+
+    override fun deleteSession(filesDir: String, id: String) =
+        NativeBridge.nativeDeleteSession(filesDir, id)
+
+    override fun contextPanel(
+        model: Long,
+        session: Long,
+        contextLen: Int,
+        backend: String,
+        options: ContextOptions,
+    ): String = NativeBridge.nativeContextPanel(
+        model,
+        session,
+        contextLen,
+        backend,
+        options.choice,
+        options.filesDir,
+        options.experimental,
+        options.consent,
+        options.freeStorage,
+    )
 }
 
 data class SessionParams(
@@ -226,6 +344,8 @@ class SessionManager @JvmOverloads constructor(
     private val stopResendDelay: (Long) -> Unit = { Thread.sleep(it) },
     /** Test-only seam invoked after cancel() captures its turn, before delivery. */
     private val afterCancelCapture: (() -> Unit)? = null,
+    /** The stored context choice, read when a session is opened. */
+    private val contextOptions: () -> ContextOptions = { ContextOptions() },
 ) {
     private val stateLock = ReentrantLock()
     private val generationCondition: Condition = stateLock.newCondition()
@@ -309,7 +429,12 @@ class SessionManager @JvmOverloads constructor(
     }
 
     private fun createSessionChecked(model: Long, params: SessionParams): Long {
-        val handle = native.createSession(model, params.contextLen, params.workers, params.backend)
+        val options = contextOptions()
+        val handle = if (options.choice.isEmpty()) {
+            native.createSession(model, params.contextLen, params.workers, params.backend)
+        } else {
+            native.openContextSession(model, params.contextLen, params.workers, params.backend, options)
+        }
         if (handle == 0L) {
             throw IllegalStateException("nativeCreateSession returned a null handle")
         }
@@ -975,6 +1100,111 @@ class SessionManager @JvmOverloads constructor(
             handleLock.readLock().unlock()
         }
     }
+
+    /**
+     * The panel for [options]; its choice may differ from what runs. Null
+     * without a model, or while a reply is being written.
+     */
+    fun contextPanel(options: ContextOptions, contextLen: Int): String? {
+        stateLock.lock()
+        try {
+            if (destroyed || generatingActive) return null
+            handleLock.readLock().lock()
+            try {
+                if (modelHandle == 0L) return null
+                return native.contextPanel(
+                    modelHandle,
+                    sessionHandle,
+                    sessionConfig?.contextLen ?: contextLen,
+                    modelBackend ?: "",
+                    options,
+                )
+            } finally {
+                handleLock.readLock().unlock()
+            }
+        } finally {
+            stateLock.unlock()
+        }
+    }
+
+    /**
+     * Switches the session to [options] and replays the history. Returns the
+     * native summary, or null when there is no session yet. A failure leaves
+     * the session as it was.
+     */
+    fun applyContext(options: ContextOptions, contextLen: Int): String? {
+        stateLock.lock()
+        try {
+            if (destroyed) throw IllegalStateException("session manager destroyed")
+            if (generatingActive) throw IllegalStateException("cannot switch while generating")
+            handleLock.writeLock().lock()
+            try {
+                val sh = sessionHandle
+                if (sh == 0L) return null
+                val result = native.applyContext(sh, sessionConfig?.contextLen ?: contextLen, options)
+                runtimeBackend = backendFromStats(native.stats(sh), runtimeBackend)
+                publishSnapshot()
+                return result
+            } finally {
+                handleLock.writeLock().unlock()
+            }
+        } finally {
+            stateLock.unlock()
+        }
+    }
+
+    /** Forgets the conversation: history, records and page files. */
+    fun forgetContext(): String? {
+        stateLock.lock()
+        try {
+            if (destroyed) throw IllegalStateException("session manager destroyed")
+            if (generatingActive) throw IllegalStateException("cannot forget while generating")
+            handleLock.writeLock().lock()
+            try {
+                val sh = sessionHandle
+                if (sh == 0L) return null
+                native.forgetContext(sh)
+                return native.stats(sh)
+            } finally {
+                handleLock.writeLock().unlock()
+            }
+        } finally {
+            stateLock.unlock()
+        }
+    }
+
+    /** Runs [f] on the session between turns; null when there is none. */
+    private fun <T> idleSession(f: (Long) -> T): T? {
+        stateLock.lock()
+        try {
+            if (destroyed) throw IllegalStateException("session manager destroyed")
+            if (generatingActive) throw IllegalStateException("cannot do that while generating")
+            handleLock.writeLock().lock()
+            try {
+                val sh = sessionHandle
+                return if (sh == 0L) null else f(sh)
+            } finally {
+                handleLock.writeLock().unlock()
+            }
+        } finally {
+            stateLock.unlock()
+        }
+    }
+
+    fun saveSession(chat: String, options: ContextOptions, onlyIfDue: Boolean): String? =
+        idleSession { native.saveSession(it, chat, options, onlyIfDue) }
+
+    fun restoreSession(id: String, options: ContextOptions): String? = idleSession {
+        val result = native.restoreSession(it, id, options)
+        runtimeBackend = backendFromStats(native.stats(it), runtimeBackend)
+        publishSnapshot()
+        result
+    }
+
+    /** Stored sessions need no handle: they can be seen and deleted without a model. */
+    fun listSessions(filesDir: String): String = native.listSessions(filesDir)
+
+    fun deleteSession(filesDir: String, id: String) = native.deleteSession(filesDir, id)
 
     /** Low-memory callbacks never touch handles; the OS reclaims a killed process. */
     fun onLowMemory() = Unit

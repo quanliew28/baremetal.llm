@@ -18,6 +18,7 @@ use crate::infer::{
 };
 use crate::ALLOC;
 use backend_aarch64::Aarch64;
+use compute::kv::KvCodec;
 use compute::Backend;
 use inference_core::chat::{
     detect_qwen35, end_turn_suffix, qwen35_close_reasoning_tokens, qwen35_end_turn_suffix,
@@ -25,11 +26,17 @@ use inference_core::chat::{
     ChatTemplate, ThinkPart, ThinkSplit, ThinkingHistory,
 };
 use inference_core::conversation::{Conversation, Recovery};
-use inference_core::{InferenceError, Model, SamplerConfig, Session, SessionOptions};
+use inference_core::managed::{ContextHost, OpenError};
+use inference_core::{InferenceError, KvType, Model, SamplerConfig, Session, SessionOptions};
 use model_format::{Gguf, Limits, MetaValue, ModelArch};
 use platform_api::{Clock, Console, WorkerPool};
 use telemetry::Profiler;
 use tokenizer::{Tokenizer, Utf8Stream};
+use tui::context_memory::caps::HostFacts;
+use tui::context_memory::config::{ContextConfig, ContextPreset};
+use tui::context_memory::page::PageIdentity;
+use tui::context_memory::policy::{self, AutoFacts, AutoState};
+use tui::context_memory::switch::HistoryFacts;
 
 const MAX_LINE: usize = 512;
 
@@ -193,6 +200,72 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
     converse(platform, prof, &gguf, &model, &backend, false)
 }
 
+/// The context mode `bmllm.ctxmem=` asks for. Naming an experimental one here is
+/// turning it on.
+pub(crate) fn boot_context(bootargs: Option<&str>) -> ContextPreset {
+    let name = crate::boot_options::context_mode(bootargs.unwrap_or(""));
+    ContextPreset::parse(name).unwrap_or_else(|| {
+        println!("BMLLM: bad bmllm.ctxmem={}: full", name);
+        ContextPreset::FullKv
+    })
+}
+
+/// A session in the context mode `preset`, holding `context_len` tokens. Cold
+/// pages stay in memory: nothing is written anywhere.
+fn context_session<'m, 'a>(
+    model: &'m Model<'a>,
+    opts: SessionOptions,
+    batch: usize,
+    preset: ContextPreset,
+    largest_free_block: u64,
+) -> Result<Session<'m, 'a>, OpenError> {
+    let mut config = ContextConfig::preset(preset);
+    config.params.requested_tokens = opts.context_len as u64;
+    config.params.resident_budget = opts.max_bytes;
+    let facts = HostFacts {
+        free_ram: largest_free_block,
+        experimental: true,
+        ..HostFacts::default()
+    };
+    if preset == ContextPreset::Auto {
+        let geometry = model.context_geometry(model.weight_bytes());
+        let state = AutoState {
+            current: config,
+            switched_at: 0,
+        };
+        let seen = AutoFacts {
+            host: facts,
+            history: HistoryFacts::default(),
+            hot: false,
+            session_native: match opts.kv_type {
+                KvType::F32 => KvCodec::F32,
+                KvType::F16 => KvCodec::F16,
+                KvType::Q8_0 => KvCodec::Q8 { group: 32 },
+            },
+        };
+        let choice = policy::choose(&state, &seen, &geometry);
+        println!(
+            "BMLLM: CHAT ctxmem auto chose {}: {}",
+            choice.config.preset.name(),
+            choice.reason
+        );
+        config = choice.config;
+    }
+    let host = ContextHost {
+        facts,
+        identity: PageIdentity {
+            session: 1,
+            model: model.weight_bytes(),
+            sequence: 0,
+            rope: 0,
+        },
+        store: None,
+        weights_bytes: model.weight_bytes(),
+    };
+    let (session, _) = Session::open_context(model, opts, batch, &config, host)?;
+    Ok(session)
+}
+
 /// The chat loop over a loaded model; returns false only if it cannot start.
 pub(crate) fn converse(
     platform: &KernelPlatform,
@@ -292,13 +365,34 @@ pub(crate) fn converse(
         );
         return false;
     }
-    let session = match Session::new_with_prefill_batch(model, session_opts, batch) {
+    let mut preset = boot_context(platform.bootargs());
+    if accelerated && preset != ContextPreset::FullKv {
+        println!("BMLLM: CHAT ctxmem needs the CPU: full");
+        preset = ContextPreset::FullKv;
+    }
+    let session = if preset == ContextPreset::FullKv {
+        Session::new_with_prefill_batch(model, session_opts, batch).map_err(OpenError::Session)
+    } else {
+        context_session(model, session_opts, batch, preset, heap.largest_free_block)
+    };
+    let session = match session {
         Ok(s) => s,
         Err(e) => {
-            println!("BMLLM: CHAT FAIL: session {:?}", e);
+            println!(
+                "BMLLM: CHAT FAIL: session bmllm.ctxmem={}: {}",
+                preset.name(),
+                e
+            );
             return false;
         }
     };
+    if let Some(m) = session.context_metrics() {
+        println!(
+            "BMLLM: CHAT bmllm.ctxmem={} resident_bytes={}",
+            preset.name(),
+            m.resident_bytes()
+        );
+    }
     let pool: &dyn WorkerPool = &platform.workers;
     let sampler = SamplerConfig {
         temperature,

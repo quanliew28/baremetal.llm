@@ -58,6 +58,8 @@ pub struct Params {
     pub temperature: Option<f32>,
     /// 0 to 1.
     pub top_p: Option<f32>,
+    /// 0: no limit. Not OpenAI's, but most servers take it.
+    pub top_k: Option<u32>,
     /// At least 1. The caller lowers it to what the model can.
     pub max_tokens: Option<u32>,
     pub stream: bool,
@@ -71,6 +73,7 @@ impl core::fmt::Debug for Params {
         f.debug_struct("Params")
             .field("temperature", &self.temperature)
             .field("top_p", &self.top_p)
+            .field("top_k", &self.top_k)
             .field("max_tokens", &self.max_tokens)
             .field("stream", &self.stream)
             .field("include_usage", &self.include_usage)
@@ -165,8 +168,16 @@ impl ChatRequest {
     }
 }
 
-/// Fields that do not change the answer.
-const IGNORED: [&str; 7] = [
+/// Fields that do not change what is asked: notes for the sender's records,
+/// ways to be faster, and wishes about effort that this model cannot follow.
+const IGNORED: [&str; 14] = [
+    "moderation",
+    "prediction",
+    "prompt_cache_options",
+    "prompt_cache_retention",
+    "reasoning",
+    "reasoning_effort",
+    "verbosity",
     "user",
     "metadata",
     "store",
@@ -199,7 +210,7 @@ fn harmless(name: &str, value: &Value) -> bool {
 }
 
 /// Names an error may give back.
-const REFUSED: [&str; 22] = [
+const REFUSED: [&str; 20] = [
     "n",
     "best_of",
     "frequency_penalty",
@@ -215,13 +226,11 @@ const REFUSED: [&str; 22] = [
     "response_format",
     "modalities",
     "audio",
-    "prediction",
-    "reasoning_effort",
     "web_search_options",
     "suffix",
-    "top_k",
     "min_p",
-    "verbosity",
+    "repeat_penalty",
+    "repetition_penalty",
 ];
 
 fn other_field(name: &str, value: &Value) -> Result<(), ApiError> {
@@ -311,6 +320,20 @@ fn common(params: &mut Params, name: &str, value: &mut Value) -> Result<bool, Ap
     match name {
         "temperature" => params.temperature = within(value, 2.0, "temperature")?,
         "top_p" => params.top_p = within(value, 1.0, "top_p")?,
+        "top_k" => {
+            params.top_k = match *value {
+                Value::Null => None,
+                // -1 is how some programs say "no limit".
+                Value::Int(-1) => Some(0),
+                Value::Int(n) if n >= 0 => Some(u32::try_from(n).unwrap_or(0)),
+                _ => {
+                    return Err(ApiError::invalid(
+                        "A whole number is needed.",
+                        Some("top_k"),
+                    ))
+                }
+            }
+        }
         "stream" => params.stream = flag(value, "stream")?,
         "stop" => params.stop = stops(core::mem::replace(value, Value::Null))?,
         "seed" => {
@@ -447,6 +470,19 @@ fn message(value: Value) -> Result<Parsed, ApiError> {
     Ok((Message { role, content }, calls, id))
 }
 
+/// Puts messages of one speaker in a row together, a blank line between them:
+/// the templates let user and assistant take turns.
+fn join(messages: &mut Vec<Message>) {
+    messages.dedup_by(|next, before| {
+        let same = next.role == before.role && next.role != Role::System;
+        if same {
+            before.content.push_str("\n\n");
+            before.content.push_str(&next.content);
+        }
+        same
+    });
+}
+
 /// The body of `POST /v1/chat/completions`.
 pub fn chat(body: &[u8]) -> Result<ChatRequest, ApiError> {
     let (mut model, mut messages) = (None, Vec::new());
@@ -490,6 +526,9 @@ pub fn chat(body: &[u8]) -> Result<ChatRequest, ApiError> {
     }
     if messages.is_empty() {
         return Err(ApiError::invalid("Messages are needed.", Some("messages")));
+    }
+    if used.plain() {
+        join(&mut messages);
     }
     used.choice = tools::choice(&choice, &used.tools)?;
     // Without tools it changes nothing, whatever it is.

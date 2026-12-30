@@ -1,0 +1,2 @@
+mode,workload,form,length,seed,refused,native_context,logical_tokens,attention_slots,prefill_tok_s,decode_tok_s,ttft_ms,p50_ms,p95_ms,p99_ms,resident_bytes,storage_bytes,traffic_bytes_per_token,peak_heap_bytes,page_hit_rate,dropped_tokens,right,asked,nll,max_logit_diff,mean_logit_diff
+paged,needles,cloze,16384,0,refused: axis=attention reason: dense attention cannot pass the trained context; remedy: request fewer tokens or use sparse or sliding attention,8192,0,0,,,,,,,0,,,,,0,0,0,,,

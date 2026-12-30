@@ -41,7 +41,7 @@ dialog::backdrop { background:rgb(0 0 0 / .45) }
 dialog p { margin:.25rem 0 1rem }
 dialog form { display:flex; gap:.5rem }
 dialog input { flex:1; min-width:0; letter-spacing:.2em; font-variant-numeric:tabular-nums; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:.4rem .6rem }
-#files[aria-current=true] { background:var(--line) }
+#files[aria-current=true], #set[aria-current=true] { background:var(--line) }
 #disk header { flex-wrap:wrap }
 #crumbs { display:flex; flex-wrap:wrap; align-items:center; gap:.15rem; min-width:0; overflow-wrap:anywhere }
 #crumbs button { border:0; padding:.2rem .4rem }
@@ -62,6 +62,27 @@ dialog input.plain { letter-spacing:normal }
 dialog form.lines { flex-direction:column }
 dialog form.lines input { width:100% }
 #net progress { width:8rem; accent-color:var(--accent) }
+#settings header { flex-wrap:wrap }
+#setstate { color:var(--dim); font-size:.875rem; margin-left:auto }
+#setwhy { color:var(--bad); padding-top:.5rem }
+#setwhy:empty { display:none }
+#setwhy.good { color:var(--dim) }
+#setlist { flex:1; overflow:auto; padding:0 1rem 1.5rem }
+#setlist fieldset, #setend { max-width:44rem; margin:1.25rem auto 0; padding:0; border:0; min-width:0 }
+#setlist legend { font-weight:600; padding:0 0 .25rem }
+#setend p { color:var(--dim); font-size:.875rem; margin:.25rem 0 .75rem }
+.set { display:grid; grid-template-columns:minmax(0,1fr) 15rem; gap:.1rem 1rem; align-items:center; padding:.55rem 0; border-top:1px solid var(--line) }
+.set small { color:var(--dim); grid-column:1; font-size:.875rem; line-height:1.35 }
+.set small.wrong { color:var(--bad) }
+.set .take { grid-column:2; grid-row:1 / span 2; display:flex; align-items:center; gap:.6rem; justify-content:flex-end }
+.set select, .set input:not([type=checkbox]):not([type=range]) { width:100%; min-width:0; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:.4rem .5rem }
+.set input[type=range] { flex:1; min-width:0; accent-color:var(--accent); height:1.75rem }
+.set input[type=checkbox] { width:1.5rem; height:1.5rem; accent-color:var(--accent) }
+.set output { min-width:2.6rem; text-align:right; font-variant-numeric:tabular-nums }
+.set.edited label { color:var(--accent) }
+html[data-only] aside { display:none }
+html[data-only] body { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr) }
+@media (max-width: 44rem) { .set { grid-template-columns:minmax(0,1fr) } .set .take { grid-column:1; grid-row:auto; justify-content:flex-start } }
 @media (max-width: 44rem) { body { grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr) } #new { white-space:nowrap; flex:none } aside { overflow-x:auto; flex-direction:row; border-right:0; border-bottom:1px solid var(--line); padding:.5rem 1rem } #chats { flex-direction:row; min-width:0 } #chats button { max-width:10rem } #facts { display:none } }
 </style>
 </head>
@@ -73,6 +94,8 @@ dialog form.lines input { width:100% }
   <button id="rename" disabled>Rename chat</button>
   <button id="export" disabled>Export chat</button>
   <button id="api" hidden>API key</button>
+  <button id="ctx">Context</button>
+  <button id="set">Settings</button>
 </aside>
 <main id="talk">
   <header>
@@ -105,6 +128,23 @@ dialog form.lines input { width:100% }
   <div id="list"></div>
   <div id="moves" aria-label="Uploads"></div>
 </main>
+<main id="settings" aria-labelledby="sethead" hidden>
+  <header>
+    <strong id="sethead">Phone settings</strong>
+    <span id="setstate" role="status"></span>
+    <button id="setundo" type="button" disabled>Undo</button>
+    <button id="setapply" type="button" class="main" disabled>Apply</button>
+  </header>
+  <div class="narrow" id="setwhy" role="alert"></div>
+  <form id="setlist">
+    <div id="setgroups"></div>
+    <div id="setend">
+      <p>Settings last through a restart only if the phone's storage is on.</p>
+      <p id="setair" hidden>This page is not encrypted. Use it only on a network you trust, and turn it off on the phone's Wi-Fi page when you are done.</p>
+      <button id="reboot" type="button" hidden>Restart the phone</button>
+    </div>
+  </form>
+</main>
 <dialog id="name" aria-labelledby="namehead">
   <strong id="namehead"></strong>
   <p id="namewhy"></p>
@@ -134,9 +174,21 @@ dialog form.lines input { width:100% }
 </dialog>
 <dialog id="apikey" aria-labelledby="apihead">
   <strong id="apihead">API key for other programs</strong>
+  <p id="apiforrow"><label>For <select id="apifor"><option value="">the cable</option><option value=" wifi">Wi-Fi</option></select></label></p>
   <p id="apiwhy"></p>
   <input id="apitext" class="plain" readonly aria-label="The new key" hidden>
+  <p>Base address: <code id="apibase"></code></p>
+  <div id="apikeep" hidden><p>The phone forgets the key when it restarts. To go on using it, add this to the start options. It is a fingerprint, not the key:</p>
+  <input id="apiprint" class="plain" readonly aria-label="Start option that keeps the key"></div>
   <p><button id="apinew" type="button">Make a new key</button> <button id="apioff" type="button">Revoke</button></p>
+  <form method="dialog"><button class="main">Close</button></form>
+</dialog>
+<dialog id="context" aria-labelledby="ctxhead">
+  <strong id="ctxhead">Context memory</strong>
+  <div id="ctxfacts"></div>
+  <p><label>Technology <select id="ctxpreset"></select></label></p>
+  <p id="ctxwhy" role="status"></p>
+  <p><button id="ctxapply" type="button">Switch</button></p>
   <form method="dialog"><button class="main">Close</button></form>
 </dialog>
 <script>
@@ -145,6 +197,8 @@ const $ = id => document.getElementById(id);
 const wait = ms => new Promise(done => setTimeout(done, ms));
 let code = sessionStorage.getItem('code') || '';
 let chat = { v: '0', have: 0, keep: '0' };   // where the phone's news goes on
+const only = document.documentElement.dataset.only === 'settings';   // the page as Wi-Fi has it
+const codeAt = "It is on the phone's " + (only ? 'Wi-Fi' : 'System') + ' page.';
 let busy = false, loading = '', running = false;
 let played = null, replied = false;   // the sound last played, by its number
 let shot = null;   // what goes with the next message: a canvas, or samples
@@ -163,7 +217,7 @@ async function call(path, body) {
 
 function askCode(why) {
   running = false;
-  $('askwhy').textContent = why || "It is on the phone's System page.";
+  $('askwhy').textContent = why || codeAt;
   if (!$('ask').open) { $('code').value = ''; $('ask').showModal(); }
 }
 
@@ -257,10 +311,11 @@ function lists() {
 
 async function start() {
   if (running) return;
+  if (only) return view('settings');
   running = true;
   chat = { v: '0', have: 0, keep: '0' };
   let lost = false;
-  act((async () => { $('api').hidden = !(await call('key')).allowed; })());
+  act(apiButton());
   await lists();
   while (running) {
     try {
@@ -462,11 +517,16 @@ function fileAct(work) {
   return work().catch(e => { if (e !== 'code') $('fileError').textContent = why(e); });
 }
 
-function view(files) {
+// true: the files; 'settings'; else the chat.
+function view(which) {
+  const files = which === true, set = which === 'settings';
   $('disk').hidden = !files;
-  $('talk').hidden = files;
+  $('settings').hidden = !set;
+  $('talk').hidden = files || set;
   $('files').setAttribute('aria-current', files);
+  $('set').setAttribute('aria-current', set);
   if (files) { fileAct(refresh); fileAct(() => net()); }
+  if (set) settingsFollow();
 }
 
 function crumbs() {
@@ -936,17 +996,228 @@ addEventListener('beforeunload', e => { if (sending || moving.length) e.preventD
 
 // A key for the OpenAI-compatible API. The phone keeps only its hash, so it is
 // shown here once and gone when the dialog closes.
-function apiShows(made, key) {
+let apis = {};
+function apiShows(key, print) {
+  const air = $('apifor').value !== '', of = air ? apis.wifi : apis;
+  $('apiforrow').hidden = !apis.wifi;
+  $('apibase').textContent = air ? (of.address ? 'http://' + of.address + '/v1' : 'none until the phone is on a Wi-Fi network') : location.origin + '/v1';
+  $('apikeep').hidden = !print;
+  $('apiprint').value = print ? (air ? 'bmllm.api_wifi_key=' : 'bmllm.api_key=') + print : '';
   $('apitext').hidden = !key;
   $('apitext').value = key || '';
-  $('apioff').disabled = !made;
-  $('apiwhy').textContent = key ? 'Copy it now: it is not shown again. It goes over the cable unencrypted.'
-    : made ? 'A key is in use. A new one replaces it.' : 'No key: no program can use the model.';
+  $('apinew').disabled = !air && !of.allowed;
+  $('apioff').disabled = !of.made;
+  $('apiwhy').textContent = (key ? 'Copy it now: it is not shown again. '
+    : of.made ? 'A key is in use. A new one replaces it. ' : 'No key: no program can use the model. ')
+    + (air ? 'Wi-Fi is not encrypted: others on the network could read the key and the chats.' + (of.allowed ? '' : ' Turn it on at the phone: SYSTEM, Wi-Fi.')
+      : of.allowed ? 'It goes over the cable unencrypted.' : 'It is off: turn it on under Settings, Other programs.');
 }
-$('api').onclick = () => act((async () => { apiShows((await call('key')).made); $('apikey').showModal(); })());
-$('apinew').onclick = () => act((async () => { apiShows(true, (await call('key', 'new')).key); $('apitext').select(); })());
-$('apioff').onclick = () => act((async () => apiShows((await call('key', 'revoke')).made))());
-$('apikey').onclose = () => apiShows(false);
+async function apiButton() { if (!only) { apis = await call('key'); $('api').hidden = !apis.allowed && !apis.wifi; } }
+$('api').onclick = () => act((async () => { await apiButton(); apiShows(); $('apikey').showModal(); })());
+$('apifor').onchange = () => apiShows();
+$('apinew').onclick = () => act((async () => { const k = await call('key', 'new' + $('apifor').value); await apiButton(); apiShows(k.key, k.sha256); $('apitext').select(); })());
+$('apioff').onclick = () => act((async () => { apis = await call('key', 'revoke' + $('apifor').value); apiShows(); })());
+$('apikey').onclose = () => apiShows();
+
+// The context panel of the phone: read from its status, changed where it can.
+let panel = null;
+function contextShows(p) {
+  panel = p;
+  const o = p && p.overview;
+  $('ctxfacts').textContent = '';
+  $('ctxpreset').textContent = '';
+  $('ctxpreset').disabled = $('ctxapply').disabled = !p;
+  $('ctxwhy').textContent = p ? '' : 'This phone does not report its context memory.';
+  if (!p) return;
+  for (const [name, value] of [['Running', o.technology], ['Native context limit', o.native_context],
+    ['Requested length', o.requested_tokens], ['History in tokens', o.logical_tokens],
+    ['Attention slots', o.attention_slots], ['Resident bytes', o.resident_bytes]]) {
+    $('ctxfacts').append(make('div', name + ': ' + value));
+  }
+  for (const c of p.cards) {
+    $('ctxpreset').append(make('option', c.preset + (c.experimental ? ' (experimental)' : ''),
+      { value: c.preset, selected: c.preset === o.technology }));
+  }
+  contextPicked();
+}
+function contextPicked() {
+  const c = panel.cards.find(x => x.preset === $('ctxpreset').value);
+  const r = c.refusal;
+  $('ctxwhy').textContent = c.explanation + ' ' + c.trade_off + (r ? ' Unavailable: ' + r.reason + '; ' + r.remedy + '.' : '');
+  $('ctxapply').disabled = !!r || c.preset === panel.overview.technology;
+}
+$('ctxpreset').onchange = contextPicked;
+$('ctx').onclick = () => act((async () => { contextShows((await call('health')).context || null); $('context').showModal(); })());
+$('ctxapply').onclick = () => {
+  if (!confirm('Switching replays the whole history. If it fails, the session stays as it is. Switch?')) return;
+  call('context', 'preset=' + $('ctxpreset').value)
+    .then(d => contextShows(d.context))
+    .catch(e => { if (e !== 'code') $('ctxwhy').textContent = why(e); });
+};
+
+// The phone's settings: what it last said, and what was changed here since.
+const edits = new Map(), rows = new Map();
+let shape = '', known = [], locked = null, applying = false, following = 0;
+
+function settingRow(s) {
+  const row = make('div', '', { className: 'set' });
+  const id = 'set-' + s.id, take = make('div', '', { className: 'take' });
+  const label = make('label', s.name, { htmlFor: id });
+  const help = make('small', '', { id: id + '-help' });
+  let input, read, write;
+  if (s.kind === 'switch') {
+    input = make('input', '', { type: 'checkbox' });
+    read = () => input.checked ? 'on' : 'off';
+    write = v => { input.checked = v === 'on'; };
+  } else if (s.kind === 'choice') {
+    input = make('select');
+    input.append(...s.options.map(([value, name]) => new Option(name, value)));
+    read = () => input.value;
+    write = v => { input.value = v; };
+  } else if (s.kind === 'range') {
+    const places = (s.step.split('.')[1] || '').length;
+    const shown = make('output', '', { htmlFor: id });
+    input = make('input', '', { type: 'range', min: s.min, max: s.max, step: s.step });
+    read = () => Number(input.value).toFixed(places);
+    write = v => { input.value = v; shown.textContent = v; };
+    input.addEventListener('input', () => { shown.textContent = read(); });
+    take.append(shown);
+  } else {
+    input = make('input', '', { type: 'text', inputMode: 'numeric', autocomplete: 'off', maxLength: 20 });
+    read = () => input.value.trim();
+    write = v => { input.value = v; };
+  }
+  input.id = id;
+  input.disabled = !!s.why;
+  input.setAttribute('aria-describedby', help.id);
+  take.prepend(input);
+  row.append(label, take, help);
+  const tell = wrong => {
+    help.textContent = wrong || s.why || s.help;
+    help.className = wrong ? 'wrong' : '';
+    wrong ? input.setAttribute('aria-invalid', 'true') : input.removeAttribute('aria-invalid');
+  };
+  tell('');
+  input.addEventListener('input', () => {
+    const now = known.find(x => x.id === s.id).value;
+    read() === now ? edits.delete(s.id) : edits.set(s.id, read());
+    tell('');
+    settingsLabel();
+  });
+  rows.set(s.id, { row, input, write, tell });
+  return row;
+}
+
+function settingsLabel() {
+  for (const [id, r] of rows) r.row.classList.toggle('edited', edits.has(id));
+  const n = edits.size;
+  $('setapply').textContent = n ? 'Apply ' + n + (n === 1 ? ' change' : ' changes') : 'Apply';
+  $('setapply').disabled = !n || !!locked || applying;
+  $('setundo').disabled = !n || applying;
+  $('setstate').textContent = applying ? 'Applying…' : locked || '';
+}
+
+function settingsShow(data) {
+  known = data.settings;
+  locked = data.locked;
+  // The rows are made anew only if they differ in more than their values: a
+  // list that is open or a field with the focus stays as it is.
+  const now = JSON.stringify(known.map(s => ({ ...s, value: 0 })));
+  if (now !== shape) {
+    shape = now;
+    rows.clear();
+    const groups = new Map();
+    for (const s of known) {
+      if (!groups.has(s.group)) groups.set(s.group, make('fieldset'));
+      if (!groups.get(s.group).firstChild) groups.get(s.group).append(make('legend', s.group));
+      groups.get(s.group).append(settingRow(s));
+    }
+    $('setgroups').replaceChildren(...groups.values());
+  }
+  for (const s of known) {
+    if (edits.get(s.id) === s.value) edits.delete(s.id);
+    rows.get(s.id).write(edits.has(s.id) ? edits.get(s.id) : s.value);
+  }
+  $('reboot').hidden = only || !data.reboot;
+  settingsLabel();
+}
+
+function settingsSay(text, good) { $('setwhy').textContent = text; $('setwhy').className = 'narrow' + (good ? ' good' : ''); }
+
+// In step with the phone's own screen while the page is open.
+async function settingsFollow() {
+  const mine = ++following;
+  $('setair').hidden = !only;
+  let lost = false;
+  while (mine === following && !$('settings').hidden) {
+    if (!applying && !document.hidden) {
+      try {
+        const data = await call('settings');
+        // An answer from before a change must not undo it on the page.
+        if (!applying && mine === following) {
+          settingsShow(data);
+          if (lost) settingsSay('');
+          lost = false;
+        }
+      } catch (e) {
+        if (e === 'code') return;
+        lost = true;
+        settingsSay(why(e) + ' Trying again…');
+      }
+    }
+    await wait(2000);
+  }
+}
+
+async function settingsApply() {
+  const pausing = known.filter(s => s.pauses && edits.has(s.id)).map(s => s.name.toLowerCase());
+  if (pausing.length && !confirm('Changing the ' + pausing.join(' and the ') + ' can pause the phone for a moment. Apply?')) return;
+  applying = true;
+  settingsLabel();
+  settingsSay('');
+  rows.forEach(r => r.tell(''));
+  try {
+    const body = [...edits].map(([id, value]) => id + '=' + value).join('\n');
+    const r = await fetch('/api/settings', { method: 'POST', body, headers: { 'X-Code': code }, cache: 'no-store' });
+    if (r.status === 401 || r.status === 429) { following++; askCode(r.status === 429 ? 'Too many wrong codes. Wait a minute.' : 'That code is not right.'); return; }
+    const data = await r.json();
+    if (r.ok) {
+      edits.clear();
+      settingsShow(data);
+      settingsSay('Applied.', true);
+      act(apiButton());
+    } else {
+      settingsSay(data.error || 'The phone refused that.');
+      let first;
+      for (const [id, reason] of Object.entries(data.errors || {})) {
+        const row = rows.get(id);
+        if (row) { row.tell(reason); first = first || row.input; } else settingsSay($('setwhy').textContent + ' ' + reason);
+      }
+      if (first) first.focus();
+    }
+  } catch (e) {
+    settingsSay('The phone cannot be reached. It is not known whether the settings were changed.');
+  } finally {
+    applying = false;
+    settingsLabel();
+  }
+}
+
+$('set').onclick = () => view('settings');
+$('setapply').onclick = settingsApply;
+$('setlist').onsubmit = e => { e.preventDefault(); if (!$('setapply').disabled) settingsApply(); };
+$('setundo').onclick = () => {
+  edits.clear();
+  settingsSay('');
+  for (const s of known) { rows.get(s.id).write(s.value); rows.get(s.id).tell(''); }
+  settingsLabel();
+};
+$('reboot').onclick = () => {
+  if (!confirm('Restart the phone? This ends the bare-metal session: the phone was started from memory, so it comes back in Android. Chats and settings that are not on its storage are lost.')) return;
+  call('reboot', '').then(() => { following++; running = false; settingsSay('The phone is restarting. It comes back in Android.', true); $('setapply').disabled = true; })
+    .catch(e => { if (e !== 'code') settingsSay(why(e)); });
+};
+if (only) { document.title = 'Phone settings'; $('askwhy').textContent = codeAt; $('talk').hidden = true; $('settings').hidden = false; }
 
 code ? start() : askCode();
 </script>

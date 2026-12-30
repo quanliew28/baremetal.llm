@@ -44,7 +44,8 @@ change of address, gateway, name servers, link or lease clears it.
 
 | What | Limit |
 | --- | --- |
-| Connections out | 4, each two 16 KiB buffers, made at `connect` and freed at the end |
+| Connections out | 4, each two 16 KiB buffers, over Wi-Fi 256 KiB for receiving, made at `connect` and freed at the end |
+| Sent by the other side before it hears back | over the cable 4 frames (`Link::BURST`), over Wi-Fi what the buffer holds |
 | Connect, idle, close | 10 s, 60 s, 10 s |
 | Lookups at once, cached names | 4, 32 |
 | Name servers | 3 |

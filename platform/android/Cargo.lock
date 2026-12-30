@@ -65,6 +65,7 @@ dependencies = [
  "backend-scalar",
  "benchmark",
  "compute",
+ "context-memory",
  "inference-core",
  "jni",
  "mock-accel",
@@ -106,6 +107,19 @@ dependencies = [
 [[package]]
 name = "compute"
 version = "0.1.0"
+
+[[package]]
+name = "context-lab"
+version = "0.1.0"
+
+[[package]]
+name = "context-memory"
+version = "0.1.0"
+dependencies = [
+ "compute",
+ "platform-api",
+ "storage-api",
+]
 
 [[package]]
 name = "exec-graph"
@@ -185,6 +199,7 @@ version = "0.1.0"
 dependencies = [
  "backend-api",
  "compute",
+ "context-memory",
  "exec-graph",
  "model-format",
  "paged-weights",
@@ -283,6 +298,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "openai-api"
+version = "0.1.0"
+dependencies = [
+ "file-share",
+]
+
+[[package]]
 name = "paged-weights"
 version = "0.1.0"
 dependencies = [
@@ -311,12 +333,15 @@ dependencies = [
  "backend-scalar",
  "benchmark",
  "compute",
+ "context-lab",
+ "context-memory",
  "exec-planner",
  "gpu-offload",
  "inference-core",
  "kgsl",
  "model-format",
  "model-store",
+ "openai-api",
  "paged-weights",
  "persist",
  "platform-api",

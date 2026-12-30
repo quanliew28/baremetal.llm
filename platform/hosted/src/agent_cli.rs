@@ -11,6 +11,7 @@ use agent::system::{Facts, Memory, Model as ModelFacts, System};
 use agent::tools::basic::Calculator;
 use backend_aarch64::Aarch64;
 use compute::Backend;
+use context_memory::config::{ContextPreset, FactualMemory, StorageBackend};
 use inference_core::{KvType, Model, SamplerConfig, SessionOptions};
 use model_format::{Gguf, Limits, MetaValue};
 use platform_api::CpuFeatures;
@@ -19,7 +20,12 @@ use tokenizer::Tokenizer;
 use tui::apps::Talk;
 use tui::engine::{CoreEngine, Engine};
 
+use crate::context_lab::Flags;
+
 const USAGE: &str = "usage: bmllm agent MODEL.gguf \"TASK\" [--context N] [--workers N] [--quiet]
+          [--context-mode M] and the other context memory flags of `bmllm chat`
+
+Pages and factual memory stay as they are in the chat: pages in RAM, no records.
 
 Offline. The model may read this computer's figures and calculate; nothing else.";
 
@@ -63,6 +69,26 @@ pub fn engine(path: &str, context: usize, workers: usize) -> Result<CoreEngine<H
         HostClock::new(),
     )
     .map_err(|e| e.message().to_string())
+}
+
+/// The run's conversation on bounded context memory: `--context` is then how
+/// long it may get, not what is allocated.
+fn set_memory(engine: &mut dyn Engine, flags: &Flags, context: usize) -> Result<(), String> {
+    if !flags.active() {
+        return Ok(());
+    }
+    let mode = flags.mode.unwrap_or(ContextPreset::FullKv);
+    let config = flags.config(mode, context as u64)?;
+    if flags.dir.is_some() || config.storage != StorageBackend::Ram {
+        return Err("the agent keeps its pages in RAM; leave out --context-dir".into());
+    }
+    if config.factual != FactualMemory::Disabled {
+        return Err("the agent has no factual memory; use --factual off".into());
+    }
+    engine
+        .set_context(&config, flags.experimental)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// What this computer says of itself without another program's help.
@@ -132,8 +158,13 @@ pub fn run_task(
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut plain = Vec::new();
     let (mut context, mut workers, mut quiet) = (4096, 4, false);
+    let mut flags = Flags::default();
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
+        let mut value = || rest.next().cloned().ok_or(format!("{arg} needs a value"));
+        if flags.flag(arg, &mut value)? {
+            continue;
+        }
         let mut number = |what: &str| -> Result<usize, String> {
             let value = rest.next().and_then(|v| v.parse().ok());
             value
@@ -156,6 +187,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         return Err(USAGE.into());
     };
     let mut engine = engine(path, context, workers)?;
+    set_memory(&mut engine, &flags, context)?;
     let begun = Instant::now();
     let facts = Rc::new(RefCell::new(facts(path, &engine)));
     let mut tools = Registry::new(vec![
@@ -179,6 +211,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
             p.step,
             p.tokens,
             begun.elapsed().as_secs_f32()
+        );
+        let stats = engine.stats();
+        println!(
+            "  context memory: {} tokens, {} KiB",
+            stats.context_used,
+            stats.kv_cache_bytes.unwrap_or(0) / 1024
         );
     }
     match outcome.state {

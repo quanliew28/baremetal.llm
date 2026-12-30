@@ -42,7 +42,7 @@ import org.baremetal.llm.model.AppSettings
 import org.baremetal.llm.model.AppUiState
 import org.baremetal.llm.model.ModelLicenseNotice
 
-private val destinations = listOf("Chat", "Benchmark", "System", "Settings")
+private val destinations = listOf("Chat", "Context", "Benchmark", "System", "Settings")
 
 @Composable
 private fun ModelLicenseDialog(notice: ModelLicenseNotice, onDismiss: () -> Unit) {
@@ -119,6 +119,17 @@ private fun NavGlyph(label: String, color: Color, modifier: Modifier = Modifier)
                     strokeWidth = stroke,
                     cap = StrokeCap.Round,
                 )
+            }
+            "Context" -> {
+                listOf(0.22f, 0.44f, 0.66f).forEachIndexed { i, y ->
+                    drawRoundRect(
+                        color = color,
+                        topLeft = Offset(w * (0.14f + 0.08f * i), h * y),
+                        size = Size(w * (0.72f - 0.16f * i), h * 0.14f),
+                        cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
+                        style = Stroke(stroke),
+                    )
+                }
             }
             "Benchmark" -> {
                 val baseline = h * 0.82f
@@ -221,8 +232,9 @@ fun BmllmApp(vm: AppViewModel, state: AppUiState, settings: AppSettings) {
             val modifier = Modifier.padding(padding)
             when (tab) {
                 0 -> ChatScreen(vm, state, settings, modifier)
-                1 -> BenchmarkScreen(vm, state, settings, modifier)
-                2 -> SystemScreen(vm, state, settings, modifier)
+                1 -> ContextScreen(vm, state, modifier)
+                2 -> BenchmarkScreen(vm, state, settings, modifier)
+                3 -> SystemScreen(vm, state, settings, modifier)
                 else -> SettingsScreen(vm, state, settings, modifier)
             }
         }

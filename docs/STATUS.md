@@ -11,6 +11,10 @@ workers in isolated git worktrees.
 
 ## [Alpha 2 device results and limitations](phase50/README.md)
 
+## Phases 61–76, 2026-12-28 to 30
+
+[Context memory](CONTEXT-MEMORY.md) is off by default. On the POCO F3 `full`, `quantized`, `horizon` and `sliding` ran; `paged` and `hybrid` are HOST TESTED only. Results, limits and what was not run: [report](phase72/README.md).
+
 ## Phases 40–44, 2026-12-26
 
 [Board inventory](phase40/README.md) ran on Alioth under Android. Joyeuse is limited to host inspection and a freestanding crate build.
@@ -57,7 +61,8 @@ On the POCO F3 unless marked. VERIFIED ON DEVICE where a page is linked.
 | Saved chats, settings, model choice on exFAT or FAT32 | VERIFIED IN EMULATION. On the phone they are in memory only: [`phase31/VALIDATION.md`](phase31/VALIDATION.md) |
 | Loyal 27B on CPU and GPU | reads a prompt at 7.4 tok/s, 6 % faster than before: [`phase32/PROMPT-CHUNK.md`](phase32/PROMPT-CHUNK.md) |
 | DSP without Android | BLOCKED: no firmware |
-| Idle wait, screen blank | work; what they save is not measured: [`phase35/IDLE-SCREEN-PROFILES.md`](phase35/IDLE-SCREEN-PROFILES.md) |
+| OpenAI-compatible API | PHYSICAL VERIFIED over USB with OpenAI's Python and JavaScript libraries, tool calls included, and over Wi-Fi with the Python one: [`API.md`](API.md) |
+| Idle wait, screen blank | work; the idle phone is about 10 °C cooler with the wait, which is on by default; energy is not measured: [`phase35/IDLE-SCREEN-PROFILES.md`](phase35/IDLE-SCREEN-PROFILES.md) |
 | Battery reading | works, cable in: [`phase35/BATTERY.md`](phase35/BATTERY.md) |
 
 ## LFM3-Omni-2B, web page and USB

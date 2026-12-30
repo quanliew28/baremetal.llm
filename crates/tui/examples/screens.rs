@@ -8,6 +8,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use compute::kv::KvCodec;
 use inference_core::sampler::SamplerConfig;
 use platform_api::{
     BootEnvironment, CoreInfo, CpuFeatures, CpuFrequency, CpuTopology, Framebuffer,
@@ -15,11 +16,14 @@ use platform_api::{
 };
 use telemetry::{History, InferenceMetrics, MemoryBreakdown, MemorySource};
 use tui::app::{App, AppConfig, FontChoice, Screen};
+use tui::context_memory::caps::HostFacts;
+use tui::context_memory::config::{ArchKind, ContextConfig, ModelGeometry};
+use tui::context_memory::metrics::ContextMetrics;
 use tui::engine::{
-    BenchRequest, BenchResult, BenchRunner, BenchStatus, ChatTokens, Engine, EngineConfig,
-    EngineError, EngineStats, EngineStep, ReconfigError, ReconfigOutcome,
+    BenchRequest, BenchResult, BenchRunner, BenchStatus, ChatTokens, ContextPanel, Engine,
+    EngineConfig, EngineError, EngineStats, EngineStep, ReconfigError, ReconfigOutcome,
 };
-use tui::input::UiAction;
+use tui::input::{Gesture, UiAction};
 use tui::layout::LayoutRequest;
 use tui::render::{Theme, ThemeId};
 use tui::screens::{Layout, LayoutOptions};
@@ -145,6 +149,48 @@ impl DemoEngine {
 }
 
 impl Engine for DemoEngine {
+    /// Made-up shape and counts, so that the Context screen has a fixture.
+    fn context_panel(&self) -> Option<ContextPanel> {
+        Some(ContextPanel {
+            geometry: ModelGeometry {
+                arch: ArchKind::Llama,
+                attn_layers: 30,
+                heads: 9,
+                kv_heads: 3,
+                head_dim: 64,
+                rope_dims: 64,
+                native_context: 8192,
+                recurrent_bytes: 0,
+                sliding_window: None,
+                weights_bytes: 90 << 20,
+                paged_weights: false,
+            },
+            host: HostFacts {
+                free_ram: 2 << 30,
+                ..HostFacts::default()
+            },
+            free_ram_measured: true,
+            native: KvCodec::F16,
+            config: {
+                let mut c = ContextConfig::default();
+                c.params.requested_tokens = 2048;
+                c
+            },
+            fit: None,
+            metrics: ContextMetrics {
+                logical_tokens: 512,
+                native_context: 8192,
+                attention_slots: 512,
+                exact_tokens: 512,
+                window_bytes: 12 << 20,
+                ..ContextMetrics::default()
+            },
+            history_tokens: 512,
+            context_limit: 2048,
+            lost: false,
+        })
+    }
+
     fn chat_tokens(&self) -> Option<ChatTokens> {
         Some(ChatTokens::default())
     }
@@ -538,6 +584,32 @@ fn render_system(dir: &Path) -> String {
     write_ppm(dir, "system-portrait-1080x2400", &fb)
 }
 
+fn render_context(dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    for (width, height, shape) in [(1080, 2400, "portrait"), (1024, 768, "landscape")] {
+        for section in ["Overview", "Technology"] {
+            let mut app = demo_app();
+            let mut fb = MemFb::new(width, height);
+            app.navigate(Screen::System);
+            for name in ["system_context", &format!("context_Section({section})")] {
+                app.render(&mut fb);
+                let at = app.debug_hit_lines().into_iter().find_map(|line| {
+                    let mut f = line.rsplitn(5, ' ');
+                    let n = |s: Option<&str>| s?.parse::<u32>().ok();
+                    let (h, w, y, x) = (n(f.next())?, n(f.next())?, n(f.next())?, n(f.next())?);
+                    (f.next()? == format!("HIT {name}")).then_some((x + w / 2, y + h / 2))
+                });
+                let (x, y) = at.expect("a button of the Context screen");
+                app.on_gesture(Gesture::Tap { x, y });
+            }
+            app.render(&mut fb);
+            let name = format!("context-{section}-{shape}-{width}x{height}").to_lowercase();
+            out.push(write_ppm(dir, &name, &fb));
+        }
+    }
+    out
+}
+
 fn render_config(dir: &Path) -> String {
     let mut app = demo_app();
     let mut fb = MemFb::new(1080, 2400);
@@ -587,6 +659,7 @@ fn main() {
     }
     writes.extend(render_history(&dir));
     writes.extend(render_unicode(&dir));
+    writes.extend(render_context(&dir));
 
     // Keep the layout helper/types referenced (compile-time check that the
     // example and the public layout API agree).

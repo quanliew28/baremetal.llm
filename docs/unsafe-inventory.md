@@ -462,6 +462,14 @@ runtime `CpuFeatures` gating as G1–G9.
 | G13 | `neon.rs` `matmul_f32`, `matmul_f16_neon`, `matmul_f16_fp16` | Batched NEON loads/FMA/stores over token tiles (<=4 tokens) and columns | Agent G | `features.neon` (and `fp16` for the fp16 kernel); free-function assertions validated `x.len() == tokens*cols`, `out.len() == tokens*rows.len()`, `rows.end <= w.rows`. Loops bound `t0+tile <= tokens`, `idx < rows.len()`, `c+16/8/4 <= cols`, and `row` comes from safe `w.row`; tails use scalar indexing. |
 | G14 | `neon.rs` macro-generated `matmul_q8_0_sdot`, `matmul_q8_0_neon`, `matmul_q4_0_sdot`, `matmul_q4_0_neon` | Batched block loads, SDOT/widening sums, per-token f32 scale accumulation, output stores | Agent G | Feature gate per macro expansion (`neon,dotprod` or `neon`); `tile <= MATMUL_BATCH <= 16`; `t0+tile <= tokens`; `idx+4 <= rows.len()` for the 4-row group and `idx < rows.len()` for remainder; row slices from `w.row`; `xq` length `tokens * nb * 34` validated; block offset `b * block_bytes < nb * block_bytes`; each output `[(t0+t)*rows.len() + idx]` written once, and `acc/s0..s3` arrays are indexed by `t < tile <= MATMUL_BATCH`. |
 | G15 | `neon.rs` `attention_head` | Calls `dot` and `softmax` helpers, NEON loads/stores for V accumulation | Agent G | `neon` gate and shape validation in G11 (`q/k/v/scores/out` lengths); QK loop `t < kv_len` with `k` row slices inside `kv_len*head_dim`; softmax operates on `&mut scores[..kv_len]`; V accumulation loops `d+16/4 <= head_dim` and `t < kv_len`, loading `v[t*head_dim+d]` inside the slice and storing `out[d..]` within `head_dim`; scalar tail uses slice indexing. |
+### Phase 62 — KV row kernels (`backends/aarch64/src/{lib.rs,kv.rs}`)
+
+| # | Item / block | Operation | Owner | Invariant / bounds |
+|---|---|---|---|---|
+| KV1 | `lib.rs` `kv_scores` / `kv_accumulate` dispatch (2 blocks) | Call `kv::scores` / `kv::accumulate` | Phase 62 | `features.neon` true and `codec.is_valid()`. The kernels assert `rows.len() == count * codec.row_bytes(dims)` before any read. |
+| KV2 | `kv.rs` `Lanes::load` for `F32`, `F16`, `Q8`, `Q4`; `no_nan`, `widen_s8`, `scales` | Byte loads of 32/16/8/4 bytes, `FCVTL`/`FCVTL2` (register-only asm), scale loads | Phase 62 | Callers pass eight whole values inside a row, or a 32-byte local buffer. Rows are read as bytes, so no alignment is assumed. |
+| KV3 | `kv.rs` `dot_rows`, `scores_as`, `add_columns`, `add_tail`, `accumulate_as` | Pointer reads of `q` and rows, reads and writes of `out` | Phase 62 | Offsets come from `Layout`, built from the valid codec and `dims`. Full chunks end inside a group; a tail copies exactly `tail_bytes(rem)` row bytes and `rem` values of `q` or `out` into local buffers. Row `t < count` starts `t * row_bytes` into `rows`. |
+
 ## Agent F — `benchmark::alloc_counter` (`crates/benchmark/src/alloc_counter.rs`)
 
 All other Agent F code (`benchmark` runner/stats/sha256/json/prompt,

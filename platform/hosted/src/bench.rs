@@ -30,7 +30,7 @@ use std::io::Read;
 use std::path::Path;
 
 #[global_allocator]
-static ALLOC: CountingAlloc<std::alloc::System> = CountingAlloc::new(std::alloc::System);
+pub(crate) static ALLOC: CountingAlloc<std::alloc::System> = CountingAlloc::new(std::alloc::System);
 
 const CORPUS: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -51,6 +51,8 @@ usage:
           [--cpus auto|all|topN|LIST] [--pin] [--tuned FILE] [--worker-stats]
           [--kv f32|f16|q8_0]
           [--gpu-ternary tq1|t2|auto] [--gpu-loads texel|global|texel-batches|q4-texel]
+          [context flags, listed by `bmllm context-lab --help`: the prompt then
+          runs on that context mode and only speeds and memory are reported]
   --gpu runs the large matmuls on an Adreno 650 (see bmllm --help); the record
   then names the backend a650-kgsl+cpu. Check the `gpu:` line on stderr: a run
   that fell back to the CPU is not a GPU measurement.
@@ -165,6 +167,7 @@ struct BenchOpts {
     gpu: platform_hosted::gpu::GpuOptions,
     asked: Asked,
     worker_stats: bool,
+    context_flags: crate::context_lab::Flags,
     /// `F32` unless `--kv` says otherwise.
     kv_type: inference_core::KvType,
     help: bool,
@@ -188,6 +191,7 @@ impl Default for BenchOpts {
             gpu: Default::default(),
             asked: Asked::default(),
             worker_stats: false,
+            context_flags: Default::default(),
             kv_type: inference_core::KvType::F32,
             help: false,
         }
@@ -249,6 +253,7 @@ fn parse_opts(args: &[String]) -> Result<BenchOpts, String> {
             "--kv" => o.kv_type = crate::parse_kv_type(&take(a)?)?,
             flag if o.gpu.flag(flag, &mut || take(flag))? => {}
             flag if o.asked.placement.flag(flag, &mut || take(flag))? => {}
+            flag if o.context_flags.flag(flag, &mut || take(flag))? => {}
             other => return Err(format!("unknown bench option: {other}\n{USAGE}")),
         }
         i += 1;
@@ -256,7 +261,7 @@ fn parse_opts(args: &[String]) -> Result<BenchOpts, String> {
     Ok(o)
 }
 
-fn sha256_file(path: &Path) -> Result<String, String> {
+pub(crate) fn sha256_file(path: &Path) -> Result<String, String> {
     let mut file = std::fs::File::open(path).map_err(|e| format!("cannot open {path:?}: {e}"))?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 256 * 1024];
@@ -508,6 +513,26 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let model_load_ns = clock.now_ns().saturating_sub(load_t0);
 
     let prompt_tokens = corpus_prompt(&tokenizer, opts.prompt_tokens)?;
+    if opts.context_flags.active() {
+        if opts.gpu.enabled() {
+            return Err("context flags do not run with --gpu in bench".to_string());
+        }
+        return crate::context_lab::bench(
+            &model,
+            &opts.context_flags,
+            &prompt_tokens,
+            opts.gen,
+            opts.reps,
+            opts.workers
+                .unwrap_or_else(platform_hosted::default_workers),
+            opts.asked
+                .batch
+                .unwrap_or(platform_hosted::HOSTED_PREFILL_BATCH),
+            opts.kv_type,
+            file_bytes.len() as u64,
+            opts.json.as_deref(),
+        );
+    }
 
     let context_len = opts.ctx.unwrap_or(model.config.max_seq_len);
     let needed = prompt_tokens.len().saturating_add(opts.gen);

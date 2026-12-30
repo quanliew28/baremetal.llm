@@ -41,9 +41,14 @@ this crate. Callers must not add one.
 | `helper` | the computer on the cable | nobody |
 | `client`, `static` | only the network's gateway | with internet sharing the gateway is the computer on the cable |
 | the same with `bmllm.net_page=all` | everyone on that network who has the code | the whole network |
+| Wi-Fi, with its settings page turned on at the phone | devices of the joined network, for the settings only | the whole network |
 
 - The page is plain HTTP in every role: code, chat, sound and a typed Hugging Face token cross the cable unencrypted. With
   `bmllm.net_page=all` they cross the network so, and anyone there can keep the page locked by sending wrong codes.
+- The settings page over Wi-Fi is off after every start and can be turned on only at the phone. While on, the phone announces
+  itself to every address of its subnet (at most 254) once a minute. It has its own code, new each
+  time, and its own count of wrong codes, so neither helps or hinders anyone on the cable. Chat, files, WebDAV, the API, keys
+  and the restart are not there. It is plain HTTP: someone on that network can read the code and change settings.
 - If the cable is bridged into a home network, the gateway is the router, and the computer gets no page.
 - `static` without a gateway answers its whole subnet.
 - Without the hardware generator the page stays off in `client` and `static`; in `standalone` the code then comes from a

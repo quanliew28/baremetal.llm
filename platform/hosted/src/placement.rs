@@ -325,6 +325,35 @@ impl Backend for PhaseWorkers<'_> {
             out_stride,
         )
     }
+    fn kv_scores4(
+        &self,
+        codec: compute::kv::KvCodec,
+        q: [&[f32]; 4],
+        rows: &[u8],
+        scale: f32,
+        out: &mut [f32],
+    ) {
+        self.inner.kv_scores4(codec, q, rows, scale, out)
+    }
+    fn kv_accumulate4(&self, codec: compute::kv::KvCodec, p: &[f32], rows: &[u8], out: &mut [f32]) {
+        self.inner.kv_accumulate4(codec, p, rows, out)
+    }
+    fn kv_weights(&self, logits: &mut [f32], floor: f32) -> (f32, f32) {
+        self.inner.kv_weights(logits, floor)
+    }
+    fn kv_scores(
+        &self,
+        codec: compute::kv::KvCodec,
+        q: &[f32],
+        rows: &[u8],
+        scale: f32,
+        out: &mut [f32],
+    ) {
+        self.inner.kv_scores(codec, q, rows, scale, out)
+    }
+    fn kv_accumulate(&self, codec: compute::kv::KvCodec, p: &[f32], rows: &[u8], out: &mut [f32]) {
+        self.inner.kv_accumulate(codec, p, rows, out)
+    }
     fn delta_net_step(
         &self,
         state: &mut [f32],

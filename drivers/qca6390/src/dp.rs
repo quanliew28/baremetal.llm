@@ -138,6 +138,8 @@ pub struct Stats {
     pub rx_bad_frame: u64,
     pub rx_not_done: u64,
     pub rx_unprotected: u64,
+    /// Group frames taken.
+    pub rx_group: u64,
     /// Group frames seen before, or older than their key.
     pub rx_replayed: u64,
     /// Group frames whose packet number could not be read.
@@ -651,6 +653,15 @@ impl Dp {
         self.send_commands(io);
         self.return_links(io);
         self.refill(io);
+        self.stats.ring_faults += u64::from(io.take_faults());
+    }
+
+    /// Every few milliseconds: a chip that rests can miss that a ring was
+    /// filled, and the last frame would wait for the next one to be sent
+    /// (ath11k has a timer for this, `ath11k_dp_shadow_timer_handler`).
+    pub fn remind<R: Regs, M: Memory>(&mut self, io: &mut Io<'_, R, M>) {
+        io.remind(&self.rings.tcl);
+        io.remind(&self.rings.command);
         self.stats.ring_faults += u64::from(io.take_faults());
     }
 

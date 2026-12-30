@@ -455,3 +455,34 @@ fn a_chat_is_renamed_and_exported_with_the_code() {
         .answer_text_file(ticket, 3, "A \"ti\r\ntle\" 猫", text.as_bytes(), p.now);
     assert_eq!(p.finish(h), Some((200, text.into())));
 }
+
+#[test]
+fn settings_and_the_restart_need_the_code() {
+    let mut p = Pair::new(0);
+    for (request, expected) in [
+        (get("/api/settings", CODE), Ask::Settings(None)),
+        (
+            post("/api/settings", "top_k=5\nseed=1"),
+            Ask::Settings(Some("top_k=5\nseed=1".into())),
+        ),
+        (post("/api/reboot", ""), Ask::Reboot),
+    ] {
+        assert_eq!(p.ask(&request.replace(CODE, "000000")).0, 401);
+        let foreign = request.replacen("\r\n", "\r\nOrigin: http://evil.example\r\n", 1);
+        if request.starts_with("POST") {
+            assert_eq!(p.ask(&foreign).0, 403);
+        }
+        assert!(p.server.take().is_none());
+        let h = p.send(request.as_bytes());
+        for _ in 0..20 {
+            p.step();
+        }
+        let (ticket, ask) = p.server.take().expect("asked");
+        assert_eq!(ask, expected);
+        p.server.answer(ticket, 409, "{\"error\":\"no\"}", p.now);
+        assert_eq!(p.finish(h), Some((409, "{\"error\":\"no\"}".into())));
+    }
+    // A look at the address must not restart the phone.
+    assert_eq!(p.ask(&get("/api/reboot", CODE)).0, 404);
+    assert!(p.server.take().is_none());
+}

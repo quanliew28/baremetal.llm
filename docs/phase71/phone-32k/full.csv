@@ -1,0 +1,2 @@
+mode,workload,form,length,seed,refused,native_context,logical_tokens,attention_slots,prefill_tok_s,decode_tok_s,ttft_ms,p50_ms,p95_ms,p99_ms,resident_bytes,storage_bytes,traffic_bytes_per_token,peak_heap_bytes,page_hit_rate,dropped_tokens,right,asked,nll,max_logit_diff,mean_logit_diff
+full,needles,cloze,32768,0,,262144,32686,32686,48.2192383421438,9.047353182708758,678059.04094,111.341562,116.413333,118.060104,422854656,0,0,460156248,,0,4,4,,,

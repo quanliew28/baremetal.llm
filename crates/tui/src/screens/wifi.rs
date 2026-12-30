@@ -238,6 +238,46 @@ pub fn render(app: &mut App, canvas: &mut Canvas<'_>, layout: &Layout, body: Rec
     }
 }
 
+/// The switch of the settings page, and where the page is.
+fn page(app: &mut App, pen: &mut Pen<'_, '_>) {
+    let theme = pen.layout.theme;
+    let label = match app.wifi.page_on {
+        true => "Settings page: on. Turn off",
+        false => "Settings page over Wi-Fi: turn on",
+    };
+    pen.buttons(app, &[(label, HitAction::WifiPage)]);
+    if !app.wifi.page_on {
+        return;
+    }
+    let line = app.wifi.page_line.clone();
+    let line = line.unwrap_or_else(|| String::from("Starting the page..."));
+    pen.text(&line, theme.accent);
+    pen.text(
+        "Not encrypted: others on this network could read the code and change settings.",
+        theme.warning,
+    );
+}
+
+/// The switch of the API for other programs, and where it is.
+fn api(app: &mut App, pen: &mut Pen<'_, '_>) {
+    let theme = pen.layout.theme;
+    let label = match app.wifi.api_on {
+        true => "API for programs: on. Turn off",
+        false => "API for programs over Wi-Fi: turn on",
+    };
+    pen.buttons(app, &[(label, HitAction::WifiApi)]);
+    if !app.wifi.api_on {
+        return;
+    }
+    let line = app.wifi.api_line.clone();
+    let line = line.unwrap_or_else(|| String::from("Starting the API..."));
+    pen.text(&line, theme.accent);
+    pen.text(
+        "Not encrypted: others on this network could read the key and the chats.",
+        theme.warning,
+    );
+}
+
 fn list(app: &mut App, pen: &mut Pen<'_, '_>) {
     let theme = pen.layout.theme;
     let status = app.wifi.status;
@@ -269,9 +309,13 @@ fn list(app: &mut App, pen: &mut Pen<'_, '_>) {
         buttons.push(("Leave", HitAction::WifiLeave));
     }
     pen.buttons(app, &buttons);
+    if status == Status::Up && app.wifi.page_offered {
+        page(app, pen);
+        api(app, pen);
+    }
     if !on {
         pen.text(
-            "While on, the phone only calls out: it serves nothing over Wi-Fi.",
+            "While on, the phone only calls out: it serves nothing over Wi-Fi unless you turn on its settings page or the API.",
             theme.text_dim,
         );
         return;

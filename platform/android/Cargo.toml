@@ -22,6 +22,7 @@ compute = { path = "../../crates/compute" }
 backend-api = { path = "../../crates/backend-api" }
 model-format = { path = "../../crates/model-format" }
 tokenizer = { path = "../../crates/tokenizer" }
+context-memory = { path = "../../crates/context-memory" }
 inference-core = { path = "../../crates/inference-core" }
 benchmark = { path = "../../crates/benchmark" }
 telemetry = { path = "../../crates/telemetry" }

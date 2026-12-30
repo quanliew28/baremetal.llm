@@ -1,5 +1,6 @@
-//! `bmllm.kv=` and `bmllm.attn=`: how the sessions of this boot store K/V and
-//! which f16 attention kernel they take. Pure parsing, so that the host can
+//! `bmllm.kv=`, `bmllm.attn=` and `bmllm.ctxmem=`: how the sessions of this boot
+//! store K/V, which f16 attention kernel they take and which context mode they
+//! start in. Pure parsing, so that the host can
 //! test it (`platform/hosted/tests/kernel_boot_options.rs`).
 
 use inference_core::KvType;
@@ -40,6 +41,12 @@ pub fn attention(args: &str) -> Result<Attention, &str> {
         Some("old") => Ok(Attention::Old),
         Some(other) => Err(other),
     }
+}
+
+/// `bmllm.ctxmem=<preset>`, `full` when absent. The name is checked where the
+/// presets are known.
+pub fn context_mode(args: &str) -> &str {
+    value(args, "bmllm.ctxmem=").unwrap_or("full")
 }
 
 /// The type a model with heads of `head_dim` can store: `q8_0` takes whole

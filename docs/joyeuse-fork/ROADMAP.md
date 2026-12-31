@@ -1,6 +1,6 @@
 # ROADMAP — baremetal.llm on Xiaomi Redmi Note 9 Pro (joyeuse)
 
-**Project status:** M1 source research partial; M2 architecture and host-only skeleton complete; device bring-up not started
+**Project status:** M1 complete with limitations and frozen; M2 complete; M3 partial/in progress with runtime evidence outstanding; M4 in progress (M4.1 host-side model frozen with limitations, M4.2 research in progress); device bring-up not authorized
 **Target:** Xiaomi Redmi Note 9 Pro, codename `joyeuse`
 **SoC target:** Qualcomm Snapdragon 720G (SM7125 family; confirm exact board/revision from the device)
 **Upstream:** https://github.com/quanliew28/baremetal.llm
@@ -101,6 +101,34 @@ Exit criteria:
 
 **Goal:** Add only low-level services whose registers, interrupts, access level and console route are verified for joyeuse.
 
+#### M4.1 — GICv3 host-side architecture and interface
+
+**Status: COMPLETE — HOST-TESTED — INDEPENDENTLY REVIEWED — APPROVED WITH LIMITATIONS — FROZEN**
+
+This status applies only to the host-side descriptive model and validation.
+It does not verify hardware behavior, GIC runtime access, initialization,
+routing, ITS/LPI operation or payload usability.
+
+Deliverables:
+- Pure descriptive GICv3 architecture model.
+- Joyeuse-specific documented configuration separated from architectural data.
+- Fail-closed validation for regions, stride, interrupt IDs/types, unknown/incomplete properties, ITS and documentary/runtime provenance.
+- Host x86_64 tests for Joyeuse documented data and validation errors.
+- `docs/M4.1-GIC-RESEARCH.md`.
+
+This milestone does not implement a hardware driver or establish GIC runtime
+access, initialization, routing, ITS/LPI operation or payload usability.
+
+#### M4.2 — ARM Generic Timer architecture research
+
+**Status: IN PROGRESS — ARCHITECTURE RESEARCH**
+
+Current work:
+- ARM Generic Timer architecture research.
+- Joyeuse evidence reconciliation.
+- Host-side API and validation design.
+- No Rust module or hardware driver implementation in this phase.
+
 Tasks:
 - Reconcile the merged joyeuse DT with exact source revisions and determine GICv3 resources/interrupt routing.
 - Read and validate `CNTFRQ_EL0`; confirm timer access under the actual EL/hypervisor environment.
@@ -111,6 +139,259 @@ Exit criteria:
 - Host tests cover parsing and register-independent logic; hardware service claims remain separately labelled.
 - Every MMIO constant and interrupt ID has a joyeuse source and matching merged-DT node.
 - A device test requires explicit owner authorization and a documented recovery plan.
+
+### DEVICE EVIDENCE COLLECTION — D1–D6
+
+**Line status:** independent evidence collection; D1 COMPLETE — DEVICE IDENTITY AND ENVIRONMENT EVIDENCE COLLECTED — TRANSCRIPT HASH MISMATCH — DOCUMENTED; D2 PARTIAL — LIVE DTB ACQUIRED — EVIDENCE DOCUMENTED — BOOTLOADER SELECTION/APPLICATION AND MEMORY OWNERSHIP UNKNOWN; D3 PARTIAL — CPU/MEMORY/IRQ EVIDENCE DOCUMENTED — MPIDR/MEMORY OWNERSHIP/PAYLOAD ROUTING UNKNOWN; D4 PARTIAL — D4.1–D4.4 COMPLETE WITH LIMITATIONS — D4.5–D4.6 PENDING — D3 CROSS-VALIDATION AND FREQUENCY DISCREPANCY UNRESOLVED; D5 remains BLOCKED BY D1; D6 remains BLOCKED BY D1–D5.
+
+This line collects evidence from the real Redmi Note 9 Pro Joyeuse through Android/Linux and ADB with root privileges, exclusively through read-only operations. It is independent from M1–M4.2 and does not change their statuses. It does not block host-side M4.2 research.
+
+The canonical evidence base remains:
+- `docs/M1-DEVICE-INVENTORY.md` for frozen hardware/boot inventory and limits;
+- `docs/M2-DESIGN-JOYEUSE.md` for the platform boundary;
+- `docs/M3-PARTIAL-STATUS-AND-M4-BOUNDARY.md` for M3 runtime evidence boundaries;
+- `docs/M4.1-GIC-RESEARCH.md` for host-side GICv3 model/validation;
+- `docs/M4.2-ARM-GENERIC-TIMER-RESEARCH.md` for Generic Timer research.
+
+D1–D6 documents, when created in a future evidence phase, must reference these canonical documents instead of copying inventories, tables, addresses, architectural descriptions or analyses. Future acquisitions must preserve original artifacts separately and refer to stable identifiers plus SHA-256 hashes.
+
+#### D1 — Device Identity & Environment
+
+**Status:** COMPLETE — DEVICE IDENTITY AND ENVIRONMENT EVIDENCE COLLECTED — TRANSCRIPT HASH MISMATCH — DOCUMENTED.
+
+Evidence is recorded in `docs/M1-DEVICE-INVENTORY.md`, §12, subsection `D1 — Device identity and environment evidence`. A real transcript artifact named `D1-transcript.txt` was accessible from a private host directory. Its supplied SHA-256 `f7c1d95902b0a64b727aa140d4e70b33ba799f39fdde97d73324299ec5615762` did not match host `sha256sum` result `b120d3975d9f3e82951685fbac9445e5677d441e2295d926a89c2abc3dc46b03`. Artifact identity remains unverified.
+
+The transcript records host Debian x86_64, ADB `get-state=device`, Android commands through `sudo adb shell su -c`, and `EXIT_STATUS=0` for every command block. It does not save binary DTB/DTBO artifacts or `/proc/config.gz`; it only reads live DT properties and reports a `/proc/config.gz` byte count.
+
+The transcript does not contain `/proc/cmdline` acquisition. DTB/DTBO composition and bootloader behavior remain UNKNOWN.
+
+Collect:
+- device and board identity;
+- Android build fingerprint;
+- Android version;
+- kernel version;
+- architecture;
+- firmware/build information exposed by Android/Linux;
+- ADB availability;
+- `su` availability and behavior;
+- SELinux environment and privilege level;
+- initial collection conditions.
+
+#### D2 — Device Tree & Hardware Description
+
+**Status:** PARTIAL — LIVE DTB ACQUIRED — EVIDENCE DOCUMENTED — BOOTLOADER SELECTION/APPLICATION AND MEMORY OWNERSHIP UNKNOWN.
+
+The operator reports `joyeuse-live.dtb` size 607215 bytes and SHA-256 `89f90ca9a7b834fc9e39323a73ffb92c624c43e26b4768ea448372091463aef4`, matching the previously recorded M1 hash. This task did not independently access or rehash the artifact.
+
+Live-DT evidence is documented in `docs/M1-DEVICE-INVENTORY.md`, §12, subsection `D2 — Live Device Tree evidence`. CPU, GIC, PDC, Generic Timer, memory-mapped timer, memory node and reserved-memory implications are recorded. Previously captured kernel GIC redistributor and CNTVCT trapping observations are also recorded.
+
+Material gaps remain: exact bootloader DTB/DTBO selection/application history, exact firmware-matched merged DTB correspondence, GIC runtime access/routing/security, timer PPI mapping/payload delivery, CNTFRQ_EL0, timer access, safe RAM ownership and reserved-memory/mem-offline ownership.
+
+Collect:
+- live exposed Device Tree;
+- nodes and properties;
+- timer;
+- GIC;
+- CPU;
+- memory;
+- PDC;
+- peripherals;
+- overlays and any available overlay application information.
+
+Distinguish live DTB, firmware-extracted DTB and upstream sources.
+
+#### D3 — CPU, Memory & Interrupt Topology
+
+**Status:** PARTIAL — CPU/MEMORY/IRQ EVIDENCE DOCUMENTED — MPIDR/MEMORY OWNERSHIP/PAYLOAD ROUTING UNKNOWN.
+
+Live sysfs/procfs/kernel evidence is recorded in `docs/M1-DEVICE-INVENTORY.md`, §12, subsection `D3 — CPU, memory and interrupt topology evidence`.
+
+Recorded evidence:
+- kernel-reported CPU topology package/core/sibling classifications;
+- cpufreq driver/governor/scaling/cpuinfo ranges;
+- IRQ affinity masks and Linux IRQ/PDC-GIC correlation;
+- absent `/sys/devices/system/memory`;
+- `/proc/iomem` System RAM resource ranges;
+- isolated/nohz_full/RCU callback/HOTPLUG_CPU kernel configuration.
+
+Material gaps remain: MPIDR/direct architectural CPU identity, physical die/package boundaries, payload RAM ownership, GIC register permission/routing, interrupt delivery/payload routing, timer-register access and a verified boot/handoff contract.
+
+Collect:
+- CPU online/offline state;
+- CPU topology;
+- MPIDR and kernel-exposed CPU information;
+- available memory;
+- reservations and memory regions;
+- GIC information exposed by the kernel;
+- `/proc/interrupts`;
+- interrupt affinity and observable activity.
+
+#### D4 — Generic Timer & Clock Evidence
+
+**Status:** PARTIAL — D4.1–D4.4 COMPLETE WITH LIMITATIONS — D4.5–D4.6 PENDING — D3 REMAINS PARTIAL — CROSS-VALIDATION AND FREQUENCY DISCREPANCY UNRESOLVED.
+
+Current D4 baseline is recorded in `docs/M1-DEVICE-INVENTORY.md`, §12, subsection `D4 — Clock and timer baseline evidence`, with detailed architecture/research in `docs/M4.2-ARM-GENERIC-TIMER-RESEARCH.md`.
+
+Collected baseline:
+- current/available clocksource `arch_sys_counter`;
+- per-CPU clockevents `arch_sys_timer`;
+- broadcast current_device `arch_mem_timer`;
+- `/proc/timer_list` per-CPU/broadcast functions and timer framework fields;
+- Linux IRQ 4/6/8 timer/PMU interrupt accounting;
+- live-DT 19.2 MHz frequency property and raw PPI specifiers;
+- memory-mapped timer frames;
+- CPU6/CPU7 CNTVCT trapping logs;
+- `/proc/timer_stats` unavailable.
+
+The D4 expansion plan is prepared in M4.2 for:
+- architectural system counter;
+- ARM Generic Timer;
+- memory-mapped timer;
+- Qualcomm clock framework;
+- runtime/interrupt cross-validation;
+- bare-metal design readiness.
+
+Material gaps remain: direct CNTFRQ_EL0/CNTPCT_EL0/CNTVCT_EL0, intended-payload EL/security/trap state, exact timer PPI-to-GIC mapping, timer PPI payload routing, memory-mapped timer ownership, system-counter frequency source/continuity and the relationship between DT 19.2 MHz and Linux mult/shift.
+
+D4 does not block authorized host-side M4.2 development.
+
+D4.1: COMPLETE WITH LIMITATIONS — architecture/source research and baseline arithmetic reconciliation:
+- Arm DDI0487/DDI0601/Learn Generic Timer sources identified;
+- upstream Linux stable 4.14.190 source inspected;
+- exact Xiaomi vendor 4.14.190 source unavailable;
+- upstream DT clock-frequency override path documented;
+- 19.2 MHz clockevent mult/shift arithmetic reconciled;
+- direct CNTFRQ_EL0/CNTPCT_EL0/CNTVCT_EL0 and exact vendor path remain UNKNOWN.
+
+D4.5 and D4.6 remain pending. D4 as a whole remains PARTIAL until the open runtime and cross-validation questions above are resolved. D3 remains PARTIAL.
+
+D4.2 architecture research/documentation:
+- COMPLETE — architecture research/documentation milestone with limitations;
+- physical/virtual timer model and register semantics documented;
+- EL1/EL2/EL3 access/trap model documented without Joyeuse assumptions;
+- live DT PPI specifier binding and GIC xlate conversion analyzed;
+- Linux 4.14.190 source flow and observed callback behavior reconciled;
+- memory-mapped timer/broadcast relationship documented;
+- exact Joyeuse PPI-to-INTID routing, payload access and vendor-kernel path remain UNKNOWN.
+
+D4.3 memory-mapped timer architecture research/documentation:
+- COMPLETE — architecture research/documentation milestone with limitations;
+- CNTCTLBase/CNTBase frame model documented;
+- Linux 4.14 frame discovery/capability probe and CNTFRQ read documented;
+- virtual/physical frame IRQ selection and broadcast callback documented;
+- live-DT frame0/frame1–6 evidence reconciled;
+- frame ownership, MMIO accessibility, firmware handoff and exact GIC INTID remain UNKNOWN.
+
+D4.4 Qualcomm clock framework research/documentation:
+- COMPLETE — bounded architecture/source research with limitations;
+- GCC/RPMh clock provider roles distinguished from ARM system counter;
+- upstream SC7180 GCC/RPMh declarations and drivers inspected;
+- no direct GCC/RPMh -> system-counter dependency established;
+- 19.2 MHz DT property remains separate from CNTFRQ_EL0;
+- exact vendor-kernel clock topology, firmware-adjusted frequency and payload clock ownership remain UNKNOWN.
+
+Collect:
+- clocksource;
+- clockevent;
+- declared frequencies;
+- timer nodes;
+- interrupt PPI information;
+- kernel-exposed timer information;
+- counter information available without direct system-register access.
+
+Do not execute MRS instructions to read system registers. A DT frequency property does not prove the effective CNTFRQ_EL0 value.
+
+#### D5 — Peripheral & I/O Inventory
+
+**Initial status:** BLOCKED BY D1.
+
+Collect available information about:
+- UART;
+- USB;
+- display;
+- DRM/framebuffer;
+- storage;
+- regulators;
+- GPIO;
+- peripherals;
+- related kernel drivers;
+- exposed device nodes.
+
+Do not execute peripheral write tests.
+
+#### D6 — Evidence Consolidation & Validation
+
+**Initial status:** BLOCKED BY D1–D5.
+
+Consolidate:
+- original acquisitions;
+- SHA-256 hashes;
+- acquisition commands and methods;
+- collection date and conditions;
+- provenance;
+- reproducibility;
+- comparison with M1–M4;
+- discrepancies;
+- data still UNKNOWN.
+
+#### Evidence classification
+
+Use:
+- **DEVICE-OBSERVED** — directly observed on the device through Android/Linux interfaces.
+- **DIRECTLY-OBSERVED-AS-DT** — read from the Device Tree actually exposed by the device.
+- **SOURCE-DOCUMENTED** — present in identified sources or documentation.
+- **INFERRED** — deduction not directly demonstrated.
+- **UNKNOWN** — not established.
+- **RUNTIME-OBSERVED** — caller-supplied meaning already used by software APIs; not an independent hardware proof.
+
+DEVICE-OBSERVED does not prove bare-metal access or functionality.
+
+#### Read-only safety policy
+
+Future authorized D1–D6 activities may use:
+- `adb shell`;
+- `adb pull`;
+- `su -c` for read-only commands;
+- procfs reads;
+- sysfs reads;
+- Device Tree reads;
+- kernel log reads;
+- hashing and analysis on the PC.
+
+Future activities are prohibited from:
+- reboot;
+- bootloader unlock;
+- flash;
+- fastboot;
+- procfs/sysfs writes;
+- mount/remount;
+- SELinux changes;
+- firmware changes;
+- partition changes;
+- direct MMIO;
+- `/dev/mem`;
+- register writes;
+- payload execution;
+- hardware changes.
+
+Every acquisition must preserve originals. Each future milestone must define its own commands and authorization boundary. ADB authorization is not automatic for all future operations.
+
+#### Relation to M1–M4
+
+D1–D6 are an independent evidence line. They do not change M1–M4.2 statuses.
+
+Results may revise assumptions in existing milestones only through documented, verified updates.
+
+D1–D6 results do not automatically demonstrate:
+- bare-metal access;
+- peripheral ownership;
+- system-register access;
+- security state or EL;
+- GIC availability;
+- timer availability;
+- boot-contract satisfaction.
+
+No D1–D6 device command is authorized by this roadmap entry.
 
 ### M5 — Display and input
 
@@ -213,7 +494,9 @@ Milestones proceed in order, gated by evidence and their exit criteria. Device o
 - [~] M3-B.7 — M3-B.6 host-side validation closure (`PARTIAL — original validation incomplete`; do not rewrite the original B7 report as passed)
 - [~] M3-B.8 — Validation recovery (`HOST VALIDATION RECOVERY RECORDED`; host checks reported passed after controlled recovery, but this does not retroactively change the original B7 result or establish device/runtime behavior)
 - M3 runtime completion remains blocked on a trusted exact-boot-path source for complete memory inventory and payload ownership, valid entry-state evidence, and an authorized safe/recoverable device path. These are not established by host tests.
-- [ ] M4 — GIC/timer/UART
+- [~] M4 — GIC/timer/UART (M4.1 host-side GIC architecture/interface complete; timer/UART and hardware driver work remain)
+- [x] M4.1 — GICv3 host-side architecture/interface (`COMPLETE — HOST-TESTED — INDEPENDENTLY REVIEWED — APPROVED WITH LIMITATIONS — FROZEN`; host-side model and validation only)
+- [~] M4.2 — ARM Generic Timer architecture research (`IN PROGRESS — ARCHITECTURE RESEARCH`; no Rust implementation yet)
 - [ ] M5 — Display/input
 - [ ] M6 — Read-only storage and model loading
 - [ ] M7 — ARM64/NEON backend

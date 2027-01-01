@@ -67,7 +67,7 @@ The following details must be extracted from the exact `joyeuse` kernel source, 
 | Area | Status | Notes |
 |---|---|---|
 | Instruction set | AArch64 expected | Confirm build target and actual entry state |
-| CPU core model/topology | TO VERIFY | Read exact device data and kernel sources |
+| CPU core model/topology | Kernel topology observed | D3 kernel sysfs: package IDs 0/1, core IDs and sibling lists; physical die/package boundaries remain UNKNOWN |
 | Exception level at payload entry | UNKNOWN | Depends on boot chain and handoff |
 | MMU state at entry | UNKNOWN | Must be measured/documented |
 | Cache state at entry | UNKNOWN | Must be handled according to verified handoff |
@@ -208,6 +208,8 @@ Update this table as evidence is collected.
 | Platform ID | SM7125 family | TO VERIFY | Exact kernel/DT | |
 | DRAM map | UNKNOWN | UNKNOWN | | |
 | Boot entry state | UNKNOWN | UNKNOWN | | |
+| GIC | Live-DT declarations observed | D2 live DT / M1 hash match | `docs/M1-DEVICE-INVENTORY.md` D2 | Runtime access, routing, security and initialization remain UNKNOWN |
+| Timer | Live-DT and Linux runtime baseline observed | D2 live DT / D4 runtime | `docs/M1-DEVICE-INVENTORY.md` D2/D4 | CNTFRQ_EL0, timer access, PPI mapping, payload delivery and EL/trap state remain UNKNOWN |
 | GIC | UNKNOWN | UNKNOWN | | |
 | Timer | UNKNOWN | UNKNOWN | | |
 | UART | UNKNOWN | UNKNOWN | | |

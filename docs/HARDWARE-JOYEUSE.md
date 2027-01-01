@@ -4,8 +4,8 @@
 
 The canonical M1 inventory, with provenance and evidence limits for each subsystem, is [`docs/M1-DEVICE-INVENTORY.md`](M1-DEVICE-INVENTORY.md). This dossier is a hardware reference; DTS declarations below do not establish device runtime state.
 
-**Status:** M1 research; source-level only, no target device inspection
-**Reviewed:** 2026-12-25
+**Status:** M1 source/observed hardware reference; current device observations are consolidated in M1
+**Reviewed:** 2026-12-31
 **Target source tree:** upstream Linux `torvalds/linux`, commit [`a79543c10b2022bbe6bc557a4c2f945f3b959e9e`](https://github.com/torvalds/linux/commit/a79543c10b2022bbe6bc557a4c2f945f3b959e9e). This is a mainline Linux source snapshot, not demonstrated to match any installed Android firmware.
 **Project snapshot:** `baremetal.llm` commit `658faf7057f20fbd82d7a8eeaf0be502d547dc3e` (2026-12-25); working tree already had unrelated deletion/modifications before this task.
 
@@ -13,7 +13,7 @@ The canonical M1 inventory, with provenance and evidence limits for each subsyst
 
 `SOURCE-VERIFIED` means a fact is explicitly present in the cited public source. It does not mean tested on the project owner's phone. `UNKNOWN` means this source set does not establish the fact. No `DEVICE-TESTED` claims are made. The joyeuse DTS is a small board file which includes the SM7125/SC7180 common description; for shared SoC nodes, both files are cited. Device trees describe what a kernel expects and can omit firmware-established state or vendor-only devices.
 
-The exact device/firmware identity, kernel build, live merged DTB, bootloader behavior, and board revision have not been collected. Public Android trees called `miatoll` also cover curtana/excalibur/gram; a shared node there is not automatically proof for joyeuse. Do not treat any addresses below as a ready-to-use bare-metal map without matching a live joyeuse DTB and handoff.
+The exact device identity, Android build, kernel build and live DT model/compatible are recorded in the canonical M1 inventory from read-only observations. Exact firmware-matched merged-DTB correspondence, bootloader behavior, board revision and exact installed partition contents remain UNKNOWN. Public Android trees called `miatoll` also cover curtana/excalibur/gram; a shared node there is not automatically proof for joyeuse. Do not treat any addresses below as a ready-to-use bare-metal map without matching a live joyeuse DTB and handoff.
 
 ## 1. Identity and SoC
 

@@ -1,7 +1,8 @@
 # ROADMAP — baremetal.llm on Xiaomi Redmi Note 9 Pro (joyeuse)
 
-**Project status.** M2 complete, M3 partial. The [M3-B.3 validator](M3B3-VALIDATOR.md) runs on the host. [Runtime evidence](M3-PARTIAL-STATUS-AND-M4-BOUNDARY.md) remains outstanding. Device bring-up has not started.
+> **Historical snapshot:** this document preserves an earlier roadmap status and is not authoritative for the current Joyeuse fork. For current fork status, use [docs/joyeuse-fork/ROADMAP.md](joyeuse-fork/ROADMAP.md). The M1 partial/not-approved entry below is historical and does not supersede the current M1 frozen status.
 
+**Project status:** M1 source research partial; M2 architecture and host-only skeleton complete; device bring-up not started
 **Target:** Xiaomi Redmi Note 9 Pro, codename `joyeuse`
 **SoC target:** Qualcomm Snapdragon 720G (SM7125 family; confirm exact board/revision from the device)
 **Upstream:** https://github.com/quanliew28/baremetal.llm

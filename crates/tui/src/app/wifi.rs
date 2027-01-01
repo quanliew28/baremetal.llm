@@ -52,6 +52,16 @@ pub(crate) struct WifiView {
     pub message: Option<String>,
     /// What the network layer says about the address.
     pub address: Option<String>,
+    /// This boot has a web server that could serve the settings page here.
+    pub page_offered: bool,
+    /// The person turned that page on, for the network joined now.
+    pub page_on: bool,
+    /// Where it is and its code, or why it is not there.
+    pub page_line: Option<String>,
+    /// The person turned the API on, for the network joined now.
+    pub api_on: bool,
+    /// Where it is, or what it still needs.
+    pub api_line: Option<String>,
     /// The radio is to be turned on once the page that says so was drawn.
     pub starting: bool,
     pub drawn: bool,
@@ -73,6 +83,11 @@ impl Default for WifiView {
             armed_open: None,
             message: None,
             address: None,
+            page_offered: false,
+            page_on: false,
+            page_line: None,
+            api_on: false,
+            api_line: None,
             starting: false,
             drawn: false,
             look: false,
@@ -112,6 +127,57 @@ impl App {
         if line != self.wifi.address {
             self.wifi.address = line;
             self.dirty_full |= self.on_wifi_page();
+        }
+    }
+
+    /// Offers the switch for the settings page over Wi-Fi. It is off then, and
+    /// after every start.
+    pub fn offer_wifi_page(&mut self) {
+        self.wifi.page_offered = true;
+        self.dirty_full = true;
+    }
+
+    /// Whether the page is to be served now: turned on, and a network joined.
+    pub fn wifi_page_wanted(&self) -> bool {
+        self.wifi.page_on && self.wifi.status == Status::Up
+    }
+
+    /// Where the page is served, for the screen; `None`: nowhere.
+    pub fn set_wifi_page(&mut self, line: Option<String>) {
+        if line != self.wifi.page_line {
+            self.wifi.page_line = line;
+            self.dirty_full |= self.on_wifi_page();
+        }
+    }
+
+    /// Whether the API is to be served now, like the page.
+    pub fn wifi_api_wanted(&self) -> bool {
+        self.wifi.api_on && self.wifi.status == Status::Up
+    }
+
+    /// Where the API is served, for the screen; `None`: nowhere.
+    pub fn set_wifi_api(&mut self, line: Option<String>) {
+        if line != self.wifi.api_line {
+            self.wifi.api_line = line;
+            self.dirty_full |= self.on_wifi_page();
+        }
+    }
+
+    fn wifi_api_off(&mut self) {
+        if core::mem::take(&mut self.wifi.api_on) {
+            self.push_log("wifi: api off");
+        }
+    }
+
+    /// They were for the network that is left now.
+    fn wifi_serves_nothing(&mut self) {
+        self.wifi_page_off();
+        self.wifi_api_off();
+    }
+
+    fn wifi_page_off(&mut self) {
+        if core::mem::take(&mut self.wifi.page_on) {
+            self.push_log("wifi: settings page off");
         }
     }
 
@@ -199,6 +265,7 @@ impl App {
 
     fn wifi_turn_off(&mut self) {
         self.wifi_left();
+        self.wifi_serves_nothing();
         self.wifi.starting = false;
         self.wifi.look = false;
         self.wifi.wanted = None;
@@ -250,6 +317,7 @@ impl App {
     fn wifi_join(&mut self, ssid: Ssid, password: Option<Password>, shown: Security) {
         self.wifi.entry = None;
         self.wifi.message = None;
+        self.wifi_serves_nothing();
         self.wifi.wanted = Some(ssid);
         if let Some(radio) = &mut self.wifi.radio {
             radio.join(ssid, password, shown);
@@ -327,7 +395,18 @@ impl App {
                     radio.scan();
                 }
             }
+            HitAction::WifiPage if self.wifi.page_on => self.wifi_page_off(),
+            HitAction::WifiPage if self.wifi.page_offered && self.wifi.status == Status::Up => {
+                self.wifi.page_on = true;
+                self.push_log("wifi: settings page on");
+            }
+            HitAction::WifiApi if self.wifi.api_on => self.wifi_api_off(),
+            HitAction::WifiApi if self.wifi.page_offered && self.wifi.status == Status::Up => {
+                self.wifi.api_on = true;
+                self.push_log("wifi: api on");
+            }
             HitAction::WifiLeave => {
+                self.wifi_serves_nothing();
                 self.wifi.wanted = None;
                 if let Some(radio) = &mut self.wifi.radio {
                     radio.leave();

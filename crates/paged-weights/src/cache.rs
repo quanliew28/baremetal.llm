@@ -443,7 +443,10 @@ impl<'a> PagedWeights<'a> {
 
     fn validate_span(&self, span: RowSpan) -> Result<ValidatedSpan, PagedError> {
         let desc = self.header.try_desc(span.tensor)?;
-        if matches!(desc.ty, GgmlType::Q4_0x4 | GgmlType::Q8_0x4) {
+        if matches!(
+            desc.ty,
+            GgmlType::Q4_0x4 | GgmlType::Q4_0r4 | GgmlType::Q8_0x4
+        ) {
             return Err(PagedError::UnsupportedTensorType(desc.ty.id()));
         }
         let Some(matrix) = desc.matrix else {
@@ -530,7 +533,10 @@ impl<'a> PagedWeights<'a> {
 
     fn validate_expert_span(&self, span: ExpertRowSpan) -> Result<ValidatedSpan, PagedError> {
         let desc = self.header.try_desc(span.tensor)?;
-        if matches!(desc.ty, GgmlType::Q4_0x4 | GgmlType::Q8_0x4) {
+        if matches!(
+            desc.ty,
+            GgmlType::Q4_0x4 | GgmlType::Q4_0r4 | GgmlType::Q8_0x4
+        ) {
             return Err(PagedError::UnsupportedTensorType(desc.ty.id()));
         }
         let Some(expert) = self.header.expert_desc(span.tensor) else {

@@ -15,4 +15,7 @@ complete list, pinned sources and licence notices, including:
   docs/licenses/ATH11K-BSD-3-CLAUSE-CLEAR.txt
 - Packet, register and descriptor layouts from Mesa (MIT), used by the Adreno
   driver; drivers/adreno/MESA-NOTICE.md
+- Register orders, firmware layouts and program encodings for the iPad mini 4
+  from the powervr driver of Orchard Linux and its Mesa (both MIT), and from
+  m1n1 (MIT); platform/ipad-mini4/THIRD-PARTY.md
 Model weights are NOT distributed with this repository; see models/README.md.

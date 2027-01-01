@@ -428,6 +428,29 @@ fn infer_context(platform: &KernelPlatform, max_seq_len: usize) -> usize {
     max_seq_len.clamp(32, most)
 }
 
+/// A fixed greedy run predicts its final token without decoding it.
+/// Size only CPU sessions, preserving the ordinary context ceiling.
+fn fit_workload(
+    platform: &KernelPlatform,
+    limit: usize,
+    prompt: usize,
+    tokens: usize,
+) -> (usize, bool) {
+    if !platform
+        .bootargs()
+        .is_some_and(|a| a.split_whitespace().any(|t| t == "bmllm.fit=on"))
+    {
+        return (limit, false);
+    }
+    let positions = prompt.saturating_add(tokens.saturating_sub(1)).min(limit);
+    let small = prompt <= 16 && crate::prefill_batch_override().is_none();
+    println!(
+        "BMLLM: FIT context={} limit={} prompt={} predictions={} small_batch={}",
+        positions, limit, prompt, tokens, small
+    );
+    (positions, small)
+}
+
 /// `bmllm.tokens=<n>` caps generated tokens in `bmllm.mode=infer` to
 /// `1..=MAX_TOKENS` (default `MAX_TOKENS`). The 30 s no-sensor guest budget
 /// cannot reach 64 K-quant tokens under QEMU TCG, so the Q6 stage lowers the
@@ -562,6 +585,32 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
         clock.now_ns().saturating_sub(load_t.t0),
     );
     let context_len = infer_context(platform, config.max_seq_len);
+    let mut prompt_tokens: Vec<u32> = Vec::new();
+    let tok_t0 = clock.now_ns();
+    if let Err(e) = tokenizer.encode(
+        prompt_text(platform),
+        tokenizer.add_bos,
+        context_len,
+        &mut prompt_tokens,
+    ) {
+        println!("BMLLM: INFER FAIL: encode {:?}", e);
+        return false;
+    }
+    prof.record_tokenization(
+        prompt_tokens.len() as u32,
+        clock.now_ns().saturating_sub(tok_t0),
+    );
+    if prompt_tokens.is_empty() {
+        println!("BMLLM: INFER FAIL: prompt produced no tokens");
+        return false;
+    }
+    print_tokens("BMLLM: PROMPT_TOKENS ", &prompt_tokens);
+
+    let (context_len, small_batch) = if matches!(accel_request, crate::AccelRequest::None) {
+        fit_workload(platform, context_len, prompt_tokens.len(), max_tokens)
+    } else {
+        (context_len, false)
+    };
     let session_opts = SessionOptions {
         kv_type: crate::kv_type(config.head_dim),
         context_len,
@@ -572,7 +621,7 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
     // largest free extent before Session::new allocates any state.
     let heap = crate::board::heap::stats();
     // An explicit accelerator request needs the default chunk of 16.
-    let planned = if matches!(accel_request, crate::AccelRequest::None) {
+    let planned = if !small_batch && matches!(accel_request, crate::AccelRequest::None) {
         crate::session_plan(
             &model,
             &session_opts,
@@ -610,31 +659,10 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
         }
     };
     // Heap baseline after base session state and before any accelerator
-    // factory/plan/attach allocations (prompt/generated buffers are dropped
-    // before the detach comparison below).
+    // factory/plan/attach allocations. Keep the encoded prompt alive through
+    // the detach comparison because it is included in this baseline.
     let baseline_live = ALLOC.live_bytes();
     let baseline_heap = crate::board::heap::stats();
-
-    let mut prompt_tokens: Vec<u32> = Vec::new();
-    let tok_t0 = clock.now_ns();
-    if let Err(e) = tokenizer.encode(
-        prompt_text(platform),
-        tokenizer.add_bos,
-        context_len,
-        &mut prompt_tokens,
-    ) {
-        println!("BMLLM: INFER FAIL: encode {:?}", e);
-        return false;
-    }
-    prof.record_tokenization(
-        prompt_tokens.len() as u32,
-        clock.now_ns().saturating_sub(tok_t0),
-    );
-    if prompt_tokens.is_empty() {
-        println!("BMLLM: INFER FAIL: prompt produced no tokens");
-        return false;
-    }
-    print_tokens("BMLLM: PROMPT_TOKENS ", &prompt_tokens);
 
     let backend = Aarch64::new(platform.info.cpu_features);
     let pool: &dyn WorkerPool = &platform.workers;
@@ -917,7 +945,6 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
 
     // Drop non-accelerator run buffers before the post-detach heap baseline
     // comparison so remaining live/free bytes are the pre-attach baseline.
-    drop(prompt_tokens);
     drop(generated);
     drop(sampler);
 
@@ -984,6 +1011,7 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
         }
     }
 
+    drop(prompt_tokens);
     let prefill_tok_s = rate_text(prompt_len, prefill_ns);
     let decode_tok_s = rate_text(decode_steps, decode_ns);
     let ttft_ms = ttft_text(ttft_ns);
@@ -1132,19 +1160,38 @@ pub fn soak(platform: &mut KernelPlatform, seconds: u64) -> bool {
     let config = model.config;
     drop(loading);
     let context_len = infer_context(platform, config.max_seq_len);
+    let mut prompt: Vec<u32> = Vec::new();
+    if tokenizer
+        .encode(
+            prompt_text(platform),
+            tokenizer.add_bos,
+            context_len,
+            &mut prompt,
+        )
+        .is_err()
+        || prompt.is_empty()
+    {
+        return fail("encode");
+    }
+    let (context_len, small_batch) = fit_workload(platform, context_len, prompt.len(), MAX_TOKENS);
     let session_opts = SessionOptions {
         kv_type: crate::kv_type(config.head_dim),
         context_len,
         max_bytes: 512 * 1024 * 1024,
     };
     let heap = crate::board::heap::stats();
-    let Ok((batch, plan)) = crate::session_plan(
-        &model,
-        &session_opts,
-        model.weight_bytes(),
-        platform.workers.workers(),
-        heap.largest_free_block,
-    ) else {
+    let planned = if small_batch {
+        Session::plan(&model, &session_opts).map(|plan| (16, plan))
+    } else {
+        crate::session_plan(
+            &model,
+            &session_opts,
+            model.weight_bytes(),
+            platform.workers.workers(),
+            heap.largest_free_block,
+        )
+    };
+    let Ok((batch, plan)) = planned else {
         return fail("session plan");
     };
     if let Err(refusal) = inference_core::memory::admit_session_plan(
@@ -1161,19 +1208,12 @@ pub fn soak(platform: &mut KernelPlatform, seconds: u64) -> bool {
     let Ok(mut session) = Session::new_with_prefill_batch(&model, session_opts, batch) else {
         return fail("session");
     };
-    let mut prompt: Vec<u32> = Vec::new();
-    if tokenizer
-        .encode(
-            prompt_text(platform),
-            tokenizer.add_bos,
-            context_len,
-            &mut prompt,
-        )
-        .is_err()
-        || prompt.is_empty()
-    {
-        return fail("encode");
-    }
+    println!(
+        "BMLLM: SOAK context={} prefill_batch={} kv_cache={}",
+        context_len,
+        batch,
+        session.memory().kv_cache_bytes
+    );
     let backend = Aarch64::new(platform.info.cpu_features);
     let pool: &dyn WorkerPool = &platform.workers;
     let mut reference: Vec<u32> = Vec::new();
@@ -1233,6 +1273,7 @@ pub fn soak(platform: &mut KernelPlatform, seconds: u64) -> bool {
         worst = worst.min(rate);
         if iters == 0 {
             reference.extend_from_slice(&tokens);
+            print_tokens("BMLLM: SOAK_TOKENS ", &reference);
         } else if tokens != reference {
             mismatches += 1;
         }

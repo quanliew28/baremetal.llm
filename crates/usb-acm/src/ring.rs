@@ -86,3 +86,63 @@ impl<const N: usize> ByteRing<N> {
         count
     }
 }
+
+/// A ring for whole messages to a program, over memory the caller owns:
+/// bytes arrive in an interrupt too.
+#[derive(Debug)]
+pub struct Inbox<'a> {
+    bytes: &'a mut [u8],
+    head: usize,
+    len: usize,
+}
+
+impl<'a> Inbox<'a> {
+    pub fn new(bytes: &'a mut [u8]) -> Self {
+        Self {
+            bytes,
+            head: 0,
+            len: 0,
+        }
+    }
+
+    /// Drops the byte if there is no room (returns false); messages have a
+    /// checksum.
+    pub fn push(&mut self, byte: u8) -> bool {
+        let size = self.bytes.len();
+        if self.len == size {
+            return false;
+        }
+        self.bytes[(self.head + self.len) % size] = byte;
+        self.len += 1;
+        true
+    }
+
+    /// The oldest bytes; how many.
+    pub fn take(&mut self, out: &mut [u8]) -> usize {
+        let n = out.len().min(self.len);
+        for to in &mut out[..n] {
+            *to = self.bytes[self.head];
+            self.head = (self.head + 1) % self.bytes.len();
+        }
+        self.len -= n;
+        n
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_inbox_keeps_the_order_and_refuses_what_does_not_fit() {
+        let mut memory = [0; 3];
+        let mut inbox = Inbox::new(&mut memory);
+        let mut out = [0; 2];
+        assert!(inbox.push(1) && inbox.push(2) && inbox.push(3) && !inbox.push(4));
+        assert_eq!((inbox.take(&mut out), out), (2, [1, 2]));
+        assert!(inbox.push(5));
+        assert_eq!((inbox.take(&mut out), out), (2, [3, 5]));
+        assert_eq!(inbox.take(&mut out), 0);
+        assert!(!Inbox::new(&mut []).push(1));
+    }
+}

@@ -69,6 +69,18 @@ pub struct LoadedModel {
 }
 
 impl LoadedModel {
+    /// Zeros to be filled through [`Self::bytes_mut`], for a model that does
+    /// not come from a file. `None` without the memory.
+    pub fn blank(len: usize, budget: MemoryBudget) -> Option<Self> {
+        let total = len.checked_add(ALIGN - 1)?;
+        if total as u64 > budget.usable() {
+            return None;
+        }
+        let buf = zeroed(total).ok()?;
+        let off = buf.as_ptr().align_offset(ALIGN);
+        Some(Self { buf, off, len })
+    }
+
     pub(crate) fn from_parts(buf: Vec<u8>, off: usize, len: usize) -> Self {
         Self { buf, off, len }
     }
@@ -91,6 +103,12 @@ impl LoadedModel {
         let Self { buf, off, len } = self;
         let s: &'static mut [u8] = alloc::vec::Vec::leak(buf);
         &s[off..off + len]
+    }
+}
+
+impl AsMut<[u8]> for LoadedModel {
+    fn as_mut(&mut self) -> &mut [u8] {
+        self.bytes_mut()
     }
 }
 

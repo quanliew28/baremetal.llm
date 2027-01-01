@@ -1,5 +1,7 @@
 # AArch64 kernels (`backends/aarch64`)
 
+See [backend measurements](PERFORMANCE.md) for the Android CLI comparison and CPU fallback behavior.
+
 Owner: Agent G. Crate: `backend-aarch64` (`#![no_std]`, no allocation, no
 dependencies beyond `compute`, `platform-api` and `backend-scalar`). It
 implements the frozen `compute::Backend` trait; no frozen signature was
@@ -46,9 +48,12 @@ the platform. Every `unsafe` block has a `// SAFETY:` comment and an entry in
 
 * **Q8_0×Q8_0 and Q4_0×Q8_0 GEMV (zero-copy GGML blocks):** 4 output rows at
   a time reuse activation block loads. SDOT path: two `sdot` per 32-element
-  block → `vaddvq_s32` exact i32 sum. Plain NEON path: `vmull_s8` products
-  widened to i32 before summation (`-128 * -128 = 16384` fits i16; widened
-  lanes keep every sum in i32). Q4_0 nibbles are unpacked low/high to i8
+  block → `vaddvq_s32` exact i32 sum. Plain NEON path: `vmull_s8` products;
+  Q8_0 widens them to i32 before summation, Q4_0 adds a whole block in i16
+  lanes, which cannot overflow (16 products of at most 1920). The Q4_0 GEMV
+  multiplies the stored nibbles `0..=15` and takes `8 * sum(x)` off per block.
+  Both prefetch the next four rows ([why](#chips-without-dot-product)).
+  Elsewhere Q4_0 nibbles are unpacked low/high to i8
   `[-8, 7]` and paired with activation elements `0..16` and `16..32`. Block
   value is `(isum as f32) * (d_w * d_x)`, exactly the scalar expression;
   blocks are accumulated in the same order, so outputs are **bit-identical**
@@ -361,3 +366,23 @@ row ranges by per-cluster throughput if all 8 cores are used. The current
 host pool is unpinned; bare-metal/Android scheduling and placement are
 platform concerns. All phone performance numbers remain **N/A / unverified**
 in this phase.
+
+## Chips without dot product
+
+Measured 2026-12-30 on an iPad mini 4 (Apple A8, two cores at 1.5 GHz, NEON
+only) under a Linux started from RAM, two workers, 32 (Qwen) or 64 tokens,
+greedy. Every version gave the same tokens. tok/s:
+
+| model | prefill before | prefill now | decode before | decode now |
+|---|---:|---:|---:|---:|
+| Qwen3.5 0.8B Q4_0 | 20.4 | 39.6 | 6.4 | 16.6 |
+| SmolLM2 135M Q4_0 | 100.8 | 189.6 | 46.0 | 83.2 |
+| SmolLM2 135M Q8_0 | 94.1 | 137.8 | 27.4 | 60.9 |
+
+The arithmetic took Qwen's decode from 6.4 to 8.5; prefetching took it to
+16.6. The A8 does not foresee the jump from one group of four rows to the next.
+Prefetching two groups ahead was no better, and a fixed 128 to 512 bytes ahead
+was much worse. With the prefetch, 2 MiB pages add about 1 %.
+
+`BMLLM_CPU=neon` makes the hosted program use these loops on a newer chip, for
+tests. The loops with dot product are unchanged.

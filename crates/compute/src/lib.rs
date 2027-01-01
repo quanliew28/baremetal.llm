@@ -38,6 +38,7 @@ use core::ops::Range;
 
 pub mod f16;
 pub mod hadamard;
+pub mod kv;
 pub mod math;
 pub mod timing;
 
@@ -58,6 +59,11 @@ pub enum GgmlType {
     /// block as `Q4_0`; individual rows are not contiguous, so
     /// [`WeightMatrix::row`] refuses it.
     Q4_0x4,
+    /// Internal layout, never read from a GGUF: GGUF `Q4_0` rows in groups of
+    /// four, whole blocks side by side (see [`repack_q4_0r4`]), for CPUs
+    /// without `FEAT_DotProd`. Same bytes per row and per block as `Q4_0`;
+    /// [`WeightMatrix::row`] refuses it.
+    Q4_0r4,
     /// Internal layout, never read from a GGUF: GGUF `Q8_0` rows repacked in
     /// groups of four (see [`repack_q8_0x4`]). Same bytes per row and per
     /// block as `Q8_0`; individual rows are not contiguous, so
@@ -108,7 +114,7 @@ impl GgmlType {
     pub const fn is_interleaved(self) -> bool {
         matches!(
             self,
-            Self::Q4_0x4 | Self::Q8_0x4 | Self::Q4_Kx4 | Self::Q6_Kx4
+            Self::Q4_0x4 | Self::Q4_0r4 | Self::Q8_0x4 | Self::Q4_Kx4 | Self::Q6_Kx4
         )
     }
     /// Whether matvec/matmul over this type consume Q8_0-quantized
@@ -116,7 +122,7 @@ impl GgmlType {
     pub const fn is_q8_activated(self) -> bool {
         matches!(
             self,
-            Self::Q4_0 | Self::Q4_1 | Self::Q8_0 | Self::Q4_0x4 | Self::Q8_0x4
+            Self::Q4_0 | Self::Q4_1 | Self::Q8_0 | Self::Q4_0x4 | Self::Q4_0r4 | Self::Q8_0x4
         )
     }
     /// Whether matvec/matmul over this type consume Q8_K-quantized
@@ -139,7 +145,7 @@ impl GgmlType {
     pub const fn activation_kind(self) -> Option<ActivationKind> {
         match self {
             Self::F32 | Self::F16 => None,
-            Self::Q4_0 | Self::Q4_1 | Self::Q8_0 | Self::Q4_0x4 | Self::Q8_0x4 => {
+            Self::Q4_0 | Self::Q4_1 | Self::Q8_0 | Self::Q4_0x4 | Self::Q4_0r4 | Self::Q8_0x4 => {
                 Some(ActivationKind::Q8_0)
             }
             Self::Q4_K
@@ -174,7 +180,7 @@ impl GgmlType {
             Self::F32 => 0,
             Self::F16 => 1,
             // The data is GGUF Q4_0, only reordered.
-            Self::Q4_0 | Self::Q4_0x4 => 2,
+            Self::Q4_0 | Self::Q4_0x4 | Self::Q4_0r4 => 2,
             Self::Q4_1 => 3,
             Self::Q8_0 | Self::Q8_0x4 => 8,
             Self::Q4_K | Self::Q4_Kx4 => 12,
@@ -193,6 +199,7 @@ impl GgmlType {
             Self::Q4_1 => "Q4_1",
             Self::Q8_0 => "Q8_0",
             Self::Q4_0x4 => "Q4_0x4",
+            Self::Q4_0r4 => "Q4_0r4",
             Self::Q8_0x4 => "Q8_0x4",
             Self::Q4_K => "Q4_K",
             Self::Q4_Kx4 => "Q4_Kx4",
@@ -208,7 +215,7 @@ impl GgmlType {
     pub const fn block_elems(self) -> usize {
         match self {
             Self::F32 | Self::F16 => 1,
-            Self::Q4_0 | Self::Q4_1 | Self::Q8_0 | Self::Q4_0x4 | Self::Q8_0x4 => QK,
+            Self::Q4_0 | Self::Q4_1 | Self::Q8_0 | Self::Q4_0x4 | Self::Q4_0r4 | Self::Q8_0x4 => QK,
             Self::Q4_K
             | Self::Q5_K
             | Self::Q6_K
@@ -224,7 +231,7 @@ impl GgmlType {
         match self {
             Self::F32 => 4,
             Self::F16 => 2,
-            Self::Q4_0 | Self::Q4_0x4 => Q4_0_BLOCK_BYTES,
+            Self::Q4_0 | Self::Q4_0x4 | Self::Q4_0r4 => Q4_0_BLOCK_BYTES,
             Self::Q4_1 => Q4_1_BLOCK_BYTES,
             Self::Q8_0 | Self::Q8_0x4 => Q8_0_BLOCK_BYTES,
             Self::Q4_K | Self::Q4_Kx4 => Q4_K_BLOCK_BYTES,
@@ -497,6 +504,19 @@ impl<'a> WeightMatrix<'a> {
                     }
                 }
             }
+            GgmlType::Q4_0r4 => {
+                let groups = self.rows / 4;
+                if r >= groups * 4 {
+                    let o = r * rb + b * Q4_0_BLOCK_BYTES;
+                    out.copy_from_slice(&self.data()[o..o + Q4_0_BLOCK_BYTES]);
+                } else {
+                    let (g, i) = (r / 4, r % 4);
+                    let o = g * 4 * rb + b * Q4_0R4_GROUP_BLOCK_BYTES;
+                    out[..2].copy_from_slice(&self.data()[o + 2 * i..o + 2 * i + 2]);
+                    let q = o + 8 + 16 * i;
+                    out[2..].copy_from_slice(&self.data()[q..q + 16]);
+                }
+            }
             _ => panic!("q4_0_block on {:?}", self.ty),
         }
         out
@@ -579,7 +599,7 @@ impl<'a> WeightMatrix<'a> {
                 }
                 return;
             }
-            GgmlType::Q4_0x4 => {
+            GgmlType::Q4_0x4 | GgmlType::Q4_0r4 => {
                 assert_eq!(out.len(), self.cols);
                 for (b, o) in out.chunks_exact_mut(QK).enumerate() {
                     let blk = self.q4_0_block(r, b);
@@ -816,6 +836,45 @@ pub fn repack_q4_0x4(
                         grp[o + 8 + 16 * k + 4 * i + j] = src[2 + 4 * k + j] ^ 0x88;
                     }
                 }
+            }
+        }
+    }
+    true
+}
+
+/// Bytes of one block group of [`GgmlType::Q4_0r4`]: four f16 scales then the
+/// 16 weight bytes of each row.
+pub const Q4_0R4_GROUP_BLOCK_BYTES: usize = 4 * Q4_0_BLOCK_BYTES;
+
+/// Like [`repack_q4_0x4`], into the [`GgmlType::Q4_0r4`] layout: at `b * 72`
+/// the four rows' f16 scales, then the 16 weight bytes of rows 0 to 3, as they
+/// are in the file.
+pub fn repack_q4_0r4(
+    data: &mut [u8],
+    rows: usize,
+    cols: usize,
+    groups: core::ops::Range<usize>,
+    scratch: &mut [u8],
+) -> bool {
+    let Some(rb) = GgmlType::Q4_0.row_bytes(cols) else {
+        return false;
+    };
+    if cols == 0
+        || rows.checked_mul(rb) != Some(data.len())
+        || groups.end > rows / 4
+        || scratch.len() < 4 * rb
+    {
+        return false;
+    }
+    let tmp = &mut scratch[..4 * rb];
+    for g in groups {
+        let grp = &mut data[g * 4 * rb..(g + 1) * 4 * rb];
+        tmp.copy_from_slice(grp);
+        for (b, o) in grp.chunks_exact_mut(Q4_0R4_GROUP_BLOCK_BYTES).enumerate() {
+            for i in 0..4 {
+                let src = &tmp[i * rb + b * Q4_0_BLOCK_BYTES..][..Q4_0_BLOCK_BYTES];
+                o[2 * i..2 * i + 2].copy_from_slice(&src[..2]);
+                o[8 + 16 * i..24 + 16 * i].copy_from_slice(&src[2..]);
             }
         }
     }
@@ -1332,6 +1391,52 @@ pub trait Backend: Sync {
             );
         }
     }
+    /// `out[t] = scale * dot(q, row t)` over `out.len()` rows of `codec`.
+    /// Overrides stay within `1e-5 * max(1, |ref|)` of [`kv::scores_scalar`]
+    /// per unit of `|q||k|`. Panics on shape mismatch.
+    fn kv_scores(&self, codec: kv::KvCodec, q: &[f32], rows: &[u8], scale: f32, out: &mut [f32]) {
+        kv::scores_scalar(codec, q, rows, scale, out);
+    }
+
+    /// `out += p[t] * row t` over `p.len()` rows of `codec`, with the
+    /// tolerance of [`Backend::kv_scores`]. Panics on shape mismatch.
+    fn kv_accumulate(&self, codec: kv::KvCodec, p: &[f32], rows: &[u8], out: &mut [f32]) {
+        kv::accumulate_scalar(codec, p, rows, out);
+    }
+
+    /// [`Backend::kv_scores`] for four queries over the same rows; query `i`
+    /// writes the `i`-th quarter of `out`.
+    fn kv_scores4(
+        &self,
+        codec: kv::KvCodec,
+        q: [&[f32]; 4],
+        rows: &[u8],
+        scale: f32,
+        out: &mut [f32],
+    ) {
+        assert_eq!(out.len() % 4, 0);
+        let n = out.len() / 4;
+        for (i, q) in q.into_iter().enumerate() {
+            self.kv_scores(codec, q, rows, scale, &mut out[i * n..(i + 1) * n]);
+        }
+    }
+
+    /// [`Backend::kv_accumulate`] for four queries over the same rows: quarter
+    /// `i` of `p` into quarter `i` of `out`.
+    fn kv_accumulate4(&self, codec: kv::KvCodec, p: &[f32], rows: &[u8], out: &mut [f32]) {
+        assert_eq!((p.len() % 4, out.len() % 4), (0, 0));
+        let (n, d) = (p.len() / 4, out.len() / 4);
+        for i in 0..4 {
+            let out = &mut out[i * d..(i + 1) * d];
+            self.kv_accumulate(codec, &p[i * n..(i + 1) * n], rows, out);
+        }
+    }
+
+    /// See [`kv::weights_scalar`]; overrides stay within `1e-6` per weight.
+    fn kv_weights(&self, logits: &mut [f32], floor: f32) -> (f32, f32) {
+        kv::weights_scalar(logits, floor)
+    }
+
     /// Single-token gated DeltaNet recurrence (Qwen3.5). Default is the
     /// scalar reference [`delta_net_step_scalar`]; a backend override must
     /// document its numerical tolerance in its tests. Panics on shape
@@ -1601,7 +1706,11 @@ pub fn dequantize_row(ty: GgmlType, src: &[u8], out: &mut [f32]) {
                 }
             }
         }
-        GgmlType::Q4_0x4 | GgmlType::Q8_0x4 | GgmlType::Q4_Kx4 | GgmlType::Q6_Kx4 => {
+        GgmlType::Q4_0x4
+        | GgmlType::Q4_0r4
+        | GgmlType::Q8_0x4
+        | GgmlType::Q4_Kx4
+        | GgmlType::Q6_Kx4 => {
             panic!("dequantize_row on interleaved layout: use WeightMatrix::dequantize_row")
         }
         GgmlType::Q4_0 => {

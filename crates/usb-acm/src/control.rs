@@ -465,7 +465,8 @@ impl ControlPipe {
     /// Whether this configuration has the endpoint of a request's `wIndex`.
     fn has_endpoint(&self, index: u16) -> bool {
         let net = [NET_OUT, NET_IN, NET_NOTIFY].map(u16::from);
-        matches!(index, 0x00 | 0x80 | 0x02 | 0x82 | 0x81)
+        matches!(index, 0x00 | 0x80 | 0x02 | 0x81)
+            || index == u16::from(self.descriptors.bulk_in)
             || (self.descriptors.network.is_some() && net.contains(&index))
             || self.disk_endpoint(index).is_some()
     }

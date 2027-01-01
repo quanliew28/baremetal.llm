@@ -18,6 +18,10 @@ fn halt() -> ! {
     // alioth: with `bmllm.failsafe=reset` this resets the phone instead.
     #[cfg(feature = "alioth")]
     platform_alioth::failsafe::on_fatal();
+    // The iPad goes on taking what the host sends, such as a better kernel.
+    #[cfg(feature = "ipad-mini4")]
+    crate::board::rescue();
+    #[cfg(not(feature = "ipad-mini4"))]
     loop {
         // SAFETY: waiting for interrupt with interrupts masked parks the core.
         unsafe { core::arch::asm!("wfi", options(nomem, nostack)) };

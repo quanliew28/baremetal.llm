@@ -25,10 +25,10 @@ log1="target/qemu-infer-smp1.log"
 timeout_secs="${BMLLM_QEMU_TIMEOUT:-300}"
 
 run_qemu() {
-    local smp="$1" log="$2"
+    local smp="$1" log="$2" extra="${3:-}"
     local qemu=(qemu-system-aarch64 -M virt,gic-version=3 -cpu cortex-a76
         -smp "$smp" -m 2G -nographic -kernel "$img"
-        -append "bmllm.mode=infer bmllm.thermal=allow-nosensor")
+        -append "bmllm.mode=infer bmllm.thermal=allow-nosensor $extra")
     if [ -n "${BMLLM_DISK_IMAGE:-}" ]; then
         if [ ! -f "$BMLLM_DISK_IMAGE" ]; then
             echo "qemu-infer: BMLLM_DISK_IMAGE not found: $BMLLM_DISK_IMAGE" >&2
@@ -64,6 +64,10 @@ rc4=0
 run_qemu 4 "$log4" || rc4=$?
 rc1=0
 run_qemu 1 "$log1" || rc1=$?
+
+fit=target/qemu-infer-fit.log
+run_qemu 4 "$fit" bmllm.fit=on || { echo "fit run failed: $fit" >&2; exit 1; }
+python3 -B tools/phase58/compare.py "$log4" "$fit"
 
 if ! python3 - "$log4" "$rc4" "$log1" "$rc1" tests/vectors/stories15M-q4_0.json <<'PY'
 import json, re, sys

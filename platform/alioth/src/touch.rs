@@ -295,6 +295,9 @@ impl TouchPort for TickPort<'_> {
     }
 }
 
+/// The controller, for the log.
+pub const NAME: &str = "ft3658u";
+
 /// Called from the timer interrupt on core 0, after the heat, failsafe,
 /// cpufreq and USB work. No allocation, lock or printing; the SPI transfer is
 /// limited to [`READ_LIMIT_TICKS`].

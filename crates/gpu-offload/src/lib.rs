@@ -165,7 +165,7 @@ impl core::fmt::Debug for Config {
     }
 }
 
-/// How the weights of the `t2` layout are read. Shared with the CPU,
+/// Weight load strategy. For `t2`, Shared with the CPU,
 /// prefill is 40 % faster through a texel buffer (session 11) and decode 12 %
 /// (session 12: 80 % of the rows, against global loads at their best share, 60).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -177,6 +177,8 @@ pub enum Loads {
     Global,
     /// The batch kernel through a texel buffer, one token with global loads.
     TexelBatches,
+    /// As Texel, plus texel loads for single-token Q4_0 dispatches.
+    Q4Texel,
 }
 
 /// `crates/kgsl` refuses a batch with more jobs that use texel buffers.
@@ -994,7 +996,8 @@ where
             .iter()
             .map(|f| {
                 let (gemv, gemm, per) = match (&f.texel, config.loads) {
-                    (Some(t), Loads::Texel) => (t.gemv, t.gemm, t.per),
+                    (None, Loads::Q4Texel) => (f.q4_texel.unwrap_or(f.gemv), f.gemm, f.per),
+                    (Some(t), Loads::Texel | Loads::Q4Texel) => (t.gemv, t.gemm, t.per),
                     (Some(t), Loads::TexelBatches) => (f.gemv, t.gemm, t.per),
                     _ => (f.gemv, f.gemm, f.per),
                 };
@@ -2083,6 +2086,36 @@ where
             out,
             out_stride,
         );
+    }
+
+    fn kv_scores4(
+        &self,
+        codec: compute::kv::KvCodec,
+        q: [&[f32]; 4],
+        rows: &[u8],
+        scale: f32,
+        out: &mut [f32],
+    ) {
+        self.cpu.kv_scores4(codec, q, rows, scale, out);
+    }
+    fn kv_accumulate4(&self, codec: compute::kv::KvCodec, p: &[f32], rows: &[u8], out: &mut [f32]) {
+        self.cpu.kv_accumulate4(codec, p, rows, out);
+    }
+    fn kv_weights(&self, logits: &mut [f32], floor: f32) -> (f32, f32) {
+        self.cpu.kv_weights(logits, floor)
+    }
+    fn kv_scores(
+        &self,
+        codec: compute::kv::KvCodec,
+        q: &[f32],
+        rows: &[u8],
+        scale: f32,
+        out: &mut [f32],
+    ) {
+        self.cpu.kv_scores(codec, q, rows, scale, out);
+    }
+    fn kv_accumulate(&self, codec: compute::kv::KvCodec, p: &[f32], rows: &[u8], out: &mut [f32]) {
+        self.cpu.kv_accumulate(codec, p, rows, out);
     }
 
     fn delta_net_step(

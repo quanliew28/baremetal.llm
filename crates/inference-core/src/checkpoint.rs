@@ -398,7 +398,7 @@ impl<'m, 'a> Session<'m, 'a> {
         rec: &[f32],
         conv: &[f32],
     ) -> bool {
-        if pos > self.context_len {
+        if pos > self.context_len || self.managed_mut().is_some_and(|m| !m.truncate(pos)) {
             return false;
         }
         match &mut self.state {

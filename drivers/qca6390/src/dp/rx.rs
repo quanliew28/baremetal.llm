@@ -237,6 +237,7 @@ impl Dp {
             return;
         }
         self.stats.rx_frames += 1;
+        self.stats.rx_group += u64::from(tail.group);
         self.frames.push_back(Frame { ethernet, eapol });
     }
 

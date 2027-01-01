@@ -106,8 +106,9 @@ pub fn parse_head(bytes: &[u8]) -> Result<Option<(Head, usize)>, Refused> {
         "GET" | "HEAD" | "POST" => true,
         "PUT" => is_dav(raw_path) || raw_path == "/api/files/upload/chunk",
         "DELETE" => is_dav(raw_path) || raw_path == "/api/files",
+        "OPTIONS" => is_dav(raw_path) || raw_path.starts_with("/v1/"),
         // For the WebDAV module to answer.
-        "OPTIONS" | "PROPFIND" | "PROPPATCH" | "MKCOL" | "COPY" | "MOVE" | "LOCK" | "UNLOCK" => {
+        "PROPFIND" | "PROPPATCH" | "MKCOL" | "COPY" | "MOVE" | "LOCK" | "UNLOCK" => {
             is_dav(raw_path)
         }
         _ => false,

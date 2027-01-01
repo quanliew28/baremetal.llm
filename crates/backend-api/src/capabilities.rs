@@ -109,6 +109,9 @@ pub enum DType {
     /// Interleaved four-row group layout of repacked Q4_0 weights (same
     /// bytes and per-block math as Q4_0, rows not individually contiguous).
     Q4_0x4,
+    /// Four-row group layout of Q4_0 weights with whole blocks side by side,
+    /// for CPUs without DotProd (same bytes and per-block math as Q4_0).
+    Q4_0r4,
     /// Interleaved four-row group layout of repacked Q8_0 weights (same
     /// bytes and per-block math as Q8_0, rows not individually contiguous).
     Q8_0x4,
@@ -141,12 +144,13 @@ pub enum DType {
 }
 
 impl DType {
-    pub const ALL: [DType; 15] = [
+    pub const ALL: [DType; 16] = [
         Self::F32,
         Self::F16,
         Self::Q4_0,
         Self::Q8_0,
         Self::Q4_0x4,
+        Self::Q4_0r4,
         Self::Q8_0x4,
         Self::Q4_K,
         Self::Q5_K,
@@ -177,6 +181,7 @@ impl DType {
             Self::Q4_0 => "Q4_0",
             Self::Q8_0 => "Q8_0",
             Self::Q4_0x4 => "Q4_0x4",
+            Self::Q4_0r4 => "Q4_0r4",
             Self::Q8_0x4 => "Q8_0x4",
             Self::Q4_K => "Q4_K",
             Self::Q5_K => "Q5_K",
@@ -198,6 +203,7 @@ impl DType {
             Self::Q4_0 => GgmlType::Q4_0,
             Self::Q8_0 => GgmlType::Q8_0,
             Self::Q4_0x4 => GgmlType::Q4_0x4,
+            Self::Q4_0r4 => GgmlType::Q4_0r4,
             Self::Q8_0x4 => GgmlType::Q8_0x4,
             Self::Q4_K => GgmlType::Q4_K,
             Self::Q5_K => GgmlType::Q5_K,
@@ -218,6 +224,7 @@ impl DType {
             GgmlType::F16 => Self::F16,
             GgmlType::Q4_0 => Self::Q4_0,
             GgmlType::Q4_0x4 => Self::Q4_0x4,
+            GgmlType::Q4_0r4 => Self::Q4_0r4,
             GgmlType::Q4_1 => Self::Q4_1,
             GgmlType::Q8_0 => Self::Q8_0,
             GgmlType::Q8_0x4 => Self::Q8_0x4,
@@ -269,13 +276,14 @@ pub const fn validate_matmul_contract(
 ) -> Result<(), BackendError> {
     match (weight_ty, activation) {
         (DType::F32 | DType::F16 | DType::Q8_0, MatMulActivation::F32) => Ok(()),
-        (DType::Q4_0 | DType::Q4_1 | DType::Q4_0x4 | DType::Q8_0x4, MatMulActivation::F32) => {
-            Err(BackendError::InvalidArgument(
-                "f32 activation is forbidden for Q4_0/Q4_1/Q4_0x4/Q8_0x4 weights",
-            ))
-        }
         (
-            DType::Q4_0 | DType::Q4_1 | DType::Q8_0 | DType::Q4_0x4 | DType::Q8_0x4,
+            DType::Q4_0 | DType::Q4_1 | DType::Q4_0x4 | DType::Q4_0r4 | DType::Q8_0x4,
+            MatMulActivation::F32,
+        ) => Err(BackendError::InvalidArgument(
+            "f32 activation is forbidden for Q4_0/Q4_1/Q4_0x4/Q4_0r4/Q8_0x4 weights",
+        )),
+        (
+            DType::Q4_0 | DType::Q4_1 | DType::Q8_0 | DType::Q4_0x4 | DType::Q4_0r4 | DType::Q8_0x4,
             MatMulActivation::Q8_0Quantized,
         ) => Ok(()),
         (DType::F32 | DType::F16, MatMulActivation::Q8_0Quantized) => Err(
@@ -325,6 +333,7 @@ pub const fn validate_matmul_contract(
             | DType::Q4_1
             | DType::Q8_0
             | DType::Q4_0x4
+            | DType::Q4_0r4
             | DType::Q8_0x4,
             MatMulActivation::Q8_KQuantized,
         ) => Err(BackendError::InvalidArgument(

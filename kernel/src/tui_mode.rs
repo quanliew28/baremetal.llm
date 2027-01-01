@@ -10,28 +10,28 @@
 //! `key <text>`, `enter`, `cancel`, `reboot`) and the optional FT3658U
 //! source when the platform hands off an initialized driver.
 
-#[cfg(not(feature = "alioth"))]
+#[cfg(not(feature = "panel"))]
 use alloc::alloc::{alloc_zeroed, dealloc, Layout};
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-#[cfg(not(feature = "alioth"))]
+#[cfg(not(feature = "panel"))]
 use crate::board::mmu;
 use crate::board::KernelPlatform;
 use backend_aarch64::Aarch64;
-use benchmark::thermal_guard::{policy_for_bootargs, SensorError, ThermalGuard, ThermalPolicy};
+use benchmark::thermal_guard::{SensorError, ThermalGuard, ThermalPolicy, ThermalState};
 use compute::Backend;
-#[cfg(not(feature = "alioth"))]
+#[cfg(not(feature = "panel"))]
 use fb_drivers::Ramfb;
-#[cfg(feature = "alioth")]
+#[cfg(feature = "panel")]
 use fb_drivers::{noop_cache_clean, SimpleFb};
 use inference_core::sampler::SamplerConfig;
 use inference_core::{Model, SessionOptions};
-#[cfg(not(feature = "alioth"))]
+#[cfg(not(feature = "panel"))]
 use input_drivers::fdt::find_virtio_mmio;
-#[cfg(not(feature = "alioth"))]
+#[cfg(not(feature = "panel"))]
 use input_drivers::virtio_input::{qemu_transform, DmaMemory, VirtioInput, MAX_QUEUE_SIZE};
 use model_format::{Gguf, Limits, MetaValue};
 use model_store::{
@@ -41,7 +41,7 @@ use model_store::{
 };
 use persist::SlotStore;
 use platform_api::{Clock, CpuFrequency, PlatformInfo, ThermalSensor, WorkerPool};
-#[cfg(not(feature = "alioth"))]
+#[cfg(not(feature = "panel"))]
 use platform_api::{FramebufferInfo, InputEvent, PixelFormat};
 use platform_qemu_virt::memory::QemuMemorySource;
 use platform_qemu_virt::timer::GenericTimer;
@@ -52,15 +52,18 @@ use tokenizer::Tokenizer;
 use tui::app::Screen;
 use tui::app::{App, AppConfig};
 use tui::bench::{BenchModel, RealBenchRunner};
-use tui::engine::{CoreEngine, StepSignal};
-#[cfg(feature = "alioth")]
+use tui::context_memory::config::ContextPreset;
+use tui::context_memory::panel::with_preset;
+use tui::engine::{CoreEngine, Engine, StepSignal};
+#[cfg(feature = "panel")]
 use tui::input::source::{ByteSource, EarlyLine};
-#[cfg(not(feature = "alioth"))]
+#[cfg(not(feature = "panel"))]
 use tui::input::InputItem;
 use tui::input::InputOrigin;
+#[cfg(feature = "alioth")]
 use tui::input::UiAction;
 use tui::input::{InputBackend, InputRouter, SystemRequest};
-#[cfg(feature = "alioth")]
+#[cfg(feature = "panel")]
 use tui::input::{SerialInput, SourceBackend, UnavailableTouch};
 use tui::midstep::MidStep;
 #[cfg(feature = "alioth")]
@@ -85,14 +88,56 @@ mod staging;
 
 #[cfg(not(feature = "alioth"))]
 mod load_split_test;
-#[cfg(not(feature = "alioth"))]
+#[cfg(not(feature = "panel"))]
 const DEFAULT_FB_WIDTH: u32 = 1024;
-#[cfg(not(feature = "alioth"))]
+#[cfg(not(feature = "panel"))]
 const DEFAULT_FB_HEIGHT: u32 = 768;
+
+/// The board's screen, in pixels.
+#[cfg(feature = "alioth")]
+const PANEL: (u32, u32) = (crate::board::FB_WIDTH, crate::board::FB_HEIGHT);
+#[cfg(feature = "ipad-mini4")]
+const PANEL: (u32, u32) = (1536, 2048);
+
+/// What stays free at the edges: rounded corners, curved sides, a camera.
+#[cfg(feature = "alioth")]
+const INSETS: tui::inset::Insets = tui::inset::Insets {
+    left: crate::board::screen::MARGIN_X,
+    top: crate::board::screen::MARGIN_TOP,
+    right: crate::board::screen::MARGIN_X,
+    bottom: crate::board::screen::MARGIN_BOTTOM,
+};
+/// A flat screen with square corners.
+#[cfg(feature = "ipad-mini4")]
+const INSETS: tui::inset::Insets = tui::inset::Insets {
+    left: 24,
+    top: 24,
+    right: 24,
+    bottom: 24,
+};
+
+/// Puts a new engine into the context mode of `bmllm.ctxmem=`; on a refusal it
+/// keeps the full cache and says why.
+fn start_context(engine: &mut CoreEngine<GenericTimer>, preset: ContextPreset) {
+    if preset == ContextPreset::FullKv {
+        return;
+    }
+    let Some(panel) = engine.context_panel() else {
+        return;
+    };
+    match engine.set_context(&with_preset(&panel.config, preset), true) {
+        Ok(_) => println!("BMLLM: TUI bmllm.ctxmem={}", preset.name()),
+        Err(e) => println!(
+            "BMLLM: TUI bmllm.ctxmem={} refused: {}; full",
+            preset.name(),
+            e
+        ),
+    }
+}
 
 /// Parses `bmllm.fb=<W>x<H>` from the kernel command line. Falls back to
 /// 1024x768 when absent/invalid; bounds keep the framebuffer buffer sane.
-#[cfg(not(feature = "alioth"))]
+#[cfg(not(feature = "panel"))]
 fn parse_fb_size(bootargs: Option<&str>) -> Option<(u32, u32)> {
     let args = bootargs?;
     for tok in args.split([' ', '\t', '\n', '\r']) {
@@ -201,7 +246,7 @@ impl PerfStats {
     }
 }
 
-#[cfg(not(feature = "alioth"))]
+#[cfg(not(feature = "panel"))]
 #[repr(align(8))]
 struct AlignedDma([u8; 48]);
 
@@ -218,7 +263,7 @@ impl ThermalSensor for StaticThermal {
 /// One 4 KiB page-aligned, identity-mapped DMA block per virtio-input
 /// device. Layout offsets: desc 0, avail 1024, used 2048, events 3072 (all
 /// required alignments satisfied; block is leaked for `'static` driver DMA).
-#[cfg(not(feature = "alioth"))]
+#[cfg(not(feature = "panel"))]
 fn alloc_input_dma() -> Option<(DmaMemory<'static>, *mut u8, Layout)> {
     const BLOCK: usize = 4096;
     let layout = Layout::from_size_align(BLOCK, 4096).ok()?;
@@ -507,6 +552,8 @@ impl StoreHost for RawStoreHost {
 /// the virtio-blk FAT32 disk. Runtime selects build a fresh engine/benchmark
 /// runner; the old engine is replaced by the App only after this succeeds.
 struct KernelModelHost {
+    /// `bmllm.ctxmem=`: the context mode every engine starts in.
+    context_preset: ContextPreset,
     dtb: &'static [u8],
     embedded: Option<&'static dyn platform_api::ModelStore>,
     backend: &'static dyn Backend,
@@ -520,7 +567,7 @@ struct KernelModelHost {
     thermal_policy: ThermalPolicy,
     reported_no_disk: bool,
     /// Phase 20 B2 / G4b: repack Q4_0 and Q8_0 weights of disk models at select.
-    repack: bool,
+    repack: Option<crate::model_store::Repack>,
     /// Refusals from the contiguous-allocation admission gate in `select`.
     admission_refusals: u32,
     profiler: Profiler,
@@ -977,7 +1024,7 @@ impl KernelModelHost {
         // Phase 20 B2 / G4b: interleave Q4_0 and Q8_0 weights of disk models
         // in place (`sha256` above was taken from the file bytes before this).
         let proofs = match &mut bytes {
-            ModelBytes::Embedded(_) => None,
+            ModelBytes::Embedded(_) => crate::model_store::embedded_proofs(),
             // Others can read these files: they are not rewritten.
             #[cfg(feature = "alioth")]
             ModelBytes::Pinned(_) => None,
@@ -996,6 +1043,7 @@ impl KernelModelHost {
                 }
                 crate::model_store::repack_buffers(self.repack, true, &self.clock, &mut views)
                     .map_err(|e| ModelHostError::new(ModelErrorKind::Corrupt, e))?
+                    .map(alloc::sync::Arc::new)
             }
         };
         let mut owner = PinnedModel::new(bytes);
@@ -1212,7 +1260,7 @@ impl KernelModelHost {
         }
         let backends: [&'static dyn Backend; 1] = [backend];
         println!("BMLLM: TUI MODEL prefill_batch={}", batch);
-        let engine = CoreEngine::new_with_prefill_batch(
+        let mut engine = CoreEngine::new_with_prefill_batch(
             model,
             tokenizer,
             &backends,
@@ -1231,7 +1279,14 @@ impl KernelModelHost {
                 format!("engine load: {}", e.message()),
             )
         })?
-        .with_largest_free_block_fn(|| crate::board::heap::stats().largest_free_block);
+        .with_largest_free_block_fn(|| crate::board::heap::stats().largest_free_block)
+        // Contiguous space, as the other admissions count it.
+        .with_free_ram_fn(|| crate::board::heap::stats().largest_free_block);
+        if accelerated {
+            engine = engine.without_context_switching();
+        } else {
+            start_context(&mut engine, self.context_preset);
+        }
         let mut bench = RealBenchRunner::new(self.info, self.bench_clock, self.pool)
             .with_memory_budget(512 * 1024 * 1024)
             .with_free_blocks_fn(free_blocks_beside_chat)
@@ -1814,7 +1869,7 @@ impl KernelModelHost {
                 ModelSource::Embedded { bytes } => {
                     let bytes: &'static [u8] = bytes;
                     loaded_bytes = entry.size;
-                    let integrity = match model_store::verify_bytes(bytes, None) {
+                    let integrity = match crate::model_store::embedded_integrity(bytes) {
                         Ok(integrity) => integrity,
                         Err(error) => {
                             outcome = Err(map_model_error(error));
@@ -1979,7 +2034,7 @@ impl KernelModelHost {
                     match &entry.source {
                         ModelSource::Embedded { bytes } => {
                             let bytes: &'static [u8] = bytes;
-                            model_store::verify_bytes(bytes, None)
+                            crate::model_store::embedded_integrity(bytes)
                                 .map_err(map_model_error)
                                 .and_then(|integrity| {
                                     let identity = ModelIdentity::Single {
@@ -2209,22 +2264,23 @@ fn run_model_switch_selftest(host: &mut KernelModelHost, iterations: usize, refu
 /// Configures ramfb from the DTB fw_cfg node and runs the TUI event loop.
 /// Returns false after printing `BMLLM: TUI FAIL` on setup errors.
 pub fn run(platform: &mut KernelPlatform) -> bool {
-    let thermal_policy = policy_for_bootargs(platform.bootargs());
+    let thermal_policy = crate::thermal::policy(platform);
     println!(
         "BMLLM: TUI thermal allow_bounded_no_sensor={}",
         thermal_policy.no_sensor.is_allowed()
     );
     #[cfg(feature = "alioth")]
     println!("BMLLM: mode=tui framebuffer=alioth input=usb-serial-diagnostic+ft3658u");
-    #[cfg(not(feature = "alioth"))]
+    #[cfg(feature = "ipad-mini4")]
+    println!("BMLLM: mode=tui framebuffer=ipad input=usb-serial+touch");
+    #[cfg(not(feature = "panel"))]
     println!("BMLLM: mode=tui input=virtio-input keyboard+tablet (Agent C driver)");
-    #[cfg(feature = "alioth")]
+    #[cfg(feature = "panel")]
     let (fb_width, fb_height) = platform
         .framebuffer
         .as_ref()
-        .map(|f| (f.info.width, f.info.height))
-        .unwrap_or((crate::board::FB_WIDTH, crate::board::FB_HEIGHT));
-    #[cfg(not(feature = "alioth"))]
+        .map_or(PANEL, |f| (f.info.width, f.info.height));
+    #[cfg(not(feature = "panel"))]
     let (fb_width, fb_height) =
         parse_fb_size(platform.bootargs()).unwrap_or((DEFAULT_FB_WIDTH, DEFAULT_FB_HEIGHT));
     let Some(fb_stride) = fb_width.checked_mul(4) else {
@@ -2242,13 +2298,16 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
     let thermal = platform.thermal;
     let frequency = platform.frequency;
     let memory = platform.memory;
-    let embedded = platform.model_store();
-    let backend: &'static dyn Backend = Box::leak(Box::new(Aarch64::new(info.cpu_features)));
+    let embedded = crate::model_store::embedded(platform);
+    let backend = Aarch64::new(info.cpu_features);
+    #[cfg(feature = "ipad-mini4")]
+    let backend = crate::board::gpu::share::WithGpu::new(backend);
+    let backend: &'static dyn Backend = Box::leak(Box::new(backend));
     let backend_name = String::from(backend.name());
     let pool: &'static dyn WorkerPool = Box::leak(Box::new(platform.workers));
     let bench_clock: &'static dyn Clock = Box::leak(Box::new(clock));
     // The phone's storage is never written: its chats stay in memory.
-    let in_memory = cfg!(feature = "alioth")
+    let in_memory = cfg!(feature = "panel")
         || platform
             .bootargs()
             .is_some_and(|args| args.split_whitespace().any(|a| a == "bmllm.history=ram"));
@@ -2263,10 +2322,13 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
         })
     };
     // Before any model is loaded, so that its memory estimate sees it.
-    #[cfg(feature = "alioth")]
+    #[cfg(feature = "panel")]
     let shadow_buffers = tui::shadow::ShadowBuffers::try_new(
-        crate::board::FB_STRIDE_BYTES as usize,
-        crate::board::FB_HEIGHT as usize,
+        platform
+            .framebuffer
+            .as_ref()
+            .map_or(fb_stride, |f| f.info.stride_bytes) as usize,
+        fb_height as usize,
     );
     #[cfg(feature = "alioth")]
     crate::random::check(platform.bootargs());
@@ -2288,6 +2350,7 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
     let files = crate::files::Files::new(platform.bootargs());
     let persisted_selection = tui::storage::load_model_selection_with(store_host.as_mut());
     let mut model_host = KernelModelHost {
+        context_preset: crate::chat_mode::boot_context(platform.bootargs()),
         dtb,
         embedded,
         backend,
@@ -2362,6 +2425,9 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
     } else {
         (context_len, max_new_tokens)
     };
+    // Its two gigabytes hold the small models and a long conversation.
+    #[cfg(feature = "ipad-mini4")]
+    let (context_len, max_new_tokens) = (2048.max(context_len), 512.max(max_new_tokens));
     let boot_cfg = SelectConfig {
         context_len,
         max_new_tokens,
@@ -2507,7 +2573,7 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
         println!("BMLLM: TUI MODEL boot state=failed reason={}", reason);
         app_cfg.fail_model_load(reason);
     }
-    app_cfg.allow_reboot = cfg!(feature = "alioth");
+    app_cfg.allow_reboot = cfg!(feature = "panel");
     app_cfg.allow_poweroff = cfg!(feature = "alioth")
         && platform
             .bootargs()
@@ -2539,11 +2605,11 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
     if let Some(sensor) = thermal {
         app_cfg.thermal = Some(Box::new(StaticThermal(sensor)));
     }
-    #[cfg(feature = "alioth")]
+    #[cfg(feature = "panel")]
     app_cfg.initial_log.push(String::from(
-        "boot: TUI mode on alioth framebuffer (serial diagnostic input)",
+        "boot: TUI mode on the board's framebuffer (serial diagnostic input)",
     ));
-    #[cfg(not(feature = "alioth"))]
+    #[cfg(not(feature = "panel"))]
     app_cfg
         .initial_log
         .push(String::from("boot: TUI mode on QEMU virt"));
@@ -2552,46 +2618,53 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
     if let Some(warning) = &changed_model {
         app.warn(warning);
     }
+    if cfg!(feature = "ipad-mini4") {
+        app.navigate(Screen::Chat);
+        app.suggest_screen_minutes(3);
+    }
     println!("BMLLM: TUI RESTORE {}", app.debug_restore_status());
 
-    #[cfg(feature = "alioth")]
+    #[cfg(feature = "panel")]
     let fb = {
-        let info = platform
+        #[cfg(feature = "alioth")]
+        let (info, base, size) = platform.framebuffer.as_ref().map_or(
+            (
+                crate::board::framebuffer_info(),
+                crate::board::CONT_SPLASH_BASE,
+                crate::board::CONT_SPLASH_SIZE,
+            ),
+            |f| (f.info, f.base, f.size),
+        );
+        #[cfg(feature = "ipad-mini4")]
+        let Some((info, base, size)) = platform
             .framebuffer
             .as_ref()
-            .map(|f| f.info)
-            .unwrap_or_else(crate::board::framebuffer_info);
-        let base = platform
-            .framebuffer
-            .as_ref()
-            .map(|f| f.base)
-            .unwrap_or(crate::board::CONT_SPLASH_BASE);
-        let size = platform
-            .framebuffer
-            .as_ref()
-            .map(|f| f.size)
-            .unwrap_or(crate::board::CONT_SPLASH_SIZE);
+            .map(|f| (f.info, f.base, f.size))
+        else {
+            println!("BMLLM: TUI FAIL: the loader left no framebuffer");
+            return false;
+        };
         let _ = (fb_stride, fb_size);
         println!(
-            "BMLLM: TUI alioth fb {}x{} stride={} base=0x{:x} size=0x{:x}",
+            "BMLLM: TUI board fb {}x{} stride={} base=0x{:x} size=0x{:x}",
             info.width, info.height, info.stride_bytes, base, size
         );
-        // SAFETY: the alioth stage-2 MMU identity-maps `base..base+size` (the
-        // continuous-splash framebuffer region) Normal-NC; this SimpleFb is
+        // SAFETY: the board's MMU identity-maps `base..base+size` (the
+        // framebuffer that its loader left on) Normal-NC; this SimpleFb is
         // the sole owner for the rest of this diverging TUI loop and passes
         // noop_cache_clean because Normal-NC needs no cache maintenance.
         match unsafe { SimpleFb::new(base as usize, size as usize, info, noop_cache_clean) } {
             Ok(f) => f,
             Err(e) => {
-                println!("BMLLM: TUI FAIL: alioth framebuffer init: {}", e);
+                println!("BMLLM: TUI FAIL: board framebuffer init: {}", e);
                 return false;
             }
         }
     };
 
-    #[cfg(not(feature = "alioth"))]
+    #[cfg(not(feature = "panel"))]
     let mut dma = AlignedDma([0u8; 48]);
-    #[cfg(not(feature = "alioth"))]
+    #[cfg(not(feature = "panel"))]
     let mut fb = {
         let fb_layout = match Layout::from_size_align(fb_size, 4096) {
             Ok(l) => l,
@@ -2658,19 +2731,14 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
         }
     };
 
-    #[cfg(feature = "alioth")]
+    #[cfg(feature = "panel")]
     crate::board::screen::suspend();
 
     // Keep the UI inside the panel's safe area (rounded corners, curved side
     // edges, punch-hole camera): the same page margins as the boot console.
-    #[cfg(feature = "alioth")]
-    let insets = tui::inset::Insets {
-        left: crate::board::screen::MARGIN_X,
-        top: crate::board::screen::MARGIN_TOP,
-        right: crate::board::screen::MARGIN_X,
-        bottom: crate::board::screen::MARGIN_BOTTOM,
-    };
-    #[cfg(feature = "alioth")]
+    #[cfg(feature = "panel")]
+    let insets = INSETS;
+    #[cfg(feature = "panel")]
     let fb = match tui::inset::InsetFramebuffer::new(fb, insets) {
         Ok(f) => f,
         Err(_) => {
@@ -2679,7 +2747,7 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
         }
     };
     // Draw off screen and copy finished rows, so a redraw does not flash.
-    #[cfg(feature = "alioth")]
+    #[cfg(feature = "panel")]
     let mut fb = {
         let fb = tui::shadow::ShadowFramebuffer::new(fb, shadow_buffers);
         println!("BMLLM: TUI off-screen buffer bytes={}", fb.buffer_bytes());
@@ -2690,7 +2758,7 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
         let info = platform_api::Framebuffer::info(&fb);
         (info.width, info.height)
     };
-    #[cfg(feature = "alioth")]
+    #[cfg(feature = "panel")]
     println!(
         "BMLLM: TUI safe-area insets l={} t={} r={} b={} app={}x{}",
         insets.left, insets.top, insets.right, insets.bottom, fb_width, fb_height
@@ -2714,14 +2782,14 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
     }
 
     // ---- input backends -------------------------------------------------
-    #[cfg(feature = "alioth")]
+    #[cfg(feature = "panel")]
     let mut serial = SerialInput::new(UsbBytes, fb_width, fb_height);
-    #[cfg(feature = "alioth")]
+    #[cfg(feature = "panel")]
     let mut transfer = tui::transfer::Transfer::default();
-    #[cfg(feature = "alioth")]
+    #[cfg(feature = "panel")]
     let touch: Box<dyn InputBackend> = match crate::board::touch::take_input() {
         Some(source) => Box::new(SourceBackend::new(
-            "ft3658u",
+            crate::board::touch::NAME,
             InputOrigin::Touchscreen,
             source,
         )),
@@ -2730,21 +2798,23 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
                 "BMLLM: TUI touch unavailable: {:?}",
                 crate::board::touch::init_state()
             );
-            Box::new(UnavailableTouch::new("platform did not initialize FT3658U"))
+            Box::new(UnavailableTouch::new(
+                "platform did not start its touch screen",
+            ))
         }
     };
-    #[cfg(feature = "alioth")]
+    #[cfg(feature = "panel")]
     let mut touch: Box<dyn InputBackend> = Box::new(tui::inset::InsetBackend::new(
         touch, insets, fb_width, fb_height,
     ));
-    #[cfg(feature = "alioth")]
+    #[cfg(feature = "panel")]
     println!(
         "BMLLM: TUI input backends: {} (tap X Y | swipe X1 Y1 X2 Y2 | key TEXT | enter | backspace | cancel | back | up | down | status | reboot [bootloader]); touch: {}",
         serial.name(),
         touch.name(),
     );
 
-    #[cfg(not(feature = "alioth"))]
+    #[cfg(not(feature = "panel"))]
     let mut devices = {
         // Discover virtio-mmio transports from the DTB and attach the QEMU
         // virtio-input keyboard/tablet devices (Agent C driver).
@@ -2786,9 +2856,9 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
     };
 
     // Tap tolerance follows the panel's pixel density.
-    #[cfg(feature = "alioth")]
-    let shorter_side = crate::board::FB_WIDTH;
-    #[cfg(not(feature = "alioth"))]
+    #[cfg(feature = "panel")]
+    let shorter_side = PANEL.0;
+    #[cfg(not(feature = "panel"))]
     let shorter_side = fb_width.min(fb_height);
     let mut router = InputRouter::for_screen(shorter_side);
     let mut guard = GenGuard::new(thermal_policy, platform.thermal, bench_clock);
@@ -2810,13 +2880,13 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
         if mid.enabled { "on" } else { "off" }
     );
     // Touch events still in the ring that had their feedback inside a step.
-    #[cfg(feature = "alioth")]
+    #[cfg(feature = "panel")]
     let mut ring_seen = 0usize;
     // A console tap that had its feedback inside a step.
-    #[cfg(feature = "alioth")]
+    #[cfg(feature = "panel")]
     let mut serial_seen = false;
     // virtio events cannot be looked at without taking them.
-    #[cfg(not(feature = "alioth"))]
+    #[cfg(not(feature = "panel"))]
     let mut held = tui::midstep::Held::new(InputOrigin::PhysicalKeyboard);
     let mut pending_input_ns: Option<u64> = None;
     let mut last_ui_ns: Option<u64> = None;
@@ -2828,13 +2898,13 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
     let mut last_hits_epoch = app.hits_epoch();
     let mut last_seen_tokens = app.stats().generated_tokens as u64;
     let mut recorded_tokens_total = 0u64;
-    #[cfg(feature = "alioth")]
+    #[cfg(feature = "panel")]
     let mut last_serial_counts = (0u32, 0u32);
-    #[cfg(feature = "alioth")]
+    #[cfg(feature = "panel")]
     let mut touch_log = TouchLog::default();
-    #[cfg(feature = "alioth")]
+    #[cfg(feature = "panel")]
     let mut stop_tap_ns: Option<u64> = None;
-    #[cfg(feature = "alioth")]
+    #[cfg(feature = "panel")]
     let mut last_render_ns = 0u64;
     #[cfg(feature = "alioth")]
     let free_before_web = crate::board::heap::stats().free_bytes;
@@ -2873,7 +2943,7 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
     };
     #[cfg(feature = "alioth")]
     report(&app);
-    #[cfg(feature = "alioth")]
+    #[cfg(feature = "panel")]
     let mut prompt_lines = 0u32;
     #[cfg(feature = "alioth")]
     let mut idle_loop = IdleLoop::default();
@@ -2884,14 +2954,13 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
             .bootargs()
             .is_some_and(|args| args.split_whitespace().any(|a| a == arg))
     };
-    let asked = |arg: &str| cfg!(feature = "alioth") && has_bootarg(arg);
     let mut load_gaps: Option<Box<flight_recorder::Recorder>> = None;
     let mut heat = HeatTracker::default();
     // The longest turn since the health answer was last made, and when that is
     // next due.
     #[cfg(feature = "alioth")]
     let (mut turn_max_ns, mut last_turn_ns, mut health_due_ns) = (0u64, None::<u64>, 0u64);
-    let mut idle = IdleGate::new(asked("bmllm.idle=on"));
+    let mut idle = IdleGate::new(cfg!(feature = "panel") && !has_bootarg("bmllm.idle=off"));
     #[cfg(feature = "alioth")]
     if idle.enabled() {
         platform_alioth::platform::enable_brief_waits();
@@ -2913,8 +2982,17 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
     #[cfg(feature = "tune")]
     let mut tune =
         crate::tune::Tune::new(platform.bootargs(), info, &mut app, platform.clock.now_ns());
+    #[cfg(feature = "ipad-mini4")]
+    let mut battery_due_ns = 0u64;
     loop {
         let now = platform.clock.now_ns();
+        // It takes the gauge a twentieth of a second to answer.
+        #[cfg(feature = "ipad-mini4")]
+        if now >= battery_due_ns && !app.is_working() {
+            battery_due_ns = now + 60_000_000_000;
+            crate::board::gauge::refresh();
+            app.set_battery(crate::board::gauge::level().map(|b| (b.percent, b.milliamps > 0)));
+        }
         #[cfg(feature = "alioth")]
         {
             platform_alioth::failsafe::served(flight_recorder::Service::MainLoop);
@@ -3010,7 +3088,7 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
         } else {
             mid.idle();
         }
-        #[cfg(feature = "alioth")]
+        #[cfg(feature = "panel")]
         {
             // A tap is two events.
             inp.marked = if core::mem::take(&mut serial_seen) {
@@ -3035,9 +3113,10 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
             }
             touch_log.print(now, router.taps());
             let mut say = |line: &str| println!("BMLLM: TUI {line}");
-            while let Some(talk) = serial.take_voice() {
+            while let Some(_talk) = serial.take_voice() {
+                #[cfg(feature = "alioth")]
                 if let Some(voice) = voice.as_mut() {
-                    voice.press(&mut app, talk);
+                    voice.press(&mut app, _talk);
                 }
             }
             while let Some(command) = serial.take_transfer() {
@@ -3066,7 +3145,7 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
                 );
             }
         }
-        #[cfg(not(feature = "alioth"))]
+        #[cfg(not(feature = "panel"))]
         {
             inp.marked = held.len();
             inp.pump(&mut held, &mut router, &mut app, now);
@@ -3094,7 +3173,9 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
             }
             #[cfg(feature = "alioth")]
             let moving = transfer.is_sending() || web.as_ref().is_some_and(|w| w.transferring());
-            #[cfg(not(feature = "alioth"))]
+            #[cfg(feature = "ipad-mini4")]
+            let moving = transfer.is_sending();
+            #[cfg(not(feature = "panel"))]
             let moving = false;
             let again = asked_now.is_some() && !end.began_at(now);
             if end.step(now, moving, again) == EndStep::Finish {
@@ -3110,10 +3191,10 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
         }
         router.tick(&mut app, now);
         if gen_before_input && !app.is_generating() {
-            #[cfg(feature = "alioth")]
+            #[cfg(feature = "panel")]
             println!("BMLLM: TUI CHAT interrupted by input");
             // From the release of the Stop tap to the engine being idle.
-            #[cfg(feature = "alioth")]
+            #[cfg(feature = "panel")]
             if inp.items > 0 && router.last_tap_ns() > 0 {
                 let idle = platform.clock.now_ns();
                 println!(
@@ -3150,13 +3231,13 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
             }
         }
         // A console line seen inside the step that stops the reply.
-        #[cfg(not(feature = "alioth"))]
+        #[cfg(not(feature = "panel"))]
         let early_stop = false;
-        #[cfg(feature = "alioth")]
+        #[cfg(feature = "panel")]
         let mut early_stop = false;
-        #[cfg(feature = "alioth")]
+        #[cfg(feature = "panel")]
         let step_start = platform.clock.now_ns();
-        #[cfg(feature = "alioth")]
+        #[cfg(feature = "panel")]
         let prompt_before = (app.is_generating() && app.stats().decode_tok_s.is_none())
             .then(|| app.stats().context_used);
         // Between layers of a long step the guard is polled as in infer mode,
@@ -3185,7 +3266,7 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
                 let start = clock.now_ns();
                 if mid.due(start) {
                     // A short turn for input: read, mark, leave for the loop.
-                    #[cfg(feature = "alioth")]
+                    #[cfg(feature = "panel")]
                     {
                         while let Some(event) = crate::board::touch::peek(ring_seen) {
                             ring_seen += 1;
@@ -3217,15 +3298,17 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
                             Some(EarlyLine::Cancel) => early_stop = true,
                             None => {}
                         }
+                        #[cfg(feature = "alioth")]
                         if let Some(web) = &mut web {
                             web.poll(start);
                             early_stop |= web.stop_asked();
                         }
+                        #[cfg(feature = "alioth")]
                         if let Some(station) = &mut station {
                             station.poll(start);
                         }
                     }
-                    #[cfg(not(feature = "alioth"))]
+                    #[cfg(not(feature = "panel"))]
                     {
                         let before = held.len();
                         for dev in devices.iter_mut().flatten() {
@@ -3270,11 +3353,11 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
                 if early_stop {
                     return StepSignal::Stop;
                 }
-                #[cfg(not(feature = "alioth"))]
+                #[cfg(not(feature = "panel"))]
                 if stop.is_some_and(|r| router.queued_tap_in(r, held.events()).is_some()) {
                     return StepSignal::Stop;
                 }
-                #[cfg(feature = "alioth")]
+                #[cfg(feature = "panel")]
                 if let Some(rect) = stop {
                     let events = (0..)
                         .map_while(crate::board::touch::peek)
@@ -3290,10 +3373,10 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
                 StepSignal::Go
             },
         );
-        #[cfg(feature = "alioth")]
+        #[cfg(feature = "panel")]
         let step_ns = platform.clock.now_ns().saturating_sub(step_start);
         // A Stop that ended the step: its delay, from the release to idle.
-        #[cfg(feature = "alioth")]
+        #[cfg(feature = "panel")]
         if let Some(tap_ns) = stop_tap_ns.take() {
             if !app.is_generating() {
                 println!(
@@ -3303,7 +3386,7 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
             }
         }
         // Where the time before the first token goes, a few lines per turn.
-        #[cfg(feature = "alioth")]
+        #[cfg(feature = "panel")]
         match prompt_before {
             // Not the tick that only left room to draw the progress line.
             Some(before)
@@ -3369,7 +3452,7 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
                 } else {
                     // Where a long decode iteration went: the engine step, the
                     // previous redraw, or the rest (mostly console output).
-                    #[cfg(feature = "alioth")]
+                    #[cfg(feature = "panel")]
                     if gap > perf.decode_max_gap_ns && gap > 1_000_000_000 {
                         println!(
                             "BMLLM: TUI SLOW decode_gap_ms={} step_ms={} last_render_ms={}",
@@ -3401,17 +3484,20 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
         platform_alioth::failsafe::served(flight_recorder::Service::Display);
         let render_end = platform.clock.now_ns();
         let render_ns = render_end.saturating_sub(render_start);
-        #[cfg(feature = "alioth")]
+        #[cfg(feature = "panel")]
         {
             last_render_ns = render_ns;
         }
         perf.render_calls += 1;
         perf.render_ns_total = perf.render_ns_total.saturating_add(render_ns);
         let presents = app.last_present_count();
-        #[cfg(feature = "alioth")]
+        #[cfg(feature = "panel")]
         if serial.take_status_request() {
-            record_sample(platform);
-            platform_alioth::failsafe::report();
+            #[cfg(feature = "alioth")]
+            {
+                record_sample(platform);
+                platform_alioth::failsafe::report();
+            }
             println!(
                 "BMLLM: TUI STATUS screen={} width={} height={} model={:?}",
                 app.screen().as_str(),
@@ -3569,6 +3655,12 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
         if app.screen_level() != screen_level {
             screen_level = app.screen_level();
             println!("BMLLM: TUI POWER screen={}", screen_level.as_str());
+            #[cfg(feature = "ipad-mini4")]
+            crate::board::backlight::set(match screen_level {
+                tui::power::ScreenLevel::Normal => 100,
+                tui::power::ScreenLevel::Dim => 30,
+                tui::power::ScreenLevel::Blank => 0,
+            });
         }
         // Nothing computes, moves or has come in: wait a few milliseconds. The
         // timer tick on core 0 serves the watchdog, USB and touch as before.
@@ -3582,7 +3674,9 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
                 || transfer.is_sending()
                 || web.as_ref().is_some_and(|w| w.transferring())
         };
-        #[cfg(not(feature = "alioth"))]
+        #[cfg(feature = "ipad-mini4")]
+        let traffic = crate::board::touch::pending() || transfer.is_sending();
+        #[cfg(not(feature = "panel"))]
         let traffic = false;
         let busy =
             traffic || inp.items > 0 || ending.is_some() || app.is_working() || guest.is_busy();
@@ -3620,6 +3714,12 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
                 idle.waited(waited);
                 flight_recorder::RECORDER.idled(waited / 1_000);
             }
+            #[cfg(feature = "ipad-mini4")]
+            {
+                let from = platform.clock.now_ns();
+                platform.rest();
+                idle.waited(platform.clock.now_ns().saturating_sub(from));
+            }
         } else {
             core::hint::spin_loop();
         }
@@ -3627,10 +3727,10 @@ pub fn run(platform: &mut KernelPlatform) -> bool {
 }
 
 /// USB CDC-ACM console as the diagnostic byte source.
-#[cfg(feature = "alioth")]
+#[cfg(feature = "panel")]
 struct UsbBytes;
 
-#[cfg(feature = "alioth")]
+#[cfg(feature = "panel")]
 impl ByteSource for UsbBytes {
     fn read_byte(&mut self) -> Option<u8> {
         crate::board::read_byte()
@@ -3700,14 +3800,14 @@ impl IdleLoop {
 }
 
 /// Touch counters for the log: printed when they change, at most every 5 s.
-#[cfg(feature = "alioth")]
+#[cfg(feature = "panel")]
 #[derive(Default)]
 struct TouchLog {
     last: (crate::board::touch::Counts, u64),
     next_ns: u64,
 }
 
-#[cfg(feature = "alioth")]
+#[cfg(feature = "panel")]
 impl TouchLog {
     fn print(&mut self, now: u64, taps: u64) {
         let c = crate::board::touch::counts();
@@ -3728,10 +3828,10 @@ impl TouchLog {
 
 /// QEMU virtio-input device as an input backend. Keys are physical-keyboard
 /// origin (they hide the soft keyboard); the tablet's touches are unaffected.
-#[cfg(not(feature = "alioth"))]
+#[cfg(not(feature = "panel"))]
 struct VirtioBackend(VirtioInput<'static>);
 
-#[cfg(not(feature = "alioth"))]
+#[cfg(not(feature = "panel"))]
 impl InputBackend for VirtioBackend {
     fn name(&self) -> &'static str {
         "virtio-input"
@@ -3784,7 +3884,7 @@ fn render_marked(
 }
 
 /// Queued taps handled, each with its own redraw, before the rest of the loop.
-#[cfg(feature = "alioth")]
+#[cfg(feature = "panel")]
 const MAX_TAPS_PER_TURN: usize = 4;
 
 /// Per-iteration input bookkeeping.
@@ -3845,7 +3945,13 @@ fn handle_system_request(platform: &KernelPlatform, req: SystemRequest) {
         }
         let _ = platform.serial_command(name);
     }
-    #[cfg(not(feature = "alioth"))]
+    #[cfg(feature = "ipad-mini4")]
+    {
+        // Everything ran from memory: a restart brings iPadOS back.
+        let _ = platform;
+        crate::board::watchdog::restart();
+    }
+    #[cfg(not(feature = "panel"))]
     {
         let _ = platform;
         println!("BMLLM: TUI system request ignored (no reboot target on QEMU)");
@@ -3934,7 +4040,8 @@ impl GenGuard {
             pacing,
             self.stopped_warning,
             self.temp_mc,
-            crate::thermal::CHAT_RESUME_BELOW_MC,
+            // The guard reads the sensor again and must not find it warmer.
+            crate::thermal::CHAT_RESUME_BELOW_MC - 1_000,
         );
         let cooldown = self.guard.cooldown_remaining_ns(now);
         app.set_thermal_cooldown_at(now, pacing.max(cooldown));
@@ -4032,16 +4139,20 @@ impl GenGuard {
                 self.show_hot_warning(app);
             }
             self.last_end_ns = Some(now);
+            // The reading from before the reply would let the next one begin.
+            self.temp_mc = self.sensor.and_then(ThermalSensor::read_millicelsius);
             self.update_cooldown(app, now);
         }
     }
 
     fn stop(&mut self, app: &mut App, warning: String) {
         println!("BMLLM: TUI thermal {}", warning);
-        self.stopped_warning = true;
+        // Refused only because the phone had not cooled yet: not a stop that
+        // the whole pause must follow.
+        self.stopped_warning |= self.guard.state() != ThermalState::Cooldown;
         self.braking = false;
         app.set_thermal_warning(Some(warning));
-        app.on_action(UiAction::Cancel);
+        app.thermal_stop();
         if let Some(reason) = self.guard.stop_reason() {
             app.note_reply_end(&crate::thermal::stopped_line(reason));
         }

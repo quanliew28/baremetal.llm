@@ -461,3 +461,72 @@ fn roundtrip_benchmark_to_json_is_parsed_by_benchcmp() {
     assert_eq!(parsed.cpu_features.neon, cpu.neon);
     assert_eq!(parsed.cpu_features.dotprod, cpu.dotprod);
 }
+
+#[test]
+fn fail_on_refusal_exits_nonzero_but_still_writes_reports() {
+    let android = fixture("synthetic_android.json");
+    let baremetal = fixture("synthetic_baremetal.json");
+    let mismatch = fixture("synthetic_mismatch_backend.json");
+
+    // Default: a refused comparison is reported but the tool still succeeds.
+    let dir = tmp_dir("refuse-default");
+    let ok = Command::new(env!("CARGO_BIN_EXE_benchcmp"))
+        .arg("--out")
+        .arg(&dir)
+        .arg(&android)
+        .arg(&baremetal)
+        .arg(&mismatch)
+        .output()
+        .expect("run benchcmp");
+    assert!(ok.status.success(), "default run should succeed: {ok:?}");
+    assert!(dir.join("report.md").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // --fail-on-refusal: exit non-zero, but the reports are still written.
+    let dir = tmp_dir("refuse-strict");
+    let failed = Command::new(env!("CARGO_BIN_EXE_benchcmp"))
+        .arg("--fail-on-refusal")
+        .arg("--out")
+        .arg(&dir)
+        .arg(&android)
+        .arg(&baremetal)
+        .arg(&mismatch)
+        .output()
+        .expect("run benchcmp");
+    assert!(
+        !failed.status.success(),
+        "should fail on refusal: {failed:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&failed.stderr).contains("refused"),
+        "stderr: {}",
+        String::from_utf8_lossy(&failed.stderr)
+    );
+    assert!(
+        dir.join("report.md").exists(),
+        "reports should still be written on refusal"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn accepts_equals_form_long_options() {
+    // GNU-style "--flag=value" must work the same as "--flag value".
+    let dir = tmp_dir("equals");
+    let out = Command::new(env!("CARGO_BIN_EXE_benchcmp"))
+        .arg(format!("--out={}", dir.to_str().unwrap()))
+        .arg("--title=synthetic equals")
+        .arg(fixture("synthetic_android.json"))
+        .arg(fixture("synthetic_baremetal.json"))
+        .output()
+        .expect("run benchcmp");
+    assert!(out.status.success(), "{out:?}");
+    let report = dir.join("report.md");
+    assert!(report.exists(), "--out=DIR should be honoured");
+    let text = std::fs::read_to_string(&report).unwrap();
+    assert!(
+        text.contains("synthetic equals"),
+        "--title=VALUE should be honoured, report was: {text}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

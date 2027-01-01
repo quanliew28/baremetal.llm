@@ -625,6 +625,26 @@ fn what_the_user_does_ends_the_job_first() {
     }
 }
 
+/// The guard is not the person at the phone: its client is told of the heat, and
+/// the next job begins as soon as the phone is cool.
+#[test]
+fn a_thermal_stop_says_so_and_holds_nothing_back() {
+    let mut phone = Phone::new();
+    phone.tick();
+    let id = phone.post(&body("one", ""));
+    phone.tick();
+    assert!(phone.app.is_generating());
+    phone.app.thermal_stop();
+    let mut got = Got::default();
+    phone.drain(id, &mut got);
+    assert!(got.end && got.status == 503, "{}", got.body);
+    assert!(got.body.contains("cooling_down"), "{}", got.body);
+    let id = phone.post(&body("two", ""));
+    phone.tick();
+    assert!(phone.app.is_generating());
+    phone.app.api_cancel(id);
+}
+
 #[test]
 fn waiting_jobs_and_the_thermal_guard() {
     let mut phone = Phone::new();
@@ -735,4 +755,18 @@ fn health_and_models() {
         .contains("\"tiny\""));
     assert!(phone.app.api_get(&Route::Model("tiny".into())).is_ok());
     assert!(phone.app.api_get(&Route::Model("x".into())).is_err());
+}
+
+#[test]
+fn the_switch_needs_a_server() {
+    let mut phone = Phone::new();
+    let refused = phone.app.web_settings_change("api=on").unwrap_err();
+    assert!(refused.contains("web page over the cable"), "{refused}");
+    phone.app.adjust_setting(crate::app::Setting::Api, 1);
+    assert!(!phone.app.api_on());
+    phone.app.offer_api(false);
+    phone.app.web_settings_change("api=on").unwrap();
+    assert!(phone.app.api_on());
+    phone.app.adjust_setting(crate::app::Setting::Api, 1);
+    assert!(!phone.app.api_on());
 }

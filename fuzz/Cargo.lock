@@ -53,6 +53,8 @@ dependencies = [
  "applang",
  "benchcmp",
  "block-device",
+ "compute",
+ "context-memory",
  "file-share",
  "fs-exfat",
  "fs-fat32",
@@ -110,6 +112,15 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 [[package]]
 name = "compute"
 version = "0.1.0"
+
+[[package]]
+name = "context-memory"
+version = "0.1.0"
+dependencies = [
+ "compute",
+ "platform-api",
+ "storage-api",
+]
 
 [[package]]
 name = "exec-graph"
@@ -186,6 +197,7 @@ version = "0.1.0"
 dependencies = [
  "backend-api",
  "compute",
+ "context-memory",
  "exec-graph",
  "model-format",
  "paged-weights",

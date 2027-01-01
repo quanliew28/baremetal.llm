@@ -58,6 +58,9 @@ jobs:
     steps:
       # actions/checkout pinned SHA reused from .github/workflows/ci.yml.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # Gradle 8.14 runs for both the dependency inventory and the APK.
+      - name: Use the runner's preinstalled Java 17
+        run: echo "JAVA_HOME=${JAVA_HOME_17_X64:?}" >> "$GITHUB_ENV"
       - name: Add aarch64-unknown-none target and llvm-tools
         run: |
           rustup target add aarch64-unknown-none
@@ -87,6 +90,9 @@ jobs:
     steps:
       # actions/checkout pinned SHA reused from .github/workflows/ci.yml.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # Gradle 8.14 runs for both the dependency inventory and the APK.
+      - name: Use the runner's preinstalled Java 17
+        run: echo "JAVA_HOME=${JAVA_HOME_17_X64:?}" >> "$GITHUB_ENV"
       - name: Use runner preinstalled Android NDK
         shell: bash
         run: |
@@ -173,8 +179,9 @@ jobs:
           mkdir -p "$out"
           cp "$apk" "$out/"
           cp "${apk}.sha256" "$out/"
-          echo "APK_FILE=$(basename "$apk")" >> "$GITHUB_ENV"
-          echo "APK_SHA_FILE=$(basename "$apk").sha256" >> "$GITHUB_ENV"
+          APK_FILE="$(basename "$apk")"
+          APK_SHA_FILE="${APK_FILE}.sha256"
+          export APK_FILE
 
           python3 - "$out/PROVENANCE.json" <<'PY'
           import json, os, subprocess, sys
@@ -187,7 +194,7 @@ jobs:
               "schema": "bmllm-release-provenance-v1",
               "artifact_set": "android-apk",
               "version": open("VERSION", encoding="utf-8").read().strip(),
-              "artifact": os.environ.get("APK_FILE", ""),
+              "artifact": os.environ["APK_FILE"],
               "commit": os.environ.get("GITHUB_SHA", ""),
               "ref": os.environ.get("GITHUB_REF", ""),
               "ref_name": os.environ.get("GITHUB_REF_NAME", ""),

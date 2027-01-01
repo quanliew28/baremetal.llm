@@ -1,0 +1,11 @@
+[package]
+name = "context-lab"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Long-context workloads, scoring and reports for the benchmark lab (Phases 71, 76)"
+
+[dependencies]
+
+[lints]
+workspace = true

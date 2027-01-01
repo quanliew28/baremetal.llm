@@ -210,6 +210,8 @@ Update this table as evidence is collected.
 | Boot entry state | UNKNOWN | UNKNOWN | | |
 | GIC | Live-DT declarations observed | D2 live DT / M1 hash match | `docs/M1-DEVICE-INVENTORY.md` D2 | Runtime access, routing, security and initialization remain UNKNOWN |
 | Timer | Live-DT and Linux runtime baseline observed | D2 live DT / D4 runtime | `docs/M1-DEVICE-INVENTORY.md` D2/D4 | CNTFRQ_EL0, timer access, PPI mapping, payload delivery and EL/trap state remain UNKNOWN |
+| GIC | UNKNOWN | UNKNOWN | | |
+| Timer | UNKNOWN | UNKNOWN | | |
 | UART | UNKNOWN | UNKNOWN | | |
 | Display panel | UNKNOWN | UNKNOWN | | |
 | Touch controller | UNKNOWN | UNKNOWN | | |

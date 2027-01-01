@@ -50,6 +50,15 @@ impl<'a, R: Regs, M: Memory> Io<'a, R, M> {
         }
     }
 
+    /// Publishes a ring again if the chip has not taken all of it.
+    pub(super) fn remind(&mut self, ring: &Ring) {
+        match ring.untaken(self.mem) {
+            Ok(true) => self.publish(ring),
+            Ok(false) => {}
+            Err(_) => self.faults += 1,
+        }
+    }
+
     pub(super) fn take_faults(&mut self) -> u32 {
         core::mem::take(&mut self.faults)
     }

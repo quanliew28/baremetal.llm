@@ -1,6 +1,6 @@
 <h1 align="center">baremetal.llm</h1>
 
-<p align="center"><b>We deleted the operating system. The phone still runs an LLM.</b></p>
+<p align="center"><b>Run a language model directly on a POCO F3, with Android still on disk.</b></p>
 
 <p align="center">
   No Linux. No Android. No libc.<br>
@@ -8,6 +8,8 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/quanliew28/baremetal.llm/actions/workflows/ci.yml"><img src="https://github.com/quanliew28/baremetal.llm/actions/workflows/ci.yml/badge.svg?branch=main" alt="Public main CI"></a>
+  <img src="https://img.shields.io/badge/bare_metal-ARM64-blue" alt="Bare-metal ARM64">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
   <img src="https://img.shields.io/badge/Rust-no__std-orange?logo=rust" alt="Rust, no_std">
   <img src="https://img.shields.io/badge/operating_system-none-black" alt="Operating system: none">
@@ -20,15 +22,30 @@
 </p>
 <p align="center"><sub>Not a render. The first boot on a real POCO F3, with no operating system (December 2026).</sub></p>
 
+[Search the wiki](https://quanliew28.github.io/baremetal.llm/) · [Start here](docs/QUICKSTART.md) · [Documentation](docs/README.md) · [Hardware](docs/PORTING.md) · [Benchmarks](docs/PERFORMANCE.md) · [Roadmap](docs/ROADMAP.md) · [Contributing](CONTRIBUTING.md)
+
 ## The short version
 
-Your phone runs a whole operating system before an AI model gets to say one
-word. We wanted to know what happens if you take all of it away.
+**baremetal.llm** is a Rust inference engine for GGUF models. The freestanding kernel loads into RAM over USB, starts eight cores on the POCO F3 and draws its own chat interface. You can also use the engine on a computer, under Android or in QEMU.
 
-So we wrote a kernel in Rust that does one job: **think**. It loads into RAM
-over USB, starts all 8 CPU cores, draws its own chat screen and runs the model.
-Hold the power button and Android comes back, because nothing was written to the
-phone.
+| Alpha 2 capability | Verified scope |
+|---|---|
+| POCO F3 (Alioth) | Android and RAM-only kernel inference. [Deployment and recovery](docs/PORTING.md) |
+| Redmi Note 9 Pro (Joyeuse) | [M3-B.3 host validation](docs/M3B3-VALIDATOR.md) and device-tree inspection. Boot remains unverified |
+| Distributed inference | [Independent API requests or a split model](docs/DISTRIBUTED.md). A Mac and one POCO matched full-model logits over USB and Wi-Fi, including checkpoint recovery and worker rejoin |
+| Tap applications | [Generate and test programs](docs/phase39/README.md). See [numeric controls and general app results](docs/phase54/README.md). Review behavior before installing |
+
+```mermaid
+flowchart TD
+  CLI[Hosted CLI] --> Engine[Shared Rust inference core]
+  Android[Android JNI] --> Engine
+  Kernel[Alioth or QEMU kernel] --> Engine
+  Model[GGUF weights and tokenizer] --> Engine
+  Engine --> CPU[Scalar or ARM64 CPU]
+  Engine --> GPU[Optional Adreno on Alioth]
+```
+
+See the [architecture guide](docs/ARCHITECTURE.md) for execution and memory contracts.
 
 **One 10-minute run of Qwen3.5 0.8B on the phone, no operating system:**
 
@@ -94,8 +111,9 @@ Bare metal on the POCO F3, with how each item was checked:
 | The phone's own cameras (`bmllm.camera=on`) | Early: the front and main cameras give pictures, and the model described one from the front camera rightly. Needs files from your own phone |
 | Talking to the phone (`bmllm.voice=on`) | Early: it listens, answers and drives the loudspeaker without a computer, but has not yet answered a spoken question rightly ([results](docs/phase37/HARDWARE-VALIDATION.md)) |
 | Model downloads over HTTPS | Work through a computer on the cable, which passes the encrypted bytes on |
-| Wi-Fi (`bmllm.wifi=on`) | Early: the phone turns its radio on without Android and joined one WPA2 network and downloaded a 92 MB model from Hugging Face. Tried with one router only; downloads are still started from the web page over the cable. Needs firmware from your own phone ([state](docs/wifi/PHONE.md)) |
-| API for programs written for OpenAI's | Works, on the phone, over the cable; off until you make a key ([how](docs/phase36/OPENAI-API.md)) |
+| Wi-Fi (`bmllm.wifi=on`) | Early: the phone turns its radio on without Android and joined one WPA2 network and downloaded a 92 MB model from Hugging Face. Tried with one router only. Downloads are started from the web page over the cable; over Wi-Fi the phone can offer its settings page and the API, both off until you turn them on. Needs firmware from your own phone ([state](docs/wifi/PHONE.md)) |
+| API for programs written for OpenAI's | Works, on the phone, over the cable and over Wi-Fi, each with a switch and a key of its own; off until you switch it on. It is plain HTTP, so use it only in a network you trust ([how](docs/API.md)) |
+| Long chats in less memory (`bmllm.ctxmem=`) | Off by default. The int8 cache halves the memory and lost no answers in our tests, but is slower. `horizon` keeps old text in pages and reads the ones that match: faster at long lengths, and with some models it recalls less ([results](docs/phase72/README.md)) |
 | Web page over the USB cable (`bmllm.net=usb`) | Works, on the phone, from macOS: chat, saved chats, model choice. Protected by a six-digit code, over plain HTTP, and reachable only from the computer at the other end |
 | Unplugging the cable | The console and the page come back by themselves; nothing was lost in 25 forced disconnects and 4 by hand |
 | Thermal stop | Works, on the phone: a run was stopped when the temperature rose too fast |
@@ -125,6 +143,18 @@ and their evidence status are in
 [`docs/inference.md`](docs/inference.md) and [`models/README.md`](models/README.md).
 
 ## How fast is it?
+
+**Alpha 2 on a POCO F3.** Android SmolLM2 135M Instruct Q4_0, four workers, 32 generated tokens. Medians of five measured runs per mode after warmup. All measured token sequences matched.
+
+| Backend | Prompt tokens/s | Decode tokens/s |
+|---|---:|---:|
+| ARM64 CPU | 468.33 | 260.78 |
+| Adreno GPU | 160.28 | 47.64 |
+| 50% GPU share | 245.17 | 63.09 |
+
+Use CPU first for this workload. In a separate [RAM-only Stories15M Q4_0 comparison](docs/PERFORMANCE.md#phase-58-on-alioth), four workers generated the same 64 tokens with 53% less combined KV and scratch memory using `bmllm.fit=on`. The models differ, so these results do not measure OS overhead. See [device evidence and endurance limits](docs/phase50/README.md).
+
+### Other workloads
 
 ### On the phone, without Android
 
@@ -262,6 +292,9 @@ tools/release-gate.sh      # the full release check (clean work tree required)
 
 ## Known limitations
 
+- The Android endurance trial stopped after 330 seconds at its 40 °C battery cutoff. One-hour endurance and energy per token remain unverified.
+- Two-phone validation remains open. [Save and restore both KV partitions](docs/DISTRIBUTED.md#checkpoint-and-resume) on one trusted host. [Troubleshooting](docs/TROUBLESHOOTING.md) covers worker errors.
+
 - Bare metal supports one phone, the POCO F3 (`alioth`). Other phones are untested and unsupported.
 - Touch is on by default only in the touch interface (`bmllm.mode=tui`).
 - The GPU helps only the 27B ternary model, and an image with it holds your
@@ -292,6 +325,12 @@ tools/release-gate.sh      # the full release check (clean work tree required)
 | `docs/` | Architecture, hardware notes, reports for each development phase |
 
 ## Learn more
+
+- [Documentation index](docs/README.md) · [FAQ](docs/FAQ.md) · [Roadmap through Phase 60](docs/ROADMAP.md)
+- [Paced Android inference, Adreno, Hexagon and app generation](docs/phase54/README.md)
+- [Phase 60 release decision](docs/ROADMAP.md#phase-60-release-decision) · Alpha 2 remains a developer preview.
+- [Phase 59 candidate audit and endurance results](docs/phase59/README.md)
+- [Alpha 2 device results and limitations](docs/phase50/README.md)
 
 - [Board inventory and Joyeuse device-tree inspection](docs/phase40/README.md)
 - [Distribute inference requests across API workers](docs/phase41/README.md)

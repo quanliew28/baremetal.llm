@@ -84,15 +84,17 @@ stage "fmt"            cargo fmt --all -- --check
 stage "clippy"         cargo clippy --workspace --all-targets -- -D warnings
 stage "unsafe inventory drift" python3 tools/security/unsafe_inventory.py --check tools/security/unsafe-baseline.json
 stage "host tests"     cargo test --workspace
-stage "platform host tests (qemu-virt, alioth)" \
-    bash -c 'cd platform/qemu-virt && cargo test --quiet && cd ../alioth && cargo test --quiet'
+stage "platform host tests (qemu-virt, alioth, ipad-mini4)" \
+    bash -c 'cd platform/qemu-virt && cargo test --quiet && cd ../alioth && cargo test --quiet && cd ../ipad-mini4 && cargo test --quiet'
 stage "no_std core (aarch64-unknown-none)" tools/ci/nostd.sh no-std-core
 stage "kernel clippy (aarch64-unknown-none)" tools/ci/nostd.sh kernel-clippy
 stage "qcom-ipc research workspace (private, F23-LIC-1)" tools/ci/nostd.sh qcom-ipc
 stage "platform qemu-virt clippy (aarch64-unknown-none)" tools/ci/nostd.sh qemu-virt-clippy
 stage "platform alioth clippy/build (aarch64-unknown-none)" tools/ci/nostd.sh alioth-clippy-build
 stage "alioth kernel clippy (aarch64-unknown-none)" tools/ci/nostd.sh alioth-kernel-clippy
+stage "ipad-mini4 clippy/build (aarch64-unknown-none)" tools/ci/nostd.sh ipad-clippy-build
 stage "tools safety guard" tools_safety_guard
+stage "several devices: messages and sharing" python3 -B tools/devices/test_devices.py
 stage "deployment safety mocks" tests/deploy/run.sh
 stage "ounpu isolation (C21-2)" tools/ci/ounpu-isolation.sh
 if [ -f kernel/Cargo.toml ]; then

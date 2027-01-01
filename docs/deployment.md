@@ -1,5 +1,7 @@
 # Alioth boot artifact and RAM-only deployment procedure
 
+> [Hardware checklist](PORTING.md) · [Recovery](RECOVERY.md). Verify the selected device and unlock state directly in fastboot. Android properties can disagree with the bootloader. Stop if fastboot cannot confirm an unlocked Alioth. This procedure does not apply to Joyeuse.
+
 Status: the builder is **host-only** (it never runs `fastboot`, flash, erase,
 boot, or modifies a phone). The alioth path has since been executed in
 owner-approved windows: stage 1, opt-in stage 2 inference, SMP, opt-in EPSS
@@ -393,7 +395,9 @@ tools/alioth-run.sh target/alioth/run.img --hold     # leave the kernel holding 
 | `bmllm.wdt=on` | APSS watchdog, bite 13 s, petted at 100 Hz (IRQ-masked hangs) |
 | `bmllm.kv=f32\|f16\|q8_0` | K/V cache in 32, 16 (default) or 8 bits; see `docs/phase30/KERNELS.md` |
 | `bmllm.gpu_auto=off` | with `bmllm.gpu=infer`: give the model to the GPU even where the CPU is expected to be faster; see `docs/phase32/AUTO-PLACE.md` |
-| `bmllm.idle=on` | the main core rests after 500 ms without work; see `docs/phase35/IDLE-SCREEN-PROFILES.md` |
+| `bmllm.idle=off` | the main core no longer rests after 500 ms without work (it does by default); see `docs/phase35/IDLE-SCREEN-PROFILES.md` |
+| `bmllm.api=on` | the OpenAI-compatible API is on from the start; see `docs/API.md` |
+| `bmllm.api_key=<sha256>`, `bmllm.api_wifi_key=<sha256>` | the API's key over the cable (and the API is on), and over Wi-Fi; see `docs/API.md` |
 | `bmllm.battery=on` | reads the battery every 5 s, never writes to it; see `docs/phase35/BATTERY.md` |
 | `bmllm.prompt=fox\|long\|longer` | the prompt of `bmllm.mode=infer`: 10, 250 or 1,750 tokens |
 
@@ -404,6 +408,8 @@ Drills verified on the phone 2026-12-16 (`bmllm.mode=test-panic|test-loop|test-h
 all three came back to Android unaided (t+36 s / t+53 s / t+67 s). Only a
 failure before stage-2 failsafe setup (stage 1, MMU, DT parse) still needs a
 Power hold.
+
+For fixed CPU `infer` and `soak` workloads, [Phase 58](PERFORMANCE.md#phase-58-on-alioth) adds `bmllm.fit=on` to size the session from the encoded prompt and generation limit. This setting leaves CPU clocks, worker placement and thermal policy unchanged.
 
 Performance bootargs: `bmllm.smp=on` (all 8 cores) and `bmllm.cpufreq=max`
 (EPSS top LUT row per cluster, opt-in and fail-closed: a plausible TSENS

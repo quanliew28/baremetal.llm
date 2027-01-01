@@ -1,5 +1,7 @@
 package org.baremetal.llm.model
 
+import org.baremetal.llm.data.ContextPanel
+import org.baremetal.llm.data.SessionsUiState
 import org.baremetal.llm.data.BackendCapabilities
 import org.baremetal.llm.data.DEFAULT_BACKEND
 
@@ -187,7 +189,25 @@ data class ModelLicenseNotice(
     val embedded: Boolean,
 )
 
+data class SavedProfile(val name: String, val model: String, val version: Int, val choice: String)
+
+data class ContextUiState(
+    /** The stored choice; empty: none. */
+    val stored: String = "",
+    /** The choice being looked at, not yet applied; null: the stored one. */
+    val draft: String? = null,
+    val experimental: Boolean = false,
+    val consent: Boolean = false,
+    val panel: ContextPanel? = null,
+    val profiles: List<SavedProfile> = emptyList(),
+    val busy: Boolean = false,
+    val message: String? = null,
+    val error: String? = null,
+    val sessions: SessionsUiState = SessionsUiState(),
+)
+
 data class AppUiState(
+    val context: ContextUiState = ContextUiState(),
     val chat: ChatUiState = ChatUiState(),
     val bench: BenchmarkUiState = BenchmarkUiState(),
     val system: SystemUiState = SystemUiState(),

@@ -62,6 +62,14 @@ nativeMetrics
 nativeRunBenchmark
 nativeCancelBenchmark
 nativeBackendCapabilities
+nativeApplyContext
+nativeContextPanel
+nativeDeleteSession
+nativeForgetContext
+nativeListSessions
+nativeOpenContextSession
+nativeRestoreSession
+nativeSaveSession
 EOF
 )"
 if [ "$FUNS" != "$EXPECTED_FUNS" ]; then

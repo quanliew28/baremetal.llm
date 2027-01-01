@@ -111,7 +111,9 @@ impl Host {
             heap_largest: heap.largest_free_block,
             #[cfg(feature = "alioth")]
             battery_percent: platform_alioth::spmi::level().map(|l| l.percent),
-            #[cfg(not(feature = "alioth"))]
+            #[cfg(feature = "ipad-mini4")]
+            battery_percent: crate::board::gauge::level().map(|b| b.percent),
+            #[cfg(not(feature = "panel"))]
             battery_percent: None,
         };
         if let Some((_, argument)) = asked {

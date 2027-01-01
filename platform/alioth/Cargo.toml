@@ -74,6 +74,7 @@ qca6390 = { path = "../../drivers/qca6390" }
 wlan = { path = "../../crates/wlan" }
 image-prep = { path = "../../crates/image-prep" }
 touch-transform = { path = "../../crates/touch-transform" }
+screen-console = { path = "../../crates/screen-console" }
 usb-acm = { path = "../../crates/usb-acm" }
 lpass-dsp = { path = "../../crates/lpass-dsp" }
 

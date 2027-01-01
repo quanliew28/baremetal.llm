@@ -18,7 +18,11 @@ To give the check yourself, append exactly three steps separated by ` | `. The s
 
 After a camera or voice conversation, `/apps original-from-reply` uses the last completed assistant text as a new app request. It only passes the text, so first ask for a concise app description. An answer that includes a check supplies that check too. Review both in the preview.
 
-## Execution
+## Explicit numeric controls
+
+[Phase 54](../phase54/README.md) adds a constrained path for counters with two to six explicitly labelled numeric changes. The model predicts signed changes and the builder compiles and checks each control. An explicit owner check always selects general source generation.
+
+## General source generation
 
 1. Without an explicit check, the model proposes an initial state, a button press and an expected changed state. This check stays fixed during repairs.
 2. The model writes complete Tap source from scratch. There is no fallback to a catalogue app. The compiler and VM check the source in an isolated trial. Only local state storage is permitted. Declared tests, startup, rendering, ticks and the planned transition must pass.
@@ -51,3 +55,18 @@ python3 tools/phase39/evaluate.py "$model" --gate
 ```
 
 The evaluator saves completed rounds and generated files under `target/phase39`. The full gate requires 180 strict passes in 20 rounds. Resume with the same binary, model and case generator. Use a new output directory after changing any of them.
+
+## Alpha 2 follow-up
+
+Before Phase 54, the [complete development matrix](../phase50/README.md#endurance-and-application-quality) reached 65.5%. Robot and hotel tasks accounted for 25 failures. Before accepting a program, test the intended state changes, including reversed inputs and boundary values, independently of the model’s own checks.
+
+```mermaid
+flowchart LR
+  Request[User request] --> Plan[Proposed behavior]
+  Plan --> Code[Tap source]
+  Code --> Compile[Compile and test]
+  Compile -->|Diagnostics| Code
+  Compile -->|Candidate| Review[Review source and behavior]
+  Review -->|Approve| Install[Install]
+  Review -->|Reject| Discard[Discard]
+```

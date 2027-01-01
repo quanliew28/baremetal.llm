@@ -535,7 +535,7 @@ impl Backend for Scalar {
                     *o = s;
                 }
             }
-            GgmlType::Q4_0x4 => {
+            GgmlType::Q4_0x4 | GgmlType::Q4_0r4 => {
                 // Same per-block math as Q4_0 on the gathered GGUF blocks.
                 let xq = x.q8.expect("quantized matvec requires q8 activation");
                 assert_eq!(xq.len(), w.cols() / QK * Q8_0_BLOCK_BYTES);

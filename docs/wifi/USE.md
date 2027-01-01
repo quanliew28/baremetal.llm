@@ -26,9 +26,26 @@ else the USB cable as before. One exception: an address in the cable's own subne
 Today a download is **started from the web page over the USB cable** (`bmllm.net=usb`); the phone's screen has no download
 control, so Wi-Fi alone cannot yet start one. `internet verified` appears after a server's certificate was accepted over Wi-Fi.
 
+## Settings page over Wi-Fi
+
+With `bmllm.net=usb` as well, the Wi-Fi tab has a switch **Settings page over Wi-Fi** once a network is joined. Turn it on, and
+open the address it shows on a device of the same network, with the code beside it.
+
+- It has the settings of the CONFIG screen and nothing else: no chat, files, API keys or restart.
+- It is off after every start, and goes off when you leave the network, join another or turn Wi-Fi off. The code is new each time.
+- Only devices in the same subnet are answered. Five wrong codes pause it for a minute.
+- It is **not encrypted**: someone on that network can read the code and change your settings. Use it on a network you trust, and
+  turn it off afterwards.
+- Many guest networks keep devices apart; the page cannot be reached there.
+- While it is on, the phone sends an address request to each of the up to 254 neighbours once a minute. That is how they find
+  it: no broadcast reaches this driver ([`PHONE.md`](PHONE.md#broadcasts-are-lost)). A device that joins the network later
+  may need up to a minute.
+- PHYSICAL VERIFIED on 2026-12-29 with one phone, one router and one Mac ([`PHONE.md`](PHONE.md#settings-page-2026-12-29)).
+
 ## What is protected, and what is not
 
-- The phone serves nothing over Wi-Fi: no web page, no files, no WebDAV, no API, no DHCP. Attempts to connect get no reply.
+- The phone serves nothing over Wi-Fi unless you turn on its settings page (below): no chat, no files, no WebDAV, no API, no
+  DHCP. Attempts to connect get no reply.
   Nothing is passed between Wi-Fi and the cable.
 - The password is kept in memory to join, is never written to storage, the log, the chat history or the serial console, and the
   typing buffer is wiped. If you type it over the **serial console** (`key ...`), your computer's terminal program sees and may

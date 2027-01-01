@@ -10,13 +10,16 @@ mod agent_cli;
 #[cfg(feature = "apps")]
 mod apps_cli;
 mod bench;
+mod context_lab;
 mod data;
 #[cfg(feature = "apps")]
 mod demo_cli;
+mod info_json;
 mod models;
 mod profile_mem;
 #[cfg(feature = "apps")]
 mod propose_cli;
+mod session_cli;
 mod tune;
 
 use backend_aarch64::Aarch64;
@@ -47,7 +50,7 @@ fn version_line() -> String {
 const USAGE: &str = "\
 usage:
   bmllm --version
-  bmllm info [--model M]
+  bmllm info [--model M] [--json]  (--json: machine-readable manifest)
   bmllm models list|inspect|verify <dir>
   bmllm paged-bench --model M [--budget-mib N] [--frame-kib N] [--verify none|sha256]
   bmllm paged-bench run --model M [--budget-mib N | --ram-budget-mib N] [--frame-kib N]
@@ -67,7 +70,7 @@ usage:
           [--gpu-balance] (move each matrix's share so neither side waits)
           [--gpu-ternary tq1|t2|auto] (TQ1_0's layout on the GPU: t2 is
           faster and 21 % larger; auto, the default, takes it when it fits)
-          [--gpu-loads texel|global|texel-batches] (how t2 kernels read)
+          [--gpu-loads texel|global|texel-batches|q4-texel] (weight loads)
           [--affinity auto|fast|none] (fast: the fastest cores, one worker
           each; auto, the default on Android: the same where there are slower
           cores too and these may be used)
@@ -76,6 +79,7 @@ usage:
           GPU turns off; greedy only)
           [--worker-spin US] (idle workers spin this long; default 500)
           [--prefill-workers N] [--decode-workers N] [--batch 16..128]
+          [context flags, listed by `bmllm context-lab --help`]
           [--cpus auto|all|topN|LIST] [--pin] (CPUs by rank, fastest first;
           --pin: one per worker) [--tuned FILE] [--no-tuned] (the profile of
           `bmllm tune`; M.bmtune is used by itself while it matches)
@@ -88,7 +92,16 @@ usage:
           (--ram-budget-mib refuses a resident run that does not fit, before
           the file is read; it never switches to paging. --max-bytes bounds
           the session only)
+  bmllm generate ...                    (the same as run)
+  bmllm chat --model M [-n N] [run options]  (one message per line of
+          standard input; -n: most tokens of a reply, 128 by default)
+          [--session-dir DIR --session NAME [--save-session] [--resume]]
+          (for generate and chat; needs a context mode other than full.
+          Nothing is written without --save-session; the files are not
+          encrypted. --resume takes the same context flags as the save.)
+  bmllm session list|delete --session-dir DIR [--session NAME]
   bmllm bench --model M [options]       (bmllm bench --help for options)
+  bmllm context-lab --model M [options] (long-context workloads by mode)
   bmllm propose MODEL|none REPORT       (a proposal to review; needs --features apps)
   bmllm tune --model M [--budget S]     (measure and store a profile)
   bmllm profile-mem [--workers N] [--affinity auto|fast|none] [--gpu-max-clock]
@@ -113,6 +126,7 @@ struct Opts {
     ram_budget_mib: Option<u64>,
     ids: bool,
     no_bos: bool,
+    json: bool,
     print_token_ids: bool,
     stop_at_eos: bool,
     no_repack: bool,
@@ -125,6 +139,10 @@ struct Opts {
     soak: Option<usize>,
     asked: tune::Asked,
     no_tuned: bool,
+    context_flags: context_lab::Flags,
+    session_flags: session_cli::Flags,
+    /// `bmllm chat`.
+    chat: bool,
     help: bool,
     positional: Option<String>,
 }
@@ -187,12 +205,17 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
             }
             "--ids" => o.ids = true,
             "--no-bos" => o.no_bos = true,
+            "--json" => o.json = true,
             "--print-token-ids" => o.print_token_ids = true,
             "--stop-at-eos" => o.stop_at_eos = true,
             "--no-repack" => o.no_repack = true,
             "--gpu-stats" => o.gpu_stats = Some(take_value(a)?),
             "--profile" => o.profile = Some(take_value(a)?),
             "--soak" => o.soak = Some(parse_usize(a, &take_value(a)?)?),
+            "--session-dir" => o.session_flags.dir = Some(take_value(a)?.into()),
+            "--session" => o.session_flags.name = Some(take_value(a)?),
+            "--save-session" => o.session_flags.save = true,
+            "--resume" => o.session_flags.resume = true,
             "--batch" => o.asked.batch = Some(parse_usize(a, &take_value(a)?)?),
             "--tuned" => o.asked.tuned = Some(take_value(a)?),
             "--no-tuned" => o.no_tuned = true,
@@ -201,6 +224,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
             "--mtp" => {
                 o.mtp = Some(parse_usize(a, &take_value(a)?)?);
             }
+            flag if o.context_flags.flag(flag, &mut || take_value(flag))? => {}
             other if other.starts_with('-') => {
                 return Err(format!("unknown option: {other}"));
             }
@@ -228,6 +252,9 @@ fn model_path(o: &Opts) -> Result<&str, String> {
 }
 
 fn cmd_info(o: &Opts) -> Result<(), String> {
+    if o.json {
+        return info_json::print(o.model.as_deref().or(o.positional.as_deref()));
+    }
     let info = platform_info();
     println!("device: {}", info.device);
     println!("boot_env: {}", info.boot_env.as_str());
@@ -337,11 +364,28 @@ fn cmd_tokenize(o: &Opts) -> Result<(), String> {
 
 fn cmd_run(o: &Opts) -> Result<(), String> {
     let path = model_path(o)?;
-    let prompt = o
-        .prompt
-        .as_deref()
-        .ok_or_else(|| "missing --prompt P".to_string())?;
-    let n = o.n.unwrap_or(32);
+    let request = o.session_flags.request(o.context_flags.active())?;
+    if o.chat {
+        if o.prompt.is_some() {
+            return Err("chat reads its messages from standard input".to_string());
+        }
+        if o.mtp.is_some() || o.soak.is_some() || o.profile.is_some() || o.gpu_stats.is_some() {
+            return Err("chat does not take --mtp, --soak, --profile or --gpu-stats".to_string());
+        }
+    }
+    if let Some(request) = &request {
+        if o.soak.is_some() {
+            return Err("--soak starts over and cannot be used with a session".to_string());
+        }
+        session_cli::Stored::check(request)?;
+    }
+    // A resumed session needs no new text.
+    let prompt = match &o.prompt {
+        Some(p) => Some(p.as_str()),
+        None if o.chat || request.as_ref().is_some_and(|r| r.resume) => None,
+        None => return Err("missing --prompt P".to_string()),
+    };
+    let n = o.n.unwrap_or(if o.chat { 128 } else { 32 });
     let backend_name = o
         .backend
         .as_deref()
@@ -446,9 +490,13 @@ fn cmd_run(o: &Opts) -> Result<(), String> {
     inference_core::memory::fill_tokenizer_bytes(&tok, &mut ledger_bytes);
     // Default context: the model's limit, capped (Qwen3.5 declares 262144
     // tokens, which would reserve ~6.5 GB of KV cache); --context overrides.
-    let context_len = o
+    let mut context_len = o
         .context
         .unwrap_or(model.config.max_seq_len.min(DEFAULT_MAX_CONTEXT));
+    let managed = o.context_flags.active();
+    if managed && (o.mtp.is_some() || o.ram_budget_mib.is_some()) {
+        return Err("--mtp and --ram-budget-mib do not take context flags".to_string());
+    }
     let max_bytes = o.max_bytes.unwrap_or(u64::MAX);
     // Settled before the session, whose size depends on the chunk.
     let asked = tune::Asked {
@@ -487,7 +535,7 @@ fn cmd_run(o: &Opts) -> Result<(), String> {
     // it the hosted CLI has no configured budget and the host layer measures
     // no contiguous free extent, so do not invent either: keep relying on
     // Session::new's fallible allocation.
-    if o.max_bytes.is_some() {
+    if o.max_bytes.is_some() && !managed {
         let plan = Session::plan_with_prefill_batch(&model, &session_opts, batch)
         .map_err(|e| {
             format!(
@@ -505,20 +553,63 @@ fn cmd_run(o: &Opts) -> Result<(), String> {
             ));
         }
     }
-    let mut session =
+    let template = match gguf.get("tokenizer.chat_template") {
+        Some(MetaValue::Str(s)) => Some(s),
+        _ => None,
+    };
+    let mut stored = match request {
+        Some(request) => Some(session_cli::Stored::new(
+            request,
+            session_cli::model_digest(path)?,
+            session_cli::tokenizer_digest(&tok, template),
+        )?),
+        None => None,
+    };
+    let mut opened = None;
+    let mut session = if managed {
+        let want = context_lab::Want {
+            preset: o
+                .context_flags
+                .mode
+                .unwrap_or(context_memory::config::ContextPreset::FullKv),
+            requested: context_len as u64,
+            kv: kv_type,
+            max_bytes,
+            batch,
+            weights_bytes: bytes.len() as u64,
+            // Pages are read back by this process only, so the size will do.
+            model_digest: bytes.len() as u64,
+        };
+        let (session, made) =
+            context_lab::open_with(&model, &o.context_flags, &want, stored.as_mut())?;
+        context_lab::print_plan(&model, &made, kv_type);
+        context_len = usize::try_from(made.config.params.requested_tokens)
+            .map_err(|_| "context length too large".to_string())?;
+        opened = Some(made);
+        session
+    } else {
         Session::new_with_prefill_batch(&model, session_opts, batch).map_err(|e| {
             format!(
             "session init error: {e:?} (context_len={context_len}, max_bytes={max_bytes}, kv={})",
             kv_type.name()
         )
-        })?;
+        })?
+    };
+
+    if let (Some(stored), Some(made)) = (&mut stored, &opened) {
+        session_cli::Stored::accepts(&session)?;
+        stored.resume(&mut session, &made.config)?;
+    }
+    let resumed = session.position() > 0;
 
     let mut prompt_tokens = Vec::new();
-    let add_bos = tok.add_bos && !o.no_bos;
-    tok.encode(prompt, add_bos, context_len, &mut prompt_tokens)
-        .map_err(|e| format!("tokenize error: {e:?} (context_len={context_len})"))?;
-    if prompt_tokens.is_empty() {
-        return Err("prompt produced no tokens".to_string());
+    if let Some(prompt) = prompt {
+        let add_bos = tok.add_bos && !o.no_bos && !resumed;
+        tok.encode(prompt, add_bos, context_len, &mut prompt_tokens)
+            .map_err(|e| format!("tokenize error: {e:?} (context_len={context_len})"))?;
+        if prompt_tokens.is_empty() {
+            return Err("prompt produced no tokens".to_string());
+        }
     }
 
     let scalar = Scalar;
@@ -581,6 +672,28 @@ fn cmd_run(o: &Opts) -> Result<(), String> {
         },
         model.config.vocab_size,
     );
+    if resumed && temp > 0.0 {
+        eprintln!("session: random sampling starts again from --seed");
+    }
+    if o.chat {
+        let chat = session_cli::Chat {
+            session: &mut session,
+            model: &model,
+            tokenizer: &tok,
+            template,
+            sampler: &mut sampler,
+            backend,
+            pool: run_pool,
+            reply: n,
+            print_ids: o.print_token_ids,
+            config: opened.as_ref().map(|m| &m.config),
+        };
+        session_cli::chat(chat, stored.as_mut())?;
+        if let Some(opened) = &opened {
+            context_lab::print_metrics(&model, &session, opened.file);
+        }
+        return platform_hosted::gpu::check_outcome(&gpu_options, gpu.as_ref());
+    }
     if o.profile.is_some() && o.mtp.is_some() {
         return Err("--profile does not run with --mtp".to_string());
     }
@@ -759,9 +872,11 @@ fn cmd_run(o: &Opts) -> Result<(), String> {
 
     let clock = HostClock::new();
     let t0 = clock.now_ns();
-    session
-        .prefill(&prompt_tokens, backend, run_pool, &mut NoHook)
-        .map_err(|e| format!("prefill error: {e:?}"))?;
+    if !prompt_tokens.is_empty() {
+        session
+            .prefill(&prompt_tokens, backend, run_pool, &mut NoHook)
+            .map_err(|e| format!("prefill error: {}", context_lab::explain(&mut session, e)))?;
+    }
     let prefill_ns = clock.now_ns().saturating_sub(t0);
     let prefill_ops = timing.totals();
     let prefill_memory = platform_hosted::gpu_stats::Resident::now();
@@ -798,11 +913,15 @@ fn cmd_run(o: &Opts) -> Result<(), String> {
                 let pieces = piece_buf.clone();
                 text_stream.push(&pieces, &mut |s| console.write_str(s));
             }
-            if k + 1 < n {
+            // A saved session holds every token that was printed, and
+            // continues with the one after.
+            if k + 1 < n || stored.as_ref().is_some_and(|s| s.request.save) {
                 let d0 = clock.now_ns();
                 session
                     .decode(next, backend, run_pool, &mut NoHook)
-                    .map_err(|e| format!("decode error: {e:?}"))?;
+                    .map_err(|e| {
+                        format!("decode error: {}", context_lab::explain(&mut session, e))
+                    })?;
                 decode_ns = decode_ns.saturating_add(clock.now_ns().saturating_sub(d0));
                 decode_steps += 1;
                 next = sampler.sample(session.logits());
@@ -813,6 +932,11 @@ fn cmd_run(o: &Opts) -> Result<(), String> {
         println!("{generated:?}");
     } else if !generated.is_empty() {
         println!();
+    }
+    if let (Some(stored), Some(made)) = (&mut stored, &opened) {
+        stored.history.extend_from_slice(&prompt_tokens);
+        stored.history.extend_from_slice(&generated);
+        stored.save(&mut session, &made.config)?;
     }
 
     if o.op_profile {
@@ -860,6 +984,9 @@ fn cmd_run(o: &Opts) -> Result<(), String> {
     inference_core::memory::fill_session_memory(&session, &mut ledger_bytes);
     print_memory_ledger(&ledger_bytes);
     eprintln!("generated_tokens: {}", generated.len());
+    if let Some(opened) = &opened {
+        context_lab::print_metrics(&model, &session, opened.file);
+    }
     if let Some(gpu) = &gpu {
         gpu.report();
     }
@@ -1029,6 +1156,12 @@ fn run_cli() -> Result<(), String> {
     if cmd == "tune" {
         return tune::run(&args[1..]);
     }
+    if cmd == "session" {
+        return session_cli::run_command(&args[1..]);
+    }
+    if cmd == "context-lab" {
+        return context_lab::run(&args[1..]);
+    }
     if cmd == "bench" {
         return bench::run(&args[1..]);
     }
@@ -1041,7 +1174,11 @@ fn run_cli() -> Result<(), String> {
     if cmd == "data" {
         return data::run(&args[1..]);
     }
-    let opts = parse_opts(&args[1..])?;
+    let mut opts = parse_opts(&args[1..])?;
+    opts.chat = cmd == "chat";
+    if opts.session_flags.given() && !matches!(cmd, "run" | "generate" | "chat") {
+        return Err("only generate and chat keep sessions".to_string());
+    }
     if opts.help {
         println!("{USAGE}");
         return Ok(());
@@ -1049,7 +1186,7 @@ fn run_cli() -> Result<(), String> {
     match cmd {
         "info" => cmd_info(&opts),
         "tokenize" => cmd_tokenize(&opts),
-        "run" => cmd_run(&opts),
+        "run" | "generate" | "chat" => cmd_run(&opts),
         "kbench" => cmd_kbench(&opts),
         "profile-mem" => profile_mem::run(&opts.gpu, opts.workers),
         #[cfg(target_arch = "aarch64")]

@@ -3,8 +3,7 @@
 
 use super::keyboard::render_keycaps;
 use super::{
-    draw_button_clipped, draw_text, fit_fields, format_rate, format_temp, format_ttft, system,
-    Field, Layout,
+    draw_button_clipped, draw_text, fit_fields, format_rate, format_ttft, system, Field, Layout,
 };
 use crate::app::{App, HitAction, ModelState, Screen};
 use crate::render::{font, Canvas};
@@ -73,7 +72,7 @@ fn render_header(app: &App, canvas: &mut Canvas, layout: &Layout) {
         ModelState::Failed { .. } | ModelState::Unloaded => ("No model", false),
     };
     let speed = format_rate(app.metrics.decode_tok_s.or(app.stats.decode_tok_s));
-    let temp = format_temp(app.temp_mc);
+    let temp = super::condition(app);
     let notice = app.thermal_notice().map(|notice| {
         if app.thermal_prompt_queued() {
             format!("{notice} - prompt queued")

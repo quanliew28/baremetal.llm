@@ -164,12 +164,16 @@ pub fn shade(fb: &mut dyn Framebuffer, level: ScreenLevel) {
     let pixels = fb.pixels_mut();
     match (level, info.format) {
         (ScreenLevel::Blank, _) => match info.format {
-            PixelFormat::Rgb565 => pixels.fill(0),
+            PixelFormat::Rgb565 | PixelFormat::Xrgb2101010 => pixels.fill(0),
             // The fourth byte stays, whatever the panel makes of it.
             _ => pixels.chunks_exact_mut(4).for_each(|p| p[..3].fill(0)),
         },
         (_, PixelFormat::Rgb565) => pixels.chunks_exact_mut(2).for_each(|p| {
             let v = (u16::from_le_bytes([p[0], p[1]]) >> 2) & 0x39e7;
+            p.copy_from_slice(&v.to_le_bytes());
+        }),
+        (_, PixelFormat::Xrgb2101010) => pixels.chunks_exact_mut(4).for_each(|p| {
+            let v = (u32::from_le_bytes([p[0], p[1], p[2], p[3]]) >> 2) & 0x0FF3_FCFF;
             p.copy_from_slice(&v.to_le_bytes());
         }),
         _ => pixels

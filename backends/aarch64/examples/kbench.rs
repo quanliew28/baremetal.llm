@@ -143,6 +143,19 @@ impl MatvecCase {
                 ));
                 v
             }
+            GgmlType::Q4_0r4 => {
+                // Same weights as the Q4_0 case of this seed, repacked.
+                let mut v = Self::new(GgmlType::Q4_0, rows, cols, seed).data;
+                let mut scratch = vec![0u8; compute::q4_0x4_scratch_bytes(cols).unwrap()];
+                assert!(compute::repack_q4_0r4(
+                    &mut v,
+                    rows,
+                    cols,
+                    0..rows / 4,
+                    &mut scratch
+                ));
+                v
+            }
             GgmlType::Q8_0x4 => {
                 // Same weights as the Q8_0 case of this seed, repacked.
                 let mut v = Self::new(GgmlType::Q8_0, rows, cols, seed).data;
@@ -270,6 +283,7 @@ impl MatvecCase {
             | GgmlType::Q4_0
             | GgmlType::Q4_1
             | GgmlType::Q4_0x4
+            | GgmlType::Q4_0r4
             | GgmlType::Q8_0x4 => self.xq.len(),
             GgmlType::F32 => self.cols * 4,
             GgmlType::F16 => self.cols * 4,

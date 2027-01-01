@@ -23,6 +23,14 @@ pub struct ParkedState {
 }
 
 impl ParkedState {
+    /// Compact, head-major F32 rows for non-recurrent sessions.
+    pub fn f32_rows(&self) -> Option<&[f32]> {
+        match &self.kv {
+            KvStorage::F32(rows) if self.recurrent.is_empty() && self.conv.is_empty() => Some(rows),
+            _ => None,
+        }
+    }
+
     /// Tokens it holds.
     pub fn position(&self) -> usize {
         self.pos
@@ -102,6 +110,27 @@ impl Session<'_, '_> {
     pub fn parked_bytes(&self) -> u64 {
         let kv = self.kv().bytes() / self.context_len.max(1) as u64 * self.pos as u64;
         kv.saturating_add(checkpoint::plan(self.model).total_bytes())
+    }
+
+    /// Restore compact F32 rows into a fresh Llama shard. The caller must
+    /// verify model identity, partition and token history before calling.
+    pub fn restore_shard_rows(&mut self, pos: usize, rows: Vec<f32>) -> bool {
+        if self.pos != 0
+            || pos == 0
+            || pos > self.context_len
+            || !matches!(self.state, SessionState::Llama(_))
+            || !matches!(self.kv(), KvStorage::F32(_))
+            || rows.len() != self.kv().shape().1 / self.context_len * pos
+            || !rows.iter().all(|v| v.is_finite())
+        {
+            return false;
+        }
+        self.unpark(&ParkedState {
+            kv: KvStorage::F32(rows),
+            pos,
+            recurrent: Vec::new(),
+            conv: Vec::new(),
+        })
     }
 
     /// Copies what the session holds of its `position()` tokens.

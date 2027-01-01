@@ -4,6 +4,7 @@
 pub mod benchmark;
 pub mod chat;
 pub mod config;
+pub mod context;
 pub mod files;
 pub mod history;
 pub mod keyboard;
@@ -372,6 +373,16 @@ pub fn format_temp(mc: Option<i32>) -> String {
     }
 }
 
+/// The temperature and, if it is known, the battery: `42.3C  81%+`, the plus
+/// while it charges.
+pub(crate) fn condition(app: &App) -> String {
+    let mut text = format_temp(app.temp_mc);
+    if let Some((percent, charging)) = app.battery {
+        text += &format!("  {percent}%{}", if charging { "+" } else { "" });
+    }
+    text
+}
+
 /// Formats optional millidegrees (already in milli-C) identically to
 /// [`format_temp`].
 pub fn format_temp_millideg(mc: Option<i32>) -> String {
@@ -480,7 +491,7 @@ fn render_status(app: &App, canvas: &mut Canvas, layout: &Layout) {
             .engine_current_bytes
             .or(app.stats.engine_memory_bytes),
     );
-    let temp = format_temp(app.temp_mc);
+    let temp = condition(app);
     let clock = format_clock(app.now_ns);
     let device = app.cfg.platform.device;
     let backend = app.backend_name();

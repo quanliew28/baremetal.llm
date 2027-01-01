@@ -62,8 +62,8 @@ records keep the internal Cargo workspace version (`0.1.0`) in their
    build read this file.
 2. Add or update the matching section in [`CHANGELOG.md`](../CHANGELOG.md):
    the heading must be `## [<VERSION>] - ...` (for example
-   `## [0.1.0-alpha.2] - unreleased`). The workflow extracts this section as
-   the draft release notes and fails if it is missing.
+   `## [0.1.0-alpha.2] - unreleased`). Keep [the draft release notes](release-notes-draft.md) in sync.
+   Staging copies that file separately from the changelog.
 3. Leave the workspace package versions in `Cargo.toml` at `0.1.0` (see the
    version policy above); do not bump them with `VERSION`.
 4. Run `tools/release/check-version.sh` and the local checks in section 5 (or
@@ -104,9 +104,8 @@ gh workflow run release.yml --ref "v${version}"
 | `android-apk` | `ubuntu-latest` | `android-apk-dev-or-production` | release APK (`baremetal.llm-<version>-android-arm64-dev-signed.apk` for `--dev`, or `app-release.apk` for production), its `.sha256`, `PROVENANCE.json`, `SHA256SUMS` |
 
 The `stage` job uses the default `ubuntu-latest` target
-(`x86_64-unknown-linux-gnu`) and has not been verified locally on that macOS
-host; treat the Linux host binary as unverified until the hosted job or a
-Linux machine builds it. On an Apple-silicon macOS host, the same
+(`x86_64-unknown-linux-gnu`) and runs the packaged CLI on Linux. Check the result
+for the exact commit under consideration. On an Apple-silicon macOS host, the same
 `tools/release/stage.sh` builds and packages `aarch64-apple-darwin`; that path
 was run and verified locally (internal record). The
 Android APK job remains separate because it needs the NDK and signing
@@ -270,6 +269,14 @@ checks and reports `BLOCKED` (not `PASS`) when a prerequisite such as QEMU,
 the Android NDK or models is missing; see
 [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md).
 
+### Candidate audit
+
+Run `tools/verify-public.sh --candidate` in a clean, full-history public clone. Use a single branch and no tags when checking only the history of a particular candidate. The history scan covers all locally reachable refs. Supply the model fixtures, QEMU, Android NDK, Gitleaks, Rust targets and Cargo tools described above. Leave `BMLLM_GATE_ONLY` unset.
+
+This mode checks the commit and working tree before and after the run. It extends the public checks with the long reliability suite, repeated synthetic loads and storage operations, release workflow policy, scanner regression tests, history scanning and Android dependency checks. Inspect `target/verify-public` for individual logs. Exit 1 indicates failure and 2 indicates incomplete verification. An unmatched filter also returns 2 in ordinary mode.
+
+The command runs on the host. Record [hardware evidence and remaining manual checks](phase59/README.md) separately before making a release decision.
+
 ### Android JNI and dev-signed APK
 
 Prerequisites are in [`QUICKSTART.md`](QUICKSTART.md) and
@@ -304,3 +311,17 @@ On this Apple-silicon host this produces
 `stage` job runs the same commands on `ubuntu-latest` for
 `x86_64-unknown-linux-gnu`. The Android APK job, hosted-runner Gradle SBOM
 path and Linux host target have not been run locally.
+
+## Source updates between releases
+
+```mermaid
+flowchart LR
+  Change[Reviewed source changes] --> Export[Sanitized export]
+  Export --> Verify[Manifest and privacy checks]
+  Verify --> PR[Public pull request]
+  PR --> CI[Public CI]
+  CI -->|Pass| Merge[Merge reviewed revision]
+  Merge --> Confirm[Verify main and shared files]
+```
+
+Reconcile the export with changes already on public main. Check documentation in both trees because the export excludes some evidence. Use the [export policy](../tools/release/public-manifest.toml) and run the public checks on the exact candidate. Keep distribution of binaries, signing and release tags separate from source synchronization.

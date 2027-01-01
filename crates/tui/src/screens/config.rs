@@ -3,59 +3,21 @@
 //! OWNER: Agent A (Wave 2 integration).
 
 use super::{draw_button_clipped, draw_text, fit_fields, Field, Layout};
+use crate::app::settings::ITEMS;
 use crate::app::{App, HitAction, Setting};
 use crate::render::Canvas;
 use alloc::format;
 use alloc::string::String;
 use platform_api::Rect;
 
-pub(crate) const ROWS: [Setting; 18] = [
-    Setting::Temperature,
-    Setting::TopK,
-    Setting::TopP,
-    Setting::Seed,
-    Setting::ContextLen,
-    Setting::MaxNewTokens,
-    Setting::Workers,
-    Setting::Backend,
-    Setting::Theme,
-    Setting::Font,
-    Setting::TelemetryRefresh,
-    Setting::PacingInterval,
-    Setting::KeyboardLargeTargets,
-    Setting::SplitPane,
-    Setting::Thinking,
-    Setting::ThinkingHistory,
-    Setting::PowerProfile,
-    Setting::ScreenBlank,
-];
-
 pub(crate) fn row_setting(index: usize) -> Option<Setting> {
-    ROWS.get(index).copied()
+    ITEMS.get(index).map(|item| item.setting)
 }
 
 fn row_label(index: usize) -> (&'static str, &'static str) {
-    match index {
-        0 => ("SAMPLING", "temperature"),
-        1 => ("", "top-k"),
-        2 => ("", "top-p"),
-        3 => ("", "seed"),
-        4 => ("ENGINE", "context length"),
-        5 => ("", "max new tokens"),
-        6 => ("", "workers"),
-        7 => ("", "backend"),
-        8 => ("DISPLAY", "theme"),
-        9 => ("", "font"),
-        10 => ("", "telemetry refresh"),
-        11 => ("THERMAL", "pacing interval"),
-        12 => ("INPUT", "large keyboard targets"),
-        13 => ("", "split pane (landscape)"),
-        14 => ("CHAT", "thinking (reasoning)"),
-        15 => ("", "thinking history"),
-        16 => ("POWER", "profile"),
-        17 => ("", "screen blank"),
-        _ => ("", ""),
-    }
+    ITEMS
+        .get(index)
+        .map_or(("", ""), |item| (item.heading, item.label))
 }
 
 fn value_text(app: &App, setting: Setting) -> String {
@@ -88,6 +50,7 @@ fn value_text(app: &App, setting: Setting) -> String {
         },
         Setting::KeyboardLargeTargets => yes_no(s.keyboard_large_targets),
         Setting::SplitPane => yes_no(s.split_pane),
+        Setting::Api => yes_no(s.api),
         Setting::Thinking => {
             if app.model_supports_thinking() {
                 yes_no(s.thinking)
@@ -257,12 +220,12 @@ pub fn render(app: &mut App, canvas: &mut Canvas, layout: &Layout) {
     let body_h = list_bottom.saturating_sub(list_top);
     let row_h = row_h.max(1);
     let visible = (body_h / row_h).max(1) as usize;
-    let selected = app.config_selected.min(ROWS.len() - 1);
+    let selected = app.config_selected.min(ITEMS.len() - 1);
     let mut start = app.config_top;
     if app.config_follow {
         start = start.clamp((selected + 1).saturating_sub(visible), selected);
     }
-    start = start.min(ROWS.len().saturating_sub(visible));
+    start = start.min(ITEMS.len().saturating_sub(visible));
     app.config_top = start;
     let control_w = layout.min_touch.max(layout.font_w.saturating_mul(2));
     let dec_w = control_w.min(content.w / 4).max(1);
@@ -271,10 +234,10 @@ pub fn render(app: &mut App, canvas: &mut Canvas, layout: &Layout) {
         .w
         .saturating_sub(dec_w.saturating_mul(2))
         .saturating_sub(min_label_w);
-    let value_col_w = ROWS
+    let value_col_w = ITEMS
         .iter()
-        .map(|setting| {
-            (value_text(app, *setting).chars().count() as u32)
+        .map(|item| {
+            (value_text(app, item.setting).chars().count() as u32)
                 .saturating_mul(layout.font_w)
                 .saturating_add(layout.font_w.saturating_mul(2))
         })
@@ -286,7 +249,7 @@ pub fn render(app: &mut App, canvas: &mut Canvas, layout: &Layout) {
         .max(control_w.min(content.w / 4));
     for offset in 0..visible {
         let index = start + offset;
-        let Some(setting) = ROWS.get(index).copied() else {
+        let Some(setting) = row_setting(index) else {
             break;
         };
         let row_y = list_top.saturating_add((offset as u32).saturating_mul(row_h));

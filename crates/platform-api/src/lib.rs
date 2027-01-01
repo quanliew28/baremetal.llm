@@ -89,6 +89,18 @@ pub trait ThermalSensor {
     fn read_millicelsius(&self) -> Option<i32>;
 }
 
+/// Where a board's own limits differ from the shared ones, in 1/1000 C.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThermalLimits {
+    pub warn: i32,
+    /// The board lowers its clock by itself to stay below this.
+    pub throttle: i32,
+    /// A reply stops here.
+    pub max: i32,
+    /// Work goes on below this.
+    pub resume_below: i32,
+}
+
 /// Optional CPU frequency source.
 pub trait CpuFrequency {
     fn current_khz(&self, cpu: usize) -> Option<u32>;
@@ -260,12 +272,14 @@ pub enum PixelFormat {
     Xbgr8888,
     /// 16-bit `r5g6b5`.
     Rgb565,
+    /// 32-bit little-endian, ten bits a colour (`x2r10g10b10`).
+    Xrgb2101010,
 }
 
 impl PixelFormat {
     pub const fn bytes_per_pixel(self) -> usize {
         match self {
-            Self::Xrgb8888 | Self::Xbgr8888 => 4,
+            Self::Xrgb8888 | Self::Xbgr8888 | Self::Xrgb2101010 => 4,
             Self::Rgb565 => 2,
         }
     }
@@ -378,6 +392,13 @@ pub trait ModelStore {
     fn name(&self, i: usize) -> &str;
     /// Whole GGUF file of model `i`. The slice lives as long as the store.
     fn bytes(&self, i: usize) -> Option<&[u8]>;
+    /// Lets `f` rewrite the bytes of model `i` in place, for a loader that puts
+    /// the weights in another order. Only a store that owns writable memory and
+    /// has not handed out the bytes yet does this; others return `false`
+    /// without calling `f`.
+    fn rewrite(&self, _i: usize, _f: &mut dyn FnMut(&mut [u8])) -> bool {
+        false
+    }
     /// Borrow the display name and bytes together if this model exists.
     fn entry(&self, i: usize) -> Option<(&str, &[u8])> {
         self.bytes(i).map(|bytes| (self.name(i), bytes))

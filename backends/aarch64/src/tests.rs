@@ -192,7 +192,6 @@ fn k_block_bytes(ty: GgmlType) -> usize {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
 fn f32_bits(v: &[f32]) -> Vec<u32> {
     v.iter().map(|x| x.to_bits()).collect()
 }
@@ -238,7 +237,7 @@ fn make_weights(ty: GgmlType, rows: usize, cols: usize, rng: &mut Rng) -> Vec<u8
             }
             v
         }
-        GgmlType::Q4_0x4 => panic!("make Q4_0 weights and repack them"),
+        GgmlType::Q4_0x4 | GgmlType::Q4_0r4 => panic!("make Q4_0 weights and repack them"),
         GgmlType::Q8_0x4 => panic!("make Q8_0 weights and repack them"),
         GgmlType::Q4_Kx4 | GgmlType::Q6_Kx4 => panic!("make K weights and repack them"),
         GgmlType::Q4_0 => {
@@ -342,7 +341,11 @@ fn term_abs_sums(w: &WeightMatrix<'_>, x: &[f32], xq: &[u8], rows: Range<usize>)
                 .zip(xq.chunks_exact(Q8_0_BLOCK_BYTES))
                 .map(|(wb, xb)| backend_scalar::dot_block_q4_1(wb, xb).abs())
                 .sum(),
-            GgmlType::Q4_0x4 | GgmlType::Q8_0x4 | GgmlType::Q4_Kx4 | GgmlType::Q6_Kx4 => {
+            GgmlType::Q4_0x4
+            | GgmlType::Q4_0r4
+            | GgmlType::Q8_0x4
+            | GgmlType::Q4_Kx4
+            | GgmlType::Q6_Kx4 => {
                 unreachable!("row() refuses interleaved layout")
             }
             GgmlType::Q2_K | GgmlType::Q3_K | GgmlType::TQ1_0 => {
@@ -529,6 +532,68 @@ fn q4_0_extreme_nibbles_exact() {
         b.matvec(&w, &act, 0..rows, &mut got);
         for r in 0..rows {
             assert_eq!(got[r].to_bits(), want[r].to_bits(), "{label} row {r}");
+        }
+    }
+}
+
+/// The widest sums each byte value allows, over rows that take more than one
+/// pass, and over whole and partial groups of rows: every path must have the
+/// scalar bits.
+#[test]
+fn quantized_byte_extremes_have_the_scalar_bits() {
+    let q4_bytes = [0x00u8, 0xFF, 0x0F, 0xF0, 0x88];
+    let q8_bytes = [0x80u8, 0x7F, 0x81, 0x00, 0xFF];
+    let x_bytes = [0x80u8, 0x7F, 0x81, 0x01];
+    for (ty, bb, bytes) in [
+        (GgmlType::Q4_0, Q4_0_BLOCK_BYTES, q4_bytes),
+        (GgmlType::Q8_0, Q8_0_BLOCK_BYTES, q8_bytes),
+    ] {
+        for (rows, blocks) in [(5usize, 1usize), (7, 128), (4, 129), (9, 300)] {
+            for xb in x_bytes {
+                let mut data = Vec::new();
+                for r in 0..rows {
+                    for b in 0..blocks {
+                        let scale = 0.01 * ((r + 2 * b) % 7 + 1) as f32;
+                        data.extend_from_slice(&f16_bytes(scale));
+                        data.resize(data.len() + bb - 2, bytes[(r + b / 3) % bytes.len()]);
+                    }
+                }
+                let tokens = 3usize;
+                let mut xq = Vec::new();
+                for b in 0..tokens * blocks {
+                    xq.extend_from_slice(&f16_bytes(0.02 * (b % 5 + 1) as f32));
+                    xq.resize(xq.len() + 32, xb);
+                }
+                let cols = blocks * QK;
+                let w = WeightMatrix::new(ty, rows, cols, &data).unwrap();
+                let f = vec![0f32; tokens * cols];
+                let one = Activation {
+                    f32: &f[..cols],
+                    q8: Some(&xq[..blocks * Q8_0_BLOCK_BYTES]),
+                    q8_k: None,
+                };
+                let (mut v0, mut m0) = (vec![0f32; rows], vec![0f32; rows * tokens]);
+                Scalar.matvec(&w, &one, 0..rows, &mut v0);
+                Scalar.matmul(&w, &f, Some(&xq), None, tokens, 0..rows, &mut m0);
+                for (name, b) in feature_paths() {
+                    if !host_ok(&b) {
+                        continue;
+                    }
+                    let (mut v, mut m) = (vec![1f32; rows], vec![1f32; rows * tokens]);
+                    b.matvec(&w, &one, 0..rows, &mut v);
+                    b.matmul(&w, &f, Some(&xq), None, tokens, 0..rows, &mut m);
+                    assert_eq!(
+                        f32_bits(&v),
+                        f32_bits(&v0),
+                        "{name} {ty:?} {rows}x{cols} {xb}"
+                    );
+                    assert_eq!(
+                        f32_bits(&m),
+                        f32_bits(&m0),
+                        "{name} {ty:?} {rows}x{cols} {xb}"
+                    );
+                }
+            }
         }
     }
 }
@@ -1829,7 +1894,7 @@ fn delta_net_step_row_blocks_match_single_rows_bit_for_bit() {
             let (beta, gate) = (0.25 + 0.1 * step as f32, -0.2 - 0.05 * step as f32);
             // SAFETY: NEON is part of the AArch64 baseline; lengths are s, s*s.
             unsafe {
-                crate::neon::delta_net_step(
+                crate::neon::delta_net_step::<true>(
                     &mut state, &q, &k, &v, beta, gate, &mut delta, &mut out,
                 );
                 crate::neon::delta_net_step_by_row(
@@ -1983,6 +2048,70 @@ fn q4_0x4_bit_identical_to_q4_0() {
                     bits(&c),
                     "{rows}x{cols} t{tokens} {range:?} neon vs scalar q4_0x4"
                 );
+            }
+        }
+    }
+}
+
+/// The same for `Q4_0r4`, the layout for chips without DotProd: every row
+/// count, row range, token count and length its loop treats differently.
+#[test]
+fn q4_0r4_bit_identical_to_q4_0() {
+    let neon = Aarch64::new(features(true, false, false, false));
+    let mut rng = Rng::new(0x4B4B);
+    for (rows, cols) in [
+        (4usize, 32usize),
+        (7, 64),
+        (13, 128),
+        (9, 160),
+        (12, 192),
+        (37, 1024),
+        (8, 32 * 513),
+        (8, 32 * 518),
+    ] {
+        let orig = make_weights(GgmlType::Q4_0, rows, cols, &mut rng);
+        let mut packed = orig.clone();
+        let mut scratch = vec![0u8; compute::q4_0x4_scratch_bytes(cols).unwrap()];
+        let groups = 0..rows / 4;
+        assert!(compute::repack_q4_0r4(
+            &mut packed,
+            rows,
+            cols,
+            groups,
+            &mut scratch
+        ));
+        let wq = WeightMatrix::new(GgmlType::Q4_0, rows, cols, &orig).unwrap();
+        let wr = WeightMatrix::new(GgmlType::Q4_0r4, rows, cols, &packed).unwrap();
+        for r in 0..rows {
+            for b in 0..cols / QK {
+                assert_eq!(wq.q4_0_block(r, b), wr.q4_0_block(r, b));
+            }
+        }
+        for tokens in [1usize, 3, 37] {
+            let mut x: Vec<f32> = (0..tokens * cols).map(|_| rng.sym(1.0)).collect();
+            // The largest products: every activation of a block at an end.
+            for (i, v) in x.iter_mut().take(32).enumerate() {
+                *v = if i < 16 { -1.0 } else { 1.0 };
+            }
+            let qrow = cols / QK * Q8_0_BLOCK_BYTES;
+            let mut xq = vec![0u8; tokens * qrow];
+            for (x, q) in x.chunks_exact(cols).zip(xq.chunks_exact_mut(qrow)) {
+                backend_scalar::quantize_row_q8_0(x, q);
+            }
+            for range in [0..rows, 1..rows, 2..rows.min(6), rows / 2..rows] {
+                let run = |be: &dyn Fn(&mut [f32])| {
+                    let mut out = vec![0f32; tokens * range.len()];
+                    be(&mut out);
+                    out.iter().map(|f| f.to_bits()).collect::<Vec<_>>()
+                };
+                let r = || range.clone();
+                let a = run(&|o| neon.matmul(&wq, &x, Some(&xq), None, tokens, r(), o));
+                let b = run(&|o| neon.matmul(&wr, &x, Some(&xq), None, tokens, r(), o));
+                let c = run(&|o| {
+                    backend_scalar::Scalar.matmul(&wr, &x, Some(&xq), None, tokens, r(), o)
+                });
+                assert!(a == b, "{rows}x{cols} t{tokens} {range:?} q4_0 vs q4_0r4");
+                assert!(a == c, "{rows}x{cols} t{tokens} {range:?} scalar vs q4_0r4");
             }
         }
     }

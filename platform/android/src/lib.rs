@@ -9,14 +9,22 @@
 //! a repeated free is a no-op.
 
 mod bench;
+mod context;
 mod engine;
 mod handles;
 pub mod npu;
+mod saved;
 
+pub use context::HostOptions;
 pub use engine::{
-    backend_capabilities_json, create_session_with_placement_policy, register_accelerator_factory,
-    AcceleratorFactory, ModelHandle, SessionHandle,
+    apply_context, backend_capabilities_json, checkpoint_context, context_panel,
+    create_context_session, create_session_with_placement_policy, delete_saved, forget_context,
+    generate_greedy, list_saved, open_model, register_accelerator_factory, restore_context,
+    save_context, AcceleratorFactory, ModelHandle, SessionHandle,
 };
+/// For the tests in `tests/`; the app goes through the JNI calls.
+#[doc(hidden)]
+pub use engine::{reset, set_template_history, set_thinking};
 pub use inference_core::{PlacementMode, PlacementPolicy};
 
 use std::any::Any;
@@ -29,8 +37,7 @@ use jni::JNIEnv;
 
 use crate::engine::{
     cancel, create_session, generate, get_template_history, get_thinking, model_info_json,
-    open_model, open_model_for_backend, reset, session_metrics_json, set_template_history,
-    set_thinking, stats, tokenize, GenerateParams,
+    open_model_for_backend, session_metrics_json, stats, tokenize, GenerateParams,
 };
 use inference_core::chat::ThinkPart;
 
@@ -82,7 +89,7 @@ macro_rules! jni_body {
 /// `cdylib` builds ignore this function.
 #[doc(hidden)]
 pub fn force_link_jni_symbols() -> usize {
-    let symbols: [usize; 19] = [
+    let symbols: [usize; 27] = [
         Java_org_baremetal_llm_engine_NativeBridge_nativeOpenModel as *const () as usize,
         Java_org_baremetal_llm_engine_NativeBridge_nativeBackendCapabilities as *const () as usize,
         Java_org_baremetal_llm_engine_NativeBridge_nativeOpenModelWithBackend as *const () as usize,
@@ -102,6 +109,14 @@ pub fn force_link_jni_symbols() -> usize {
         Java_org_baremetal_llm_engine_NativeBridge_nativeMetrics as *const () as usize,
         Java_org_baremetal_llm_engine_NativeBridge_nativeRunBenchmark as *const () as usize,
         Java_org_baremetal_llm_engine_NativeBridge_nativeCancelBenchmark as *const () as usize,
+        Java_org_baremetal_llm_engine_NativeBridge_nativeContextPanel as *const () as usize,
+        Java_org_baremetal_llm_engine_NativeBridge_nativeOpenContextSession as *const () as usize,
+        Java_org_baremetal_llm_engine_NativeBridge_nativeApplyContext as *const () as usize,
+        Java_org_baremetal_llm_engine_NativeBridge_nativeForgetContext as *const () as usize,
+        Java_org_baremetal_llm_engine_NativeBridge_nativeSaveSession as *const () as usize,
+        Java_org_baremetal_llm_engine_NativeBridge_nativeRestoreSession as *const () as usize,
+        Java_org_baremetal_llm_engine_NativeBridge_nativeListSessions as *const () as usize,
+        Java_org_baremetal_llm_engine_NativeBridge_nativeDeleteSession as *const () as usize,
     ];
     // `black_box` keeps the references real; a plain `len()` folds to a constant.
     std::hint::black_box(&symbols).len()
@@ -547,13 +562,198 @@ pub extern "system" fn Java_org_baremetal_llm_engine_NativeBridge_nativeCancelBe
     })
 }
 
+fn host_options(
+    env: &mut JNIEnv,
+    files_dir: &JString,
+    experimental: jboolean,
+    consent: jboolean,
+    free_storage: jlong,
+) -> Result<HostOptions, String> {
+    Ok(HostOptions {
+        files_dir: read_jstring(env, files_dir)?,
+        experimental: experimental != JNI_FALSE,
+        consent: consent != JNI_FALSE,
+        free_storage: u64::try_from(free_storage).ok().filter(|&n| n > 0),
+    })
+}
+
+/// The Context Manager panel as JSON; `session` 0 when there is none.
+#[no_mangle]
+pub extern "system" fn Java_org_baremetal_llm_engine_NativeBridge_nativeContextPanel(
+    mut env: JNIEnv,
+    _class: JClass,
+    model: jlong,
+    session: jlong,
+    context_len: jint,
+    backend: JString,
+    choice: JString,
+    files_dir: JString,
+    experimental: jboolean,
+    consent: jboolean,
+    free_storage: jlong,
+) -> jstring {
+    jni_body!(env, std::ptr::null_mut(), {
+        let context_len =
+            usize::try_from(context_len).map_err(|_| "context length must be >= 0")?;
+        let backend = read_jstring(&mut env, &backend)?;
+        let choice = read_jstring(&mut env, &choice)?;
+        let host = host_options(&mut env, &files_dir, experimental, consent, free_storage)?;
+        let model = with_model(model, |m| Ok(Arc::clone(m)))?;
+        let session = (session != 0).then(|| SESSIONS.get(session)).transpose()?;
+        let json = context_panel(
+            &model,
+            session.as_deref(),
+            context_len,
+            &backend,
+            &choice,
+            &host,
+        )?;
+        new_java_string(&env, &json)
+    })
+}
+
+/// [`create_context_session`]: with an empty choice, `nativeCreateSession`.
+#[no_mangle]
+pub extern "system" fn Java_org_baremetal_llm_engine_NativeBridge_nativeOpenContextSession(
+    mut env: JNIEnv,
+    _class: JClass,
+    model: jlong,
+    context_len: jint,
+    workers: jint,
+    backend: JString,
+    choice: JString,
+    files_dir: JString,
+    experimental: jboolean,
+    consent: jboolean,
+    free_storage: jlong,
+) -> jlong {
+    jni_body!(env, 0, {
+        let context_len =
+            usize::try_from(context_len).map_err(|_| "context length must be >= 0")?;
+        let workers = usize::try_from(workers).unwrap_or(1);
+        let backend = read_jstring(&mut env, &backend)?;
+        let choice = read_jstring(&mut env, &choice)?;
+        let host = host_options(&mut env, &files_dir, experimental, consent, free_storage)?;
+        let model = with_model(model, |m| Ok(Arc::clone(m)))?;
+        let session =
+            create_context_session(model, context_len, workers, &backend, &choice, &host)?;
+        SESSIONS.insert(Arc::from(session))
+    })
+}
+
+/// Switches a session and replays its history; on failure it is unchanged.
+#[no_mangle]
+pub extern "system" fn Java_org_baremetal_llm_engine_NativeBridge_nativeApplyContext(
+    mut env: JNIEnv,
+    _class: JClass,
+    session: jlong,
+    context_len: jint,
+    choice: JString,
+    files_dir: JString,
+    experimental: jboolean,
+    consent: jboolean,
+    free_storage: jlong,
+) -> jstring {
+    jni_body!(env, std::ptr::null_mut(), {
+        let context_len =
+            usize::try_from(context_len).map_err(|_| "context length must be >= 0")?;
+        let choice = read_jstring(&mut env, &choice)?;
+        let host = host_options(&mut env, &files_dir, experimental, consent, free_storage)?;
+        let json = with_session(session, |s| apply_context(s, context_len, &choice, &host))?;
+        new_java_string(&env, &json)
+    })
+}
+
+/// Forgets the conversation: history, records and page files.
+#[no_mangle]
+pub extern "system" fn Java_org_baremetal_llm_engine_NativeBridge_nativeForgetContext(
+    mut env: JNIEnv,
+    _class: JClass,
+    session: jlong,
+) {
+    jni_body!(env, (), { with_session(session, forget_context) })
+}
+
+/// Saves the conversation; with `only_if_due`, only an automatic checkpoint
+/// that is due, else an empty string.
+#[no_mangle]
+pub extern "system" fn Java_org_baremetal_llm_engine_NativeBridge_nativeSaveSession<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    session: jlong,
+    chat: JString<'local>,
+    files_dir: JString<'local>,
+    consent: jboolean,
+    only_if_due: jboolean,
+) -> jstring {
+    jni_body!(env, std::ptr::null_mut(), {
+        let chat = read_jstring(&mut env, &chat)?;
+        let host = host_options(&mut env, &files_dir, JNI_FALSE, consent, 0)?;
+        let json = with_session(session, |s| {
+            if only_if_due == JNI_FALSE {
+                save_context(s, &chat, &host)
+            } else {
+                checkpoint_context(s, &chat, &host)
+            }
+        })?;
+        new_java_string(&env, &json)
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_baremetal_llm_engine_NativeBridge_nativeRestoreSession<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    session: jlong,
+    id: JString<'local>,
+    files_dir: JString<'local>,
+    experimental: jboolean,
+    consent: jboolean,
+    free_storage: jlong,
+) -> jstring {
+    jni_body!(env, std::ptr::null_mut(), {
+        let id = read_jstring(&mut env, &id)?;
+        let host = host_options(&mut env, &files_dir, experimental, consent, free_storage)?;
+        let json = with_session(session, |s| restore_context(s, &id, &host))?;
+        new_java_string(&env, &json)
+    })
+}
+
+/// The saved sessions as a JSON array.
+#[no_mangle]
+pub extern "system" fn Java_org_baremetal_llm_engine_NativeBridge_nativeListSessions<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    files_dir: JString<'local>,
+) -> jstring {
+    jni_body!(env, std::ptr::null_mut(), {
+        let files_dir = read_jstring(&mut env, &files_dir)?;
+        new_java_string(&env, &list_saved(&files_dir))
+    })
+}
+
+/// Deletes the saved session `id`, or all of them when it is empty.
+#[no_mangle]
+pub extern "system" fn Java_org_baremetal_llm_engine_NativeBridge_nativeDeleteSession<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    files_dir: JString<'local>,
+    id: JString<'local>,
+) {
+    jni_body!(env, (), {
+        let files_dir = read_jstring(&mut env, &files_dir)?;
+        let id = read_jstring(&mut env, &id)?;
+        delete_saved(&files_dir, &id)
+    })
+}
+
 #[cfg(test)]
 mod jni_symbol_tests {
     use super::*;
 
     #[test]
     fn force_link_references_every_exported_jni_entry_point() {
-        assert_eq!(force_link_jni_symbols(), 19);
+        assert_eq!(force_link_jni_symbols(), 27);
     }
 }
 

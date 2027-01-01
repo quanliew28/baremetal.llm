@@ -169,7 +169,12 @@ impl Tune {
                     charging: l.charging,
                 }
             }),
-            #[cfg(not(feature = "alioth"))]
+            #[cfg(feature = "ipad-mini4")]
+            battery: crate::board::gauge::level().map_or(Battery::Unknown, |b| Battery::Present {
+                percent: b.percent,
+                charging: b.milliamps > 0,
+            }),
+            #[cfg(not(feature = "panel"))]
             battery: Battery::Absent,
             free_bytes: Some(heap.free_bytes),
             watchdog_late: Some(turn.now_ns.saturating_sub(self.turned_ns) > LATE_NS),

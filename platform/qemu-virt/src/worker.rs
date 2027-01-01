@@ -291,6 +291,15 @@ pub static mut BMLLM_SECONDARY_MMU: [u64; 4] = [0; 4];
 /// it waits in the worker loop and no run includes it. A second call keeps the
 /// cores already admitted.
 pub fn bring_up_mapped(psci: &Psci, targets: &[(u64, usize)], entry_addr: usize) -> usize {
+    bring_up_with(targets, |mpidr, core_id| {
+        psci.cpu_on(mpidr, entry_addr as u64, core_id as u64) == 0
+    })
+}
+
+/// [`bring_up_mapped`] with the board's own way to start a core: `start` gets
+/// `(mpidr, core_id)`, sends that core to the kernel's `secondary_entry` and
+/// says whether it could.
+pub fn bring_up_with(targets: &[(u64, usize)], start: impl Fn(u64, usize) -> bool) -> usize {
     let mut started = 1u64; // core 0
     for &(mpidr, core_id) in targets {
         if core_id == 0 || core_id >= MAX_WORKERS {
@@ -300,8 +309,7 @@ pub fn bring_up_mapped(psci: &Psci, targets: &[(u64, usize)], entry_addr: usize)
         if POOL.admitted() & bit != 0 {
             continue;
         }
-        let result = psci.cpu_on(mpidr, entry_addr as u64, core_id as u64);
-        if result != 0 {
+        if !start(mpidr, core_id) {
             continue;
         }
         let mut spins = 0u32;
@@ -349,6 +357,29 @@ pub fn participants_mask() -> u64 {
 /// Core currently acting as the `run` caller.
 pub fn caller() -> usize {
     POOL.caller()
+}
+
+/// Runs `f` on core `target` as soon as that waits in the worker loop, even if
+/// a run never ended. The core is not in the pool any more afterwards.
+///
+/// # Safety
+/// No run may be started or be waited for from now on: the pool still counts
+/// on the core. For the end of a program.
+pub unsafe fn send_away(target: usize, f: &'static (dyn Fn() + Sync)) {
+    // SAFETY: written below only, before the target can see it. Never freed:
+    // the target may come at any time.
+    static mut AWAY: Option<Handoff<'static>> = None;
+    let away = &raw mut AWAY;
+    // SAFETY: only the last program step of one core comes here, as asked for
+    // above, and the target reads it after the store below.
+    let h = unsafe {
+        *away = Some(Handoff { target, f });
+        (*away).as_ref()
+    };
+    if let Some(h) = h {
+        HANDOFF.store(core::ptr::from_ref(h).cast_mut(), Ordering::Release);
+        sev();
+    }
 }
 
 /// Moves the main program to core `target` (which must be online and idle

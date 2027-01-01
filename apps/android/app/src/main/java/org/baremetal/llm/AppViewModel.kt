@@ -18,6 +18,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import org.baremetal.llm.data.parseContextPanel
+import org.baremetal.llm.data.SessionsBackend
+import org.baremetal.llm.data.SessionsController
+import org.baremetal.llm.engine.ContextOptions
+import org.baremetal.llm.model.ContextUiState
+import org.baremetal.llm.model.SavedProfile
 import org.baremetal.llm.data.BackendCapabilities
 import org.baremetal.llm.data.ExportVerification
 import org.baremetal.llm.data.ModelLicenses
@@ -48,6 +54,9 @@ import org.baremetal.llm.model.ModelFile
 import org.baremetal.llm.model.ModelInfo
 import java.io.File
 
+/** Version of the saved profiles. */
+private const val PROFILE_VERSION = 1
+
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("bmllm_settings", Context.MODE_PRIVATE)
     private val modelsDir = File(app.filesDir, "models").apply { mkdirs() }
@@ -62,7 +71,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val _settings = MutableStateFlow(loadSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
-    private val nativeSessions = SessionManager(JniNativeEngine)
+    private val nativeSessions = SessionManager(JniNativeEngine, contextOptions = ::contextOptions)
     private var generateJob: Job? = null
     private var generateRequestId: Long = 0L
     private var benchmarkJob: Job? = null
@@ -74,8 +83,251 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         applyBackendCapabilities()
+        _state.update { it.copy(context = loadContextState()) }
         refreshModels()
         refreshHistory()
+    }
+
+    // ------------------------------------------------------------------ context
+
+    private fun loadContextState(): ContextUiState = ContextUiState(
+        stored = prefs.getString("context_choice", "") ?: "",
+        experimental = prefs.getBoolean("context_experimental", false),
+        consent = prefs.getBoolean("context_consent", false),
+        profiles = loadProfiles(prefs.getString("context_profiles", null)),
+    )
+
+    private fun loadProfiles(json: String?): List<SavedProfile> = runCatching {
+        val array = org.json.JSONArray(json ?: "[]")
+        (0 until array.length()).map {
+            val o = array.getJSONObject(it)
+            SavedProfile(o.getString("name"), o.getString("model"), o.getInt("version"), o.getString("choice"))
+        }
+    }.getOrDefault(emptyList())
+
+    private fun storeProfiles(profiles: List<SavedProfile>) {
+        val array = org.json.JSONArray()
+        profiles.forEach {
+            array.put(
+                JSONObject().put("name", it.name).put("model", it.model)
+                    .put("version", it.version).put("choice", it.choice),
+            )
+        }
+        prefs.edit().putString("context_profiles", array.toString()).apply()
+        _state.update { it.copy(context = it.context.copy(profiles = profiles)) }
+    }
+
+    private fun contextOptions(choice: String): ContextOptions {
+        val app = getApplication<Application>()
+        val state = _state.value.context
+        return ContextOptions(
+            choice = choice,
+            filesDir = app.filesDir.absolutePath,
+            experimental = state.experimental,
+            consent = state.consent,
+            freeStorage = app.filesDir.usableSpace,
+        )
+    }
+
+    private fun contextOptions(): ContextOptions = contextOptions(_state.value.context.stored)
+
+    /** Reads the panel again for the draft, or for what is stored. */
+    fun refreshContext() {
+        onSessions { refresh() }
+        viewModelScope.launch(Dispatchers.IO) {
+            val context = _state.value.context
+            try {
+                val json = nativeSessions.contextPanel(
+                    contextOptions(context.draft ?: context.stored),
+                    _settings.value.contextLen,
+                ) ?: return@launch
+                val panel = parseContextPanel(json)
+                _state.update { it.copy(context = it.context.copy(panel = panel)) }
+            } catch (t: Throwable) {
+                contextFailed("Cannot read the context state", t)
+            }
+        }
+    }
+
+    private fun contextFailed(what: String, t: Throwable) {
+        _state.update {
+            it.copy(
+                context = it.context.copy(
+                    busy = false,
+                    message = null,
+                    error = "$what: ${t.message ?: t.javaClass.simpleName}",
+                ),
+            )
+        }
+    }
+
+    /** Looks at another choice without applying it. */
+    fun draftContext(choice: String?) {
+        _state.update { it.copy(context = it.context.copy(draft = choice, message = null, error = null)) }
+        refreshContext()
+    }
+
+    fun setContextExperimental(on: Boolean) {
+        prefs.edit().putBoolean("context_experimental", on).apply()
+        _state.update { it.copy(context = it.context.copy(experimental = on)) }
+        refreshContext()
+    }
+
+    fun setContextConsent(on: Boolean) {
+        prefs.edit().putBoolean("context_consent", on).apply()
+        _state.update { it.copy(context = it.context.copy(consent = on)) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val before = _state.value.context.stored
+            val after = sessions.consentChanged(on, before)
+            publishSessions()
+            if (after != before) {
+                prefs.edit().putString("context_choice", after).apply()
+                _state.update { it.copy(context = it.context.copy(stored = after, draft = null)) }
+            }
+            // A session opened without consent keeps its pages where a save
+            // cannot hold them: open it again.
+            if (on && after.isNotEmpty()) applyContextChoice(after) else refreshContext()
+        }
+    }
+
+    fun saveContextProfile(name: String) {
+        val context = _state.value.context
+        val panel = context.panel ?: return
+        if (name.isBlank()) return
+        val saved = SavedProfile(name.trim(), panel.model, PROFILE_VERSION, panel.choice)
+        storeProfiles(context.profiles.filter { it.name != saved.name } + saved)
+    }
+
+    fun deleteContextProfile(name: String) {
+        storeProfiles(_state.value.context.profiles.filter { it.name != name })
+    }
+
+    /**
+     * Applies the draft: the session is switched and the history replayed. The
+     * choice is stored only when that worked. Empty goes back to none.
+     */
+    fun applyContextChoice(choice: String) {
+        val st = _state.value
+        if (st.chat.generating || st.bench.running || st.context.busy || st.chat.loadingModel) {
+            _state.update { it.copy(context = it.context.copy(error = "Stop the current run first")) }
+            return
+        }
+        _state.update { it.copy(context = it.context.copy(busy = true, message = null, error = null)) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val result = nativeSessions.applyContext(contextOptions(choice), _settings.value.contextLen)
+                prefs.edit().putString("context_choice", choice).apply()
+                val message = if (result == null) {
+                    "Stored. It applies when a session is opened."
+                } else {
+                    val o = JSONObject(result)
+                    _state.update {
+                        it.copy(chat = it.chat.copy(contextLimit = o.optInt("context_len")))
+                    }
+                    "Switched. ${o.optInt("replayed")} tokens replayed."
+                }
+                _state.update {
+                    it.copy(context = it.context.copy(busy = false, stored = choice, draft = null, message = message))
+                }
+                refreshContext()
+            } catch (t: Throwable) {
+                contextFailed("Not switched, the session is as before", t)
+            }
+        }
+    }
+
+    /** Forgets the conversation: messages, history, records and page files. */
+    fun forgetConversation() {
+        if (_state.value.chat.generating) return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                nativeSessions.forgetContext()
+                _state.update { st ->
+                    st.copy(
+                        chat = st.chat.copy(
+                            messages = emptyList(),
+                            streamingText = "",
+                            contextUsed = 0,
+                            generated = 0,
+                            contextExhausted = false,
+                            historyReset = false,
+                        ),
+                        context = st.context.copy(message = "Conversation forgotten.", error = null),
+                    )
+                }
+                refreshContext()
+            } catch (t: Throwable) {
+                contextFailed("Forget failed", t)
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ saved sessions
+
+    private val sessions = SessionsController(
+        object : SessionsBackend {
+            override fun save(chat: String, onlyIfDue: Boolean): String? =
+                nativeSessions.saveSession(chat, contextOptions(), onlyIfDue)
+
+            override fun restore(id: String): String? =
+                nativeSessions.restoreSession(id, contextOptions())
+
+            override fun list(): String = nativeSessions.listSessions(contextOptions().filesDir)
+
+            override fun delete(id: String) =
+                nativeSessions.deleteSession(contextOptions().filesDir, id)
+        },
+        generating = { _state.value.chat.generating },
+    )
+
+    /** Runs [f] off the main thread and shows what it left behind. */
+    private fun onSessions(f: SessionsController.() -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            sessions.f()
+            publishSessions()
+        }
+    }
+
+    private fun publishSessions() {
+        _state.update { it.copy(context = it.context.copy(sessions = sessions.state.value)) }
+    }
+
+    fun saveSessionNow() = onSessions { save(_state.value.chat.messages) }
+
+    fun deleteSavedSession(id: String) = onSessions { delete(id) }
+
+    fun deleteAllSavedSessions() = onSessions { deleteAll() }
+
+    fun keepSavedSessions() = onSessions { dismissOffer() }
+
+    fun restoreSavedSession(id: String) {
+        onSessions {
+            val restored = restore(id) ?: return@onSessions
+            prefs.edit().putString("context_choice", restored.choice).apply()
+            // The session goes on with the settings it was saved with.
+            updateSettings {
+                it.copy(thinking = restored.thinking, templateHistory = restored.templateHistory)
+            }
+            _state.update {
+                it.copy(
+                    chat = it.chat.copy(
+                        messages = restored.messages,
+                        streamingText = "",
+                        streamingReasoning = "",
+                        error = null,
+                        cancelled = false,
+                        cancelOutcome = null,
+                        contextExhausted = false,
+                        historyReset = false,
+                        contextUsed = restored.tokens,
+                        contextLimit = restored.contextLen,
+                        generated = 0,
+                    ),
+                    context = it.context.copy(stored = restored.choice, draft = null),
+                )
+            }
+            refreshContext()
+        }
     }
 
     // ------------------------------------------------------------------ settings
@@ -668,6 +920,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             activeProvenance = runtimeProvenance,
                         ),
                     )
+                }
+                // Between turns, and only if the choice asks for it.
+                if (_state.value.context.consent) {
+                    withContext(Dispatchers.IO) {
+                        sessions.checkpoint(_state.value.chat.messages)
+                        publishSessions()
+                    }
                 }
             } catch (_: GenerationCancelledException) {
                 _state.update { st ->

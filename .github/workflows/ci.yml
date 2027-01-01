@@ -48,6 +48,7 @@ jobs:
         run: cargo test --workspace
       - name: App launcher and idle tuning together
         run: |
+          cargo clippy --locked -p tui -p platform-hosted --features tui/apps,tui/tune,platform-hosted/apps --all-targets -- -D warnings
           cargo test --locked -p tui --features apps,tune --lib app::
           cargo test --locked -p tui --features apps,tune --test making
           python3 -B tools/phase39/test_evaluate.py
@@ -56,6 +57,9 @@ jobs:
           cargo test --locked --manifest-path platform/joyeuse/Cargo.toml
           cargo clippy --locked --manifest-path platform/joyeuse/Cargo.toml --all-targets -- -D warnings
           python3 -B tools/phase41/test_pool.py
+          python3 -B tools/phase51/test_sustain.py
+          python3 -B tools/phase52/compare.py --help
+          python3 -B tools/phase53/test_hexagon.py
           python3 -B tools/phase43/test_pipeline.py
       - name: version consistency
         run: tools/release/check-version.sh
@@ -72,6 +76,7 @@ jobs:
           set -euo pipefail
           (cd platform/qemu-virt && cargo test --quiet)
           (cd platform/alioth && cargo test --quiet)
+          (cd platform/ipad-mini4 && cargo test --quiet)
 
   nostd:
     name: no_std and ARM64 kernel build
@@ -248,6 +253,7 @@ jobs:
           cargo build --locked --release -p platform-hosted --example shard
           python3 -B tools/phase43/pipeline.py models/smollm2-135m-instruct-q4_0.gguf \
             --verify --next 1 42 7 --next 1 42 7 --next 5 6
+          python3 -B tools/phase43/recovery.py models/smollm2-135m-instruct-q4_0.gguf
 
   storage-reliability:
     name: storage and reliability
@@ -342,6 +348,8 @@ jobs:
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - name: gitleaks version
         run: gitleaks version
+      - name: Scanner and release gate regression tests
+        run: python3 -B -m unittest discover -s tools/security/tests
       - name: Repository privacy and secret scan
         run: tools/security/scan-repo.sh
       - name: Unsafe inventory drift

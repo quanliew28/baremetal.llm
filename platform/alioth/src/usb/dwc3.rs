@@ -27,7 +27,7 @@ use usb_acm::gate::TxGate;
 use usb_acm::link::{LinkCommand, LinkFilter, OutLog, Received, Recovery, Repair, CANCEL_LINE};
 use usb_acm::msc::{Action, Bot, Events};
 use usb_acm::{
-    ByteRing, ControlPipe, Descriptors, DeviceEventKind, EndpointEventKind, Event, Next,
+    ByteRing, ControlPipe, Descriptors, DeviceEventKind, EndpointEventKind, Event, Inbox, Next,
     SetupOutcome, Trb, TrbType, EP_STATUS_BUS_ERROR, EP_STATUS_CONTROL_DATA,
     EP_STATUS_CONTROL_STATUS, MAX_REPLY, TRB_STATUS_SETUP_PENDING,
 };
@@ -493,6 +493,8 @@ pub struct Dwc3 {
     repairs: u32,
     tx_gate: TxGate,
     rx_ring: ByteRing<RX_RING_BYTES>,
+    /// Where received bytes go instead, for a program that reads many.
+    inbox: Option<Inbox<'static>>,
     tx_dropped: u64,
     rx_overflow: u64,
     net: Option<Net>,
@@ -554,6 +556,7 @@ impl Dwc3 {
             repairs: 0,
             tx_gate: TxGate::new(),
             rx_ring: ByteRing::new(),
+            inbox: None,
             tx_dropped: 0,
             rx_overflow: 0,
             net,
@@ -1534,7 +1537,11 @@ impl Dwc3 {
                 for &b in &chunk[..n] {
                     match self.filter.push(b) {
                         Received::Byte(b) => {
-                            if !self.rx_ring.push_drop_newest(b) {
+                            let kept = match &mut self.inbox {
+                                Some(inbox) => inbox.push(b),
+                                None => self.rx_ring.push_drop_newest(b),
+                            };
+                            if !kept {
                                 self.rx_overflow = self.rx_overflow.saturating_add(1);
                             }
                         }
@@ -2139,6 +2146,20 @@ impl Dwc3 {
 
     pub fn tx_gave_up(&mut self) {
         self.tx_gate.gave_up();
+    }
+
+    /// From now on [`Self::take`] gets what the host writes.
+    pub fn open_inbox(&mut self, memory: &'static mut [u8]) {
+        self.inbox = Some(Inbox::new(memory));
+    }
+
+    pub fn has_inbox(&self) -> bool {
+        self.inbox.is_some()
+    }
+
+    /// Bytes for the inbox; how many.
+    pub fn take(&mut self, out: &mut [u8]) -> usize {
+        self.inbox.as_mut().map_or(0, |inbox| inbox.take(out))
     }
 
     pub fn rx_pop(&mut self) -> Option<u8> {

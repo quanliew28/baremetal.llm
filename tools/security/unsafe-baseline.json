@@ -24,19 +24,28 @@
       },
       "missing_safety": {}
     },
+    "backends/aarch64/src/kv.rs": {
+      "counts": {
+        "asm": 1,
+        "raw_ptr": 5,
+        "unsafe_block": 21,
+        "unsafe_fn": 21
+      },
+      "missing_safety": {}
+    },
     "backends/aarch64/src/lib.rs": {
       "counts": {
-        "unsafe_block": 46,
+        "unsafe_block": 53,
         "unsafe_fn": 1
       },
       "missing_safety": {}
     },
     "backends/aarch64/src/neon.rs": {
       "counts": {
-        "asm": 17,
+        "asm": 20,
         "raw_ptr": 3,
-        "unsafe_block": 303,
-        "unsafe_fn": 127
+        "unsafe_block": 309,
+        "unsafe_fn": 131
       },
       "missing_safety": {
         "unsafe_fn": 15
@@ -54,6 +63,14 @@
       "counts": {
         "unsafe_block": 4,
         "unsafe_fn": 2
+      },
+      "missing_safety": {}
+    },
+    "backends/aarch64/src/q4_rows.rs": {
+      "counts": {
+        "asm": 1,
+        "unsafe_block": 7,
+        "unsafe_fn": 5
       },
       "missing_safety": {}
     },
@@ -130,6 +147,17 @@
       },
       "missing_safety": {
         "unsafe_block": 2
+      }
+    },
+    "crates/screen-console/src/lib.rs": {
+      "counts": {
+        "raw_ptr": 1,
+        "static_mut": 1,
+        "unsafe_block": 3,
+        "unsafe_fn": 1
+      },
+      "missing_safety": {
+        "static_mut": 1
       }
     },
     "crates/spin-mutex/src/lib.rs": {
@@ -496,17 +524,6 @@
       },
       "missing_safety": {}
     },
-    "platform/alioth/src/screen.rs": {
-      "counts": {
-        "raw_ptr": 1,
-        "static_mut": 1,
-        "unsafe_block": 3,
-        "unsafe_fn": 1
-      },
-      "missing_safety": {
-        "static_mut": 1
-      }
-    },
     "platform/alioth/src/spmi.rs": {
       "counts": {
         "unsafe_block": 2
@@ -621,14 +638,14 @@
     "platform/android/src/engine.rs": {
       "counts": {
         "raw_ptr": 1,
-        "unsafe_block": 4,
+        "unsafe_block": 5,
         "unsafe_impl": 1
       },
       "missing_safety": {}
     },
     "platform/android/src/lib.rs": {
       "counts": {
-        "ffi": 38
+        "ffi": 54
       },
       "missing_safety": {}
     },
@@ -650,6 +667,20 @@
       },
       "missing_safety": {}
     },
+    "platform/hosted/src/context_lab.rs": {
+      "counts": {
+        "ffi": 1,
+        "unsafe_block": 1
+      },
+      "missing_safety": {}
+    },
+    "platform/hosted/src/disk_io.rs": {
+      "counts": {
+        "ffi": 2,
+        "unsafe_block": 2
+      },
+      "missing_safety": {}
+    },
     "platform/hosted/src/gpu.rs": {
       "counts": {
         "ffi": 1,
@@ -663,6 +694,169 @@
         "raw_ptr": 3,
         "unsafe_block": 4,
         "unsafe_impl": 4
+      },
+      "missing_safety": {}
+    },
+    "platform/ipad-mini4/src/backlight.rs": {
+      "counts": {
+        "unsafe_block": 2
+      },
+      "missing_safety": {}
+    },
+    "platform/ipad-mini4/src/clock.rs": {
+      "counts": {
+        "asm": 1,
+        "unsafe_block": 3,
+        "volatile": 2
+      },
+      "missing_safety": {}
+    },
+    "platform/ipad-mini4/src/gauge.rs": {
+      "counts": {
+        "unsafe_block": 2
+      },
+      "missing_safety": {}
+    },
+    "platform/ipad-mini4/src/gpu/bus.rs": {
+      "counts": {
+        "unsafe_block": 2
+      },
+      "missing_safety": {}
+    },
+    "platform/ipad-mini4/src/gpu/check.rs": {
+      "counts": {
+        "unsafe_block": 2
+      },
+      "missing_safety": {}
+    },
+    "platform/ipad-mini4/src/gpu/memory.rs": {
+      "counts": {
+        "unsafe_block": 9,
+        "unsafe_fn": 1,
+        "unsafe_impl": 1,
+        "volatile": 7
+      },
+      "missing_safety": {}
+    },
+    "platform/ipad-mini4/src/gpu/mul.rs": {
+      "counts": {
+        "unsafe_block": 2,
+        "unsafe_fn": 1
+      },
+      "missing_safety": {}
+    },
+    "platform/ipad-mini4/src/gpu/share.rs": {
+      "counts": {
+        "raw_ptr": 1,
+        "unsafe_block": 1
+      },
+      "missing_safety": {}
+    },
+    "platform/ipad-mini4/src/heat.rs": {
+      "counts": {
+        "unsafe_block": 1
+      },
+      "missing_safety": {}
+    },
+    "platform/ipad-mini4/src/lib.rs": {
+      "counts": {
+        "asm": 7,
+        "raw_ptr": 2,
+        "unsafe_block": 15,
+        "volatile": 3
+      },
+      "missing_safety": {}
+    },
+    "platform/ipad-mini4/src/mmio.rs": {
+      "counts": {
+        "unsafe_block": 2,
+        "unsafe_fn": 2,
+        "volatile": 2
+      },
+      "missing_safety": {}
+    },
+    "platform/ipad-mini4/src/mmu.rs": {
+      "counts": {
+        "asm": 6,
+        "static_mut": 1,
+        "unsafe_block": 4,
+        "unsafe_fn": 1,
+        "volatile": 4
+      },
+      "missing_safety": {
+        "static_mut": 1
+      }
+    },
+    "platform/ipad-mini4/src/picture.rs": {
+      "counts": {
+        "unsafe_block": 1,
+        "unsafe_fn": 1,
+        "volatile": 1
+      },
+      "missing_safety": {}
+    },
+    "platform/ipad-mini4/src/reload.rs": {
+      "counts": {
+        "asm": 1,
+        "ffi": 2,
+        "raw_ptr": 4,
+        "unsafe_block": 6,
+        "unsafe_fn": 1
+      },
+      "missing_safety": {
+        "asm": 1,
+        "unsafe_fn": 1
+      }
+    },
+    "platform/ipad-mini4/src/storage.rs": {
+      "counts": {
+        "raw_ptr": 8,
+        "static_mut": 1,
+        "unsafe_block": 12,
+        "unsafe_impl": 1
+      },
+      "missing_safety": {
+        "static_mut": 1
+      }
+    },
+    "platform/ipad-mini4/src/touch/bus.rs": {
+      "counts": {
+        "unsafe_block": 2
+      },
+      "missing_safety": {}
+    },
+    "platform/ipad-mini4/src/touch/mod.rs": {
+      "counts": {
+        "static_mut": 1,
+        "unsafe_block": 2
+      },
+      "missing_safety": {
+        "static_mut": 1
+      }
+    },
+    "platform/ipad-mini4/src/usb/hw.rs": {
+      "counts": {
+        "raw_ptr": 2,
+        "static_mut": 1,
+        "unsafe_block": 9,
+        "unsafe_fn": 1
+      },
+      "missing_safety": {
+        "static_mut": 1
+      }
+    },
+    "platform/ipad-mini4/src/usb/mod.rs": {
+      "counts": {
+        "static_mut": 2,
+        "unsafe_block": 4
+      },
+      "missing_safety": {
+        "static_mut": 2
+      }
+    },
+    "platform/ipad-mini4/src/watchdog.rs": {
+      "counts": {
+        "unsafe_block": 2
       },
       "missing_safety": {}
     },
@@ -751,8 +945,9 @@
         "asm": 2,
         "ffi": 3,
         "raw_ptr": 2,
-        "static_mut": 1,
-        "unsafe_block": 6,
+        "static_mut": 2,
+        "unsafe_block": 7,
+        "unsafe_fn": 1,
         "unsafe_impl": 2
       },
       "missing_safety": {

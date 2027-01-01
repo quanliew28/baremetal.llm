@@ -42,6 +42,11 @@ run_stage() {
     alioth-kernel-clippy)
       (cd "$ROOT/kernel" && BMLLM_MODEL_PATH="$ROOT/models/smollm2-135m-instruct-q4_0.gguf" cargo clippy --release --features alioth -- -D warnings)
       ;;
+    ipad-clippy-build)
+      (cd "$ROOT/platform/ipad-mini4" && cargo clippy --target aarch64-unknown-none -- -D warnings) \
+        && (cd "$ROOT/kernel" && cargo clippy --release --features ipad-mini4 -- -D warnings \
+        && cargo build --release --features ipad-mini4)
+      ;;
     kernel-build)
       (cd "$ROOT/kernel" && cargo build --release)
       ;;
@@ -60,7 +65,7 @@ run_stage() {
 
 if [ "${1:-}" = "all" ]; then
   fail=0
-  for stage_name in no-std-core qcom-ipc kernel-clippy qemu-virt-clippy alioth-clippy-build alioth-kernel-clippy kernel-build kernel-byte-loads; do
+  for stage_name in no-std-core qcom-ipc kernel-clippy qemu-virt-clippy alioth-clippy-build alioth-kernel-clippy ipad-clippy-build kernel-build kernel-byte-loads; do
     if run_stage "$stage_name"; then
       echo "PASS  nostd/$stage_name"
     else

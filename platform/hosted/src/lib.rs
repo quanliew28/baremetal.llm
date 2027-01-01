@@ -5,6 +5,7 @@
 
 pub mod admission;
 pub mod affinity;
+pub mod disk_io;
 pub mod fs_store;
 pub mod gpu;
 pub mod gpu_stats;
@@ -132,9 +133,18 @@ impl ModelStore for FileModelStore {
 }
 
 /// Runtime CPU feature detection (never assumed from the target triple).
+///
+/// `BMLLM_CPU=neon` hides everything newer than NEON, to run and test the
+/// kernels of older chips (Apple A7 to A10, Cortex-A53/A72) on a newer one.
 pub fn detect_cpu_features() -> CpuFeatures {
     #[cfg(target_arch = "aarch64")]
     {
+        if std::env::var_os("BMLLM_CPU").is_some_and(|v| v == "neon") {
+            return CpuFeatures {
+                neon: true,
+                ..CpuFeatures::default()
+            };
+        }
         CpuFeatures {
             neon: std::arch::is_aarch64_feature_detected!("neon"),
             fp16: std::arch::is_aarch64_feature_detected!("fp16"),

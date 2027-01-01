@@ -1581,9 +1581,12 @@ pub fn render(app: &mut App, canvas: &mut Canvas, layout: &Layout) {
         ("Storage", SystemView::Storage),
         ("Files", SystemView::Files),
         ("Wi-Fi", SystemView::Wifi),
+        ("Context", SystemView::Context),
     ];
     let mut tabs = tabs.to_vec();
+    let has_context = super::context::panel(app).is_some();
     tabs.retain(|&(_, view)| match view {
+        SystemView::Context => has_context,
         SystemView::Files => app.has_files(),
         SystemView::Wifi => app.wifi.offered,
         _ => true,
@@ -1640,6 +1643,9 @@ pub fn render(app: &mut App, canvas: &mut Canvas, layout: &Layout) {
         }
         SystemView::Files => {
             super::files::render(app, canvas, layout, body);
+        }
+        SystemView::Context => {
+            super::context::render(app, canvas, layout, body);
         }
         SystemView::Wifi => {
             let mut body = body;

@@ -1,0 +1,28 @@
+[package]
+name = "platform-ipad-mini4"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[workspace]
+
+[dependencies]
+compute = { path = "../../crates/compute" }
+input-drivers = { path = "../../drivers/input" }
+platform-api = { path = "../../crates/platform-api" }
+platform-qemu-virt = { path = "../qemu-virt" }
+screen-console = { path = "../../crates/screen-console" }
+spin-mutex = { path = "../../crates/spin-mutex" }
+telemetry = { path = "../../crates/telemetry" }
+usb-acm = { path = "../../crates/usb-acm" }
+
+[lints.rust]
+# Older versions of Clippy do not know every lint named below.
+unknown_lints = "allow"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+# Style rules new or wider in Rust 1.100, as in the other platforms.
+chunks_exact_to_as_chunks = "allow"

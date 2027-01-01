@@ -1,5 +1,7 @@
 # Benchmarks
 
+[Alpha 2 measurement protocol](../docs/PERFORMANCE.md) · [POCO results](../docs/phase50/README.md)
+
 Shared benchmark definitions, prompt corpus and hosted/Android/bare-metal
 comparison workflow. Schema v1 is documented in
 [`docs/benchmark-schema.md`](../docs/benchmark-schema.md); measurement rules

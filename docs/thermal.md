@@ -1,5 +1,7 @@
 # Thermal safety for the bare-metal edition (Agent C, Phase 12; updated Phase 16)
 
+> For Android battery stops and worker policies see [sustained operation](PERFORMANCE.md#sustained-operation) and [adaptive scheduling](phase42/README.md). The kernel guard below uses separate sensor inputs.
+
 Status note: this is the Phase 12 design document, retained with Phase 16
 corrections. The current policy is the fail-closed `thermal_guard`
 (`crates/benchmark/src/thermal_guard.rs`, `kernel/src/thermal.rs`, see

@@ -1,5 +1,7 @@
 # Android edition — Agent E
 
+For Alpha 2 measurements see the [Android CLI protocol](PERFORMANCE.md). The separate native CLI exposes benchmark flags that the APK does not require.
+
 Status: release ARM64 APK builds and is functionally verified on an **Android
 Emulator** (`android-36`, `google_apis/arm64-v8a`, AVD `bmllm-test`) at level
 `Emulated`. The earlier note that no physical-device run existed is
@@ -128,14 +130,14 @@ There is no fixed default password and no silent production fallback. The
 ### Versioning and build provenance
 
 `VERSION` at the repository root is the single source for `versionName`
-(currently `0.1.0-alpha.1`). `versionCode` is derived deterministically from it
+(currently `0.1.0-alpha.2`). `versionCode` is derived deterministically from it
 at Gradle configuration time:
 
 `MAJOR * 10_000_000 + MINOR * 100_000 + PATCH * 1_000 + preRelease`
 
 where `preRelease` is `999` for a stable release, `N` for `alpha.N`
 (1..299), `300 + N` for `beta.N`, and `600 + N` for `rc.N`; MINOR and PATCH
-must be 0..99 (so `0.1.0-alpha.1` maps to versionCode `100001` and a later
+must be 0..99 (so `0.1.0-alpha.2` maps to versionCode `100002` and a later
 stable `0.1.0` maps to `100999`). The Gradle build also embeds git provenance
 in `BuildConfig`: `GIT_COMMIT_SHORT`, `GIT_COMMIT_FULL` and boolean `GIT_DIRTY`.
 The System screen shows version, short/full commit and clean/dirty state, and

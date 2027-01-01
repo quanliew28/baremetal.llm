@@ -3,6 +3,7 @@
 use crate::KernelPlatform;
 use alloc::format;
 use alloc::string::{String, ToString};
+use alloc::sync::Arc;
 use model_store::{load_verified_file_with_policy_estimated, MemoryBudget, MemoryEstimate};
 use model_store::{IntegrityPolicy, LoadedModel};
 use storage_api::validate_path;
@@ -55,10 +56,13 @@ impl BootModel {
 
     /// Phase 20 B2 / Phase 21 G4b: repacks Q4_0 and Q8_0 weights of a
     /// disk-loaded model in place when enabled (see [`repack_enabled`]);
-    /// embedded models are read-only and keep the plain layout. Hash the
+    /// an embedded model was dealt with by [`embedded`]. Hash the
     /// bytes before calling this. On error the buffer is partially rewritten
     /// and must not be used.
-    pub fn repack(&mut self, platform: &KernelPlatform) -> Result<Option<RepackProofs>, String> {
+    pub fn repack(
+        &mut self,
+        platform: &KernelPlatform,
+    ) -> Result<Option<Arc<RepackProofs>>, String> {
         self.repack_with_q8(platform, true)
     }
 
@@ -68,15 +72,16 @@ impl BootModel {
         &mut self,
         platform: &KernelPlatform,
         q8_enabled: bool,
-    ) -> Result<Option<RepackProofs>, String> {
+    ) -> Result<Option<Arc<RepackProofs>>, String> {
         match self {
-            Self::Embedded { .. } => Ok(None),
+            Self::Embedded { .. } => Ok(embedded_proofs()),
             Self::File { model, .. } => repack_buffers(
                 repack_enabled(platform),
                 q8_enabled,
                 &platform.clock,
                 &mut [model.bytes_mut()],
-            ),
+            )
+            .map(|proofs| proofs.map(Arc::new)),
         }
     }
 }
@@ -90,9 +95,72 @@ pub struct RepackProofs {
     pub kx4: Option<inference_core::KRepacked>,
 }
 
-/// True when Q4_0/Q8_0 weights should be interleaved at load: the DotProd
-/// kernels will run and `bmllm.repack=off` is not given.
-pub fn repack_enabled(platform: &KernelPlatform) -> bool {
+/// What [`embedded`] did to the platform's own model.
+#[derive(Clone)]
+struct Embedded {
+    proofs: Option<Arc<RepackProofs>>,
+    /// Of the bytes as they came.
+    integrity: Option<model_store::Integrity>,
+}
+
+static EMBEDDED: spin_mutex::Mutex<Option<Embedded>> = spin_mutex::Mutex::new(None);
+
+/// The platform's own models. The first call, before anyone reads one, puts
+/// the first model's weights in order like a disk model's, where the platform
+/// has it in writable memory. The bytes stay so: every later user takes
+/// [`embedded_proofs`] with them.
+pub fn embedded(platform: &KernelPlatform) -> Option<&'static dyn platform_api::ModelStore> {
+    let store = platform.model_store()?;
+    let mut done = EMBEDDED.lock();
+    if done.is_none() {
+        let repack = repack_enabled(platform);
+        let mut result = Ok(None);
+        let mut integrity = None;
+        if repack.is_some() {
+            store.rewrite(0, &mut |bytes| {
+                integrity = model_store::verify_bytes(bytes, None).ok();
+                result = repack_buffers(repack, true, &platform.clock, &mut [bytes]);
+            });
+        }
+        match result {
+            Ok(proofs) => {
+                *done = Some(Embedded {
+                    proofs: proofs.map(Arc::new),
+                    integrity,
+                })
+            }
+            Err(e) => {
+                // Half changed: of no use to anyone.
+                println!("BMLLM: MODEL_SOURCE embedded unusable: {}", e);
+                return None;
+            }
+        }
+    }
+    Some(store)
+}
+
+/// How [`embedded`] left the platform's own model.
+pub fn embedded_proofs() -> Option<Arc<RepackProofs>> {
+    EMBEDDED.lock().as_ref()?.proofs.clone()
+}
+
+/// The checksum of an embedded model as it came, not as it lies in memory.
+pub fn embedded_integrity(bytes: &[u8]) -> Result<model_store::Integrity, model_store::ModelError> {
+    let known = EMBEDDED.lock().as_ref().and_then(|e| e.integrity.clone());
+    known.map_or_else(|| model_store::verify_bytes(bytes, None), Ok)
+}
+
+/// Which kernels the weights are put into another order for at load.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Repack {
+    /// Q4_0, Q8_0 and the K quants, for chips with DotProd.
+    DotProd,
+    /// Q4_0 alone, for chips without.
+    Neon,
+}
+
+/// The order for this chip; `None` with `bmllm.repack=off`.
+pub fn repack_enabled(platform: &KernelPlatform) -> Option<Repack> {
     let off = platform
         .bootargs()
         .is_some_and(|args| args.split_whitespace().any(|a| a == "bmllm.repack=off"));
@@ -104,27 +172,42 @@ pub fn repack_enabled(platform: &KernelPlatform) -> bool {
     {
         backend_aarch64::set_x4_interleaved(false);
     }
-    platform.info.cpu_features.dotprod && !off
+    let cpu = &platform.info.cpu_features;
+    match (off, cpu.dotprod, cpu.neon) {
+        (true, ..) | (_, false, false) => None,
+        (_, true, _) => Some(Repack::DotProd),
+        _ => Some(Repack::Neon),
+    }
 }
 
-/// Repacks the given shard buffers in place when `enabled` (see
+/// Repacks the given shard buffers in place for `repack` (see
 /// [`repack_enabled`]), printing one `BMLLM: REPACK` line per layout.
-/// `Ok(None)` when disabled. `q8_enabled = false` leaves Q8_0 plain.
+/// `Ok(None)` without one. `q8_enabled = false` leaves Q8_0 plain.
 pub fn repack_buffers(
-    enabled: bool,
+    repack: Option<Repack>,
     q8_enabled: bool,
     clock: &dyn platform_api::Clock,
     shards: &mut [&mut [u8]],
 ) -> Result<Option<RepackProofs>, String> {
-    if !enabled {
+    let Some(repack) = repack else {
         return Ok(None);
-    }
+    };
+    let q8_enabled = q8_enabled && repack == Repack::DotProd;
     let limits = model_format::Limits::default();
     let t0 = clock.now_ns();
-    let q4 = inference_core::repack_q4_0x4(shards, &limits, &mut || true)
-        .map_err(|e| format!("repack {:?}", e))?;
+    let (q4, layout) = match repack {
+        Repack::DotProd => (
+            inference_core::repack_q4_0x4(shards, &limits, &mut || true),
+            "q4_0x4",
+        ),
+        Repack::Neon => (
+            inference_core::repack_q4_0r4(shards, &limits, &mut || true),
+            "q4_0r4",
+        ),
+    };
+    let q4 = q4.map_err(|e| format!("repack {:?}", e))?;
     println!(
-        "BMLLM: REPACK q4_0x4 tensors={} bytes={} ms={}",
+        "BMLLM: REPACK {layout} tensors={} bytes={} ms={}",
         q4.tensors(),
         q4.bytes,
         clock.now_ns().saturating_sub(t0) / 1_000_000
@@ -164,6 +247,13 @@ pub fn repack_buffers(
         q8_0x4: q8,
         kx4,
     }))
+}
+
+/// What a model may take of the memory that is free now.
+#[cfg(feature = "alioth")]
+pub fn budget(platform: &KernelPlatform) -> MemoryBudget {
+    let free = platform.memory_breakdown().heap_free_bytes.unwrap_or(0);
+    MemoryBudget::new(free, INFERENCE_RESERVE)
 }
 
 /// Integrity policy from bootargs: a `.sha256` sidecar is required by default;
@@ -387,6 +477,14 @@ pub fn select(platform: &KernelPlatform) -> Option<BootModel> {
         })
         .map(String::from)
     {
+        #[cfg(feature = "alioth")]
+        if path == "usb" {
+            return Some(BootModel::File {
+                path,
+                model: crate::work_mode::receive_model(platform)?,
+                timing: FileLoadTiming::default(),
+            });
+        }
         match from_file(platform, &path) {
             Ok((model, timing)) => {
                 return Some(BootModel::File {
@@ -407,7 +505,7 @@ pub fn select(platform: &KernelPlatform) -> Option<BootModel> {
         }
     }
     // Fallback to embedded is only for boots with no `bmllm.model=` at all.
-    let (name, bytes) = platform.model_store()?.entry(0)?;
+    let (name, bytes) = embedded(platform)?.entry(0)?;
     println!(
         "BMLLM: MODEL_SOURCE embedded name={} bytes={}",
         name,

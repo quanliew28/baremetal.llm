@@ -75,6 +75,10 @@ pub struct Descriptors {
     /// The host's MAC address as 12 hexadecimal digits: also be a CDC-ECM
     /// network device.
     pub network: Option<&'static str>,
+    /// The serial port's bulk IN endpoint.
+    pub bulk_in: u8,
+    /// What the device may draw from the host, in steps of 2 mA.
+    pub power: u8,
 }
 
 impl Descriptors {
@@ -96,7 +100,23 @@ impl Descriptors {
             serial,
             network: None,
             storage: false,
+            bulk_in: 0x82,
+            power: 50,
         }
+    }
+
+    /// Asks the host for `milliamps`, 100 if not called and at most 500.
+    pub const fn with_power(mut self, milliamps: u16) -> Self {
+        assert!(milliamps <= 500);
+        self.power = (milliamps / 2) as u8;
+        self
+    }
+
+    /// For a controller whose endpoints have one direction each: bulk IN on
+    /// `address` in place of 0x82. The network function uses 0x83 itself.
+    pub const fn with_bulk_in(mut self, address: u8) -> Self {
+        self.bulk_in = address;
+        self
     }
 
     /// The same device with a network function beside the serial port.
@@ -206,7 +226,7 @@ impl Descriptors {
         d[o + 5] = 1; // bConfigurationValue
         d[o + 6] = 0; // iConfiguration
         d[o + 7] = 0x80; // bus powered, no remote wakeup
-        d[o + 8] = 50; // 100 mA
+        d[o + 8] = self.power;
         o += 9;
 
         // Interface Association Descriptor (8): comm + data as one function
@@ -277,9 +297,9 @@ impl Descriptors {
         d[o + 8] = 0; // iInterface
         o += 9;
 
-        // Bulk OUT endpoint 0x02 and bulk IN endpoint 0x82
+        // Bulk OUT endpoint 0x02 and bulk IN endpoint, 0x82 on most boards
         o = endpoint(&mut d, o, 0x02, 0x02, max_packet, 0);
-        o = endpoint(&mut d, o, 0x82, 0x02, max_packet, 0);
+        o = endpoint(&mut d, o, self.bulk_in, 0x02, max_packet, 0);
 
         debug_assert_eq!(o, CONFIG_LEN);
         if self.network.is_some() {

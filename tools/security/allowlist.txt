@@ -57,6 +57,7 @@ private-ipv4	crates/web-chat/tests/net.rs	the phone's fixed USB address or a mad
 private-ipv4	crates/web-chat/tests/v1.rs	the phone's fixed USB address or a made-up example network, no real one
 private-ipv4	docs/phase36/CONTRACTS.md	the phone's fixed USB address or a made-up example network, no real one
 private-ipv4	docs/phase36/NETWORK-ARCHITECTURE.md	the phone's fixed USB address or a made-up example network, no real one
+private-ipv4	docs/API.md	the phone's fixed USB address or a made-up example network, no real one
 private-ipv4	docs/phase36/OPENAI-API.md	the phone's fixed USB address or a made-up example network, no real one
 private-ipv4	docs/phase36/REVIEW.md	the phone's fixed USB address or a made-up example network, no real one
 private-ipv4	docs/phase36/ROUTING.md	the phone's fixed USB address or a made-up example network, no real one

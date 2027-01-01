@@ -755,6 +755,7 @@ fn raw_weight_bytes(weight_ty: DType, rows: u32, cols: u32) -> Option<u64> {
         | DType::Q4_0
         | DType::Q4_1
         | DType::Q4_0x4
+        | DType::Q4_0r4
         | DType::Q8_0x4
         | DType::Q4_K
         | DType::Q5_K
@@ -863,6 +864,7 @@ fn compute_prepared_matmul(
                 | DType::Q4_0
                 | DType::Q4_1
                 | DType::Q4_0x4
+                | DType::Q4_0r4
                 | DType::Q8_0x4
                 | DType::Q4_K
                 | DType::Q5_K
@@ -2153,6 +2155,7 @@ mod tests {
             DType::Q4_0,
             DType::Q8_0,
             DType::Q4_0x4,
+            DType::Q4_0r4,
             DType::Q8_0x4,
             DType::Q2_K,
             DType::Q3_K,

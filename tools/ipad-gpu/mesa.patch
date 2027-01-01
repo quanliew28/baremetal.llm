@@ -1,0 +1,258 @@
+diff --git a/src/compiler/nir/meson.build b/src/compiler/nir/meson.build
+index 23e754e..51d8477 100644
+--- a/src/compiler/nir/meson.build
++++ b/src/compiler/nir/meson.build
+@@ -78,20 +78,7 @@ nir_intrinsics_c = custom_target(
+   depend_files : files('nir_intrinsics.py'),
+ )
+ 
+-with_nir_headers_only = not with_gfx_compute or (
+-  gallium_drivers == ['d3d12'] and
+-  get_option('gallium-d3d12-graphics').disabled() and
+-  not [
+-    with_gallium_va,
+-    with_any_vk,
+-    with_gallium_rusticl,
+-    with_microsoft_clc,
+-    with_spirv_to_dxil,
+-    with_clc,
+-    with_drivers_clc,
+-    get_option('intel-elk'),
+-    with_tools.length() != 0,
+-  ].contains(true))
++with_nir_headers_only = false
+ 
+ files_libnir = []
+ if with_nir_headers_only
+diff --git a/src/imagination/g5p/meson.build b/src/imagination/g5p/meson.build
+index e20c4b9..1312fba 100644
+--- a/src/imagination/g5p/meson.build
++++ b/src/imagination/g5p/meson.build
+@@ -10,13 +10,11 @@ libpowervr_g5p = static_library(
+     'g5p_blend.c',
+     'g5p_recipes.c',
+     'g5p_usc.c',
+-    '../vulkan/pvr_arch_g5p_dgl.c',
+-    'pco_g5p_general.c',
+   ),
+-  include_directories : [inc_imagination, inc_powervr_g5p, inc_powervr_compiler,
++  include_directories : [inc_imagination, inc_powervr_g5p, 
+                          inc_include, inc_compiler, inc_src],
+   c_args : [imagination_c_args, no_override_init_args, '-Wno-psabi'],
+-  dependencies : [dep_csbgen, idep_mesautil, idep_nir, idep_pco_pygen],
++  dependencies : [dep_csbgen, idep_mesautil, idep_nir],
+   gnu_symbol_visibility : 'hidden',
+   install : false,
+ )
+diff --git a/src/imagination/g9p/g9p_compile.c b/src/imagination/g9p/g9p_compile.c
+index 54f4cb7..3d7bf7f 100644
+--- a/src/imagination/g9p/g9p_compile.c
++++ b/src/imagination/g9p/g9p_compile.c
+@@ -841,13 +841,20 @@ alloc_pair(struct g9p_ctx *ctx)
+ static int
+ alloc_range(struct g9p_ctx *ctx, unsigned n)
+ {
+-   for (unsigned r = 0; r + n <= VALUE_REGS(ctx); r++) {
++   /* the A8's wide loads: from the top, so that address pairs and shift operands find room below r16 */
++   const bool down = g5p_usc_g4p && ctx->stage == MESA_SHADER_COMPUTE;
++   for (unsigned i = 0; i + n <= VALUE_REGS(ctx); i++) {
++      const unsigned r = down ? VALUE_REGS(ctx) - n - i : i;
+       if (!(ctx->busy & BITFIELD64_RANGE(r, n))) {
+          ctx->busy |= BITFIELD64_RANGE(r, n);
+          ctx->max_reg = MAX2(ctx->max_reg, r + n - 1);
+          return r;
+       }
+    }
++   if (down && ctx->pending_pairs) {
++      flush_loads(ctx);
++      return alloc_range(ctx, n);
++   }
+    ctx->oom_low = false;
+    dump_busy(ctx);
+    return -1;
+@@ -1142,6 +1149,19 @@ copy_branch_compare_operands(nir_shader *nir)
+    return true;
+ }
+ 
++/* What nir_lower_io_to_scalar() has to split: not what emit_mem() does at once on the A8 */
++static bool
++not_wide_memory(const nir_intrinsic_instr *in, const void *data)
++{
++   if (in->intrinsic == nir_intrinsic_load_ssbo)
++      return in->def.num_components != 2 && in->def.num_components != 4;
++   if (in->intrinsic == nir_intrinsic_store_ssbo) {
++      const unsigned n = nir_src_num_components(in->src[0]);
++      return (n != 2 && n != 4) || nir_intrinsic_write_mask(in) != BITFIELD_MASK(n);
++   }
++   return true;
++}
++
+ /* --- Liveness ------------------------------------------------------------ */
+ 
+ static void
+@@ -1758,8 +1778,11 @@ emit_alu(struct g9p_ctx *ctx, nir_alu_instr *alu)
+    /* nothing is released between these: one zero serves every uniform operand's copy */
+    ctx->zero_temp = -1;
+    ctx->share_zero = true;
++   /* the A8's shifts by a constant hold it themselves: no register for it */
++   const bool literal_shift = g5p_usc_g4p && !ctx->c->fragment &&
++      (alu->op == nir_op_ishl || alu->op == nir_op_ushr) && nir_scalar_is_const(s[1]);
+    for (unsigned i = 0; i < num_inputs; i++) {
+-      r[i] = src_reg(ctx, s[i]);
++      r[i] = i == 1 && literal_shift ? 0 : src_reg(ctx, s[i]);
+       if (r[i] < 0) {
+          ctx->share_zero = false;
+          return false;
+@@ -1804,7 +1827,7 @@ emit_alu(struct g9p_ctx *ctx, nir_alu_instr *alu)
+          if (r[0] < 0)
+             return false;
+       }
+-      if (alu->op == nir_op_ishl || alu->op == nir_op_ushr || alu->op == nir_op_ishr) {
++      if (!literal_shift && (alu->op == nir_op_ishl || alu->op == nir_op_ushr || alu->op == nir_op_ishr)) {
+          r[1] = shift_amount(ctx, alu, r[1]);
+          if (r[1] < 0)
+             return false;
+@@ -2173,7 +2196,10 @@ emit_mem(struct g9p_ctx *ctx, nir_intrinsic_instr *intr, int slot, nir_scalar of
+    unsigned comps = value ? nir_src_num_components(*value) : intr->def.num_components;
+    int off, pair, data;
+ 
+-   if (slot < 0 || bits != 32 || comps != 1) {
++   /* the A8's compute loads and stores take 2 and 4 dwords at once (G9P_SIZE_*) */
++   const bool wide = g5p_usc_g4p && ctx->stage == MESA_SHADER_COMPUTE && (comps == 2 || comps == 4);
++
++   if (slot < 0 || bits != 32 || (comps != 1 && !wide)) {
+       fprintf(stderr, "g9p: %s: only one 32-bit value through a plain binding\n",
+               nir_intrinsic_infos[intr->intrinsic].name);
+       return false;
+@@ -2390,7 +2416,23 @@ emit_mem(struct g9p_ctx *ctx, nir_intrinsic_instr *intr, int slot, nir_scalar of
+    /* byte offset: shift 0 */
+    g9p_addr(ctx->c, pair, 2 * slot, off, 0, false);
+ 
+-   if (value) {
++   const unsigned size = comps == 4 ? G9P_SIZE_4X32 : comps == 2 ? G9P_SIZE_2X32 : G9P_SIZE_U32;
++   if (value && wide) {
++      data = alloc_range(ctx, comps);
++      if (data < 0)
++         return false;
++      ctx->temps |= BITFIELD64_RANGE(data, comps);
++      for (unsigned j = 0; j < comps; j++) {
++         int v = src_reg(ctx, nir_get_scalar(value->ssa, j));
++         if (v < 0)
++            return false;
++         g9p_alu2(ctx->c, G9P_OR, data + j, v, v, false);
++      }
++      g9p_mem_at(ctx->c, true, size, data, pair);
++      /* its registers are taken again after this */
++      g9p_wait(ctx->c);
++      release(ctx, &intr->instr);
++   } else if (value) {
+       data = src_reg(ctx, nir_get_scalar(value->ssa, 0));
+       if (data < 0)
+          return false;
+@@ -2402,6 +2444,19 @@ emit_mem(struct g9p_ctx *ctx, nir_intrinsic_instr *intr, int slot, nir_scalar of
+ 
+       ctx->temps &= ~pair_bits;
+       release(ctx, &intr->instr);
++      if (g5p_usc_g4p && ctx->stage == MESA_SHADER_COMPUTE) {
++         data = comps > 1 ? alloc_range(ctx, comps) : alloc_reg(ctx);
++         if (data < 0)
++            return false;
++         g9p_mem_at(ctx->c, false, size, data, pair);
++         /* waited for before its first read (flush_loads()); the pair stays busy until then */
++         ctx->pending_regs |= BITFIELD64_RANGE(data, comps);
++         ctx->pending_pairs |= pair_bits;
++         ctx->busy |= BITFIELD64_RANGE(data, comps) | pair_bits;
++         for (unsigned j = 0; j < comps; j++)
++            ctx->reg[key(&intr->def, j)] = data + j;
++         return true;
++      }
+       data = alloc_reg(ctx);
+       if (data < 0)
+          return false;
+@@ -5042,7 +5097,12 @@ emit_cf_list(struct g9p_ctx *ctx, struct exec_list *list)
+             if (ctx->pending_regs) {
+                const bool attrib = instr->type == nir_instr_type_intrinsic &&
+                   (nir_instr_as_intrinsic(instr)->intrinsic == nir_intrinsic_load_input ||
+-                   nir_instr_as_intrinsic(instr)->intrinsic == nir_intrinsic_load_per_vertex_input);
++                   nir_instr_as_intrinsic(instr)->intrinsic == nir_intrinsic_load_per_vertex_input ||
++                   (g5p_usc_g4p && ctx->stage == MESA_SHADER_COMPUTE &&
++                    (nir_instr_as_intrinsic(instr)->intrinsic == nir_intrinsic_load_ssbo ||
++                     nir_instr_as_intrinsic(instr)->intrinsic == nir_intrinsic_load_reg ||
++                     nir_instr_as_intrinsic(instr)->intrinsic == nir_intrinsic_store_reg ||
++                     nir_instr_as_intrinsic(instr)->intrinsic == nir_intrinsic_vulkan_resource_index)));
+ 
+                if ((instr->type != nir_instr_type_alu && !attrib) ||
+                    !nir_foreach_src(instr, src_not_pending, ctx))
+@@ -9143,7 +9203,7 @@ compile_back(nir_shader *nir, struct g9p_shader *out, mesa_shader_stage stage,
+    NIR_PASS(_, nir, nir_lower_io_to_scalar,
+             nir_var_mem_ssbo | nir_var_mem_ubo | nir_var_mem_push_const |
+                nir_var_mem_shared | nir_var_shader_in | nir_var_shader_out,
+-            NULL, NULL);
++            g5p_usc_g4p && stage == MESA_SHADER_COMPUTE ? not_wide_memory : NULL, NULL);
+    NIR_PASS(_, nir, nir_opt_algebraic_late);
+    optimize(nir);
+    if (ctx.pressure) {
+@@ -9189,7 +9249,7 @@ compile_back(nir_shader *nir, struct g9p_shader *out, mesa_shader_stage stage,
+    if (pressure)
+       NIR_PASS(_, nir, nir_opt_sink, nir_move_const_undef | nir_move_copies |
+                nir_move_comparisons | nir_move_alu | nir_move_load_ubo |
+-               nir_move_load_ssbo);
++               (g5p_usc_g4p && stage == MESA_SHADER_COMPUTE && !pressure ? 0 : nir_move_load_ssbo));
+    if (pressure) {
+       NIR_PASS(_, nir, sink_pure_trees);
+       NIR_PASS(_, nir, reassociate_int_chains);
+diff --git a/src/imagination/g9p/g9p_isa.h b/src/imagination/g9p/g9p_isa.h
+index d18cf76..7656f60 100644
+--- a/src/imagination/g9p/g9p_isa.h
++++ b/src/imagination/g9p/g9p_isa.h
+@@ -480,7 +480,9 @@ g9p_mem_at(struct g9p_code *c, bool store, unsigned size, unsigned reg,
+        * of r2 to [r0:r1] is 2510 0504 8100 4020. The A9 form (2310, store bit 7 in W1, 8800) stores nothing
+        * on the A8 (Mesa's k_store_lid completes inside Apple's job without a store).
+        */
+-      G9P_EMIT(c, size << 11 | 0x0510, 0x0500 | reg << 1, (store ? 0x8100 : 0x0100) | pair << 1,
++      /* W0's upper four bits count 16-bit halves (tried on an iPad mini 4: 2, 4 and 8 of them) */
++      const unsigned halves = size == 7 /* G9P_SIZE_4X32 */ ? 8 : size == G9P_SIZE_2X32 ? 4 : size >> 1;
++      G9P_EMIT(c, halves << 12 | 0x0510, 0x0500 | reg << 1, (store ? 0x8100 : 0x0100) | pair << 1,
+                store ? 0x4020 : 0x0020);
+       return;
+    }
+diff --git a/src/imagination/g9p/meson.build b/src/imagination/g9p/meson.build
+index 48fbe3f..4343e56 100644
+--- a/src/imagination/g9p/meson.build
++++ b/src/imagination/g9p/meson.build
+@@ -18,13 +18,7 @@ idep_powervr_g9p = declare_dependency(
+   include_directories : inc_powervr_g9p,
+ )
+ 
+-# Replays shaders captured with G9P_CAPTURE (g9p_replay.c)
+-g9p_replay = executable(
+-  'g9p_replay',
+-  files('g9p_replay.c'),
+-  include_directories : [inc_imagination, inc_powervr_g9p, inc_include, inc_src],
+-  c_args : [imagination_c_args],
++executable('bmkern', files('bmkern.c'),
++  include_directories : [inc_imagination, inc_powervr_g9p, inc_powervr_g5p, inc_include, inc_src],
+   link_with : [libpowervr_g9p, libpowervr_g5p],
+-  dependencies : [idep_mesautil, idep_nir],
+-  install : false,
+-)
++  dependencies : [idep_mesautil, idep_nir], install : false)
+diff --git a/src/imagination/meson.build b/src/imagination/meson.build
+index f4c25c8..04c46f6 100644
+--- a/src/imagination/meson.build
++++ b/src/imagination/meson.build
+@@ -15,14 +15,10 @@ subdir('csbgen')
+ 
+ if with_imagination_vk or with_tools.contains('imagination')
+   subdir('common')
+-  subdir('pco')
+-  subdir('ds')
+-  subdir('pdsc')
+   # G5P first: the G9P compiler calls G5P's A9 encoders.
+   subdir('g5p')
+   subdir('g9p')
+   # the A7's compute backend
+-  subdir('g3')
+ endif
+ 
+ if with_imagination_vk

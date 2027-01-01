@@ -149,6 +149,7 @@ dependencies = [
  "benchmark",
  "block-device",
  "compute",
+ "device-worker",
  "exec-planner",
  "fb-drivers",
  "file-share",
@@ -168,6 +169,7 @@ dependencies = [
  "phone-audio",
  "platform-alioth",
  "platform-api",
+ "platform-ipad-mini4",
  "platform-qemu-virt",
  "spin-mutex",
  "split-load",
@@ -245,6 +247,15 @@ name = "const-oid"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
+
+[[package]]
+name = "context-memory"
+version = "0.1.0"
+dependencies = [
+ "compute",
+ "platform-api",
+ "storage-api",
+]
 
 [[package]]
 name = "cpubits"
@@ -396,6 +407,17 @@ name = "device-memory"
 version = "0.1.0"
 dependencies = [
  "backend-api",
+]
+
+[[package]]
+name = "device-worker"
+version = "0.1.0"
+dependencies = [
+ "compute",
+ "inference-core",
+ "model-format",
+ "platform-api",
+ "tokenizer",
 ]
 
 [[package]]
@@ -640,6 +662,7 @@ version = "0.1.0"
 dependencies = [
  "backend-api",
  "compute",
+ "context-memory",
  "exec-graph",
  "model-format",
  "paged-weights",
@@ -834,6 +857,7 @@ dependencies = [
  "platform-api",
  "platform-qemu-virt",
  "qca6390",
+ "screen-console",
  "sm8250",
  "spin-mutex",
  "storage-api",
@@ -847,6 +871,20 @@ dependencies = [
 [[package]]
 name = "platform-api"
 version = "0.1.0"
+
+[[package]]
+name = "platform-ipad-mini4"
+version = "0.1.0"
+dependencies = [
+ "compute",
+ "input-drivers",
+ "platform-api",
+ "platform-qemu-virt",
+ "screen-console",
+ "spin-mutex",
+ "telemetry",
+ "usb-acm",
+]
 
 [[package]]
 name = "platform-qemu-virt"
@@ -970,6 +1008,14 @@ dependencies = [
  "ring",
  "rustls-pki-types",
  "untrusted",
+]
+
+[[package]]
+name = "screen-console"
+version = "0.1.0"
+dependencies = [
+ "platform-api",
+ "tui",
 ]
 
 [[package]]
@@ -1147,6 +1193,7 @@ dependencies = [
  "backend-api",
  "benchmark",
  "compute",
+ "context-memory",
  "exec-planner",
  "inference-core",
  "model-format",

@@ -17,11 +17,13 @@
 
 extern crate alloc;
 
+pub mod context;
 pub mod http;
 pub mod net;
 pub mod server;
 pub mod v1;
 
+pub use context::Context;
 pub use net::dhcp;
 
 pub use net::{

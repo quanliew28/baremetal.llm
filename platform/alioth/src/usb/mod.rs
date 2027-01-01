@@ -608,6 +608,34 @@ pub fn read_byte() -> Option<u8> {
     byte
 }
 
+/// From now on [`read`] gets what the host writes, up to `room` at a time.
+/// Again: nothing changes.
+pub fn open_inbox(room: usize) {
+    if with_driver_locked(|driver| driver.has_inbox()) == Some(false) {
+        let memory = alloc::vec![0; room].leak();
+        with_driver_locked(|driver| driver.open_inbox(memory));
+    }
+}
+
+/// Bytes for the inbox that arrived so far.
+pub fn read(out: &mut [u8]) -> usize {
+    if !ACTIVE.load(Ordering::Acquire) {
+        return 0;
+    }
+    with_driver_locked(|driver| {
+        driver.poll();
+        driver.take(out)
+    })
+    .unwrap_or(0)
+}
+
+/// Writes bytes as fast as the host takes them. 0x1E is not for programs.
+pub fn write_bytes(bytes: &[u8]) {
+    if ACTIVE.load(Ordering::Acquire) {
+        with_driver_locked(|driver| driver.write_console(bytes));
+    }
+}
+
 /// True once the host has issued SET_CONFIGURATION(1).
 pub fn is_configured() -> bool {
     if !ACTIVE.load(Ordering::Acquire) {

@@ -31,7 +31,7 @@ pub mod mmu;
 pub mod platform;
 pub mod ramoops;
 pub mod random;
-pub mod screen;
+pub use screen_console as screen;
 pub mod spmi;
 pub mod stage1;
 pub mod stall;

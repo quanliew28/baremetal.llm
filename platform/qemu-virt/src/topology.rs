@@ -16,7 +16,7 @@ pub struct QemuCpuTopology {
 }
 
 impl QemuCpuTopology {
-    pub(crate) fn new(mpidrs: &[u64]) -> Self {
+    pub fn new(mpidrs: &[u64]) -> Self {
         let mut stored = [0u64; MAX_CPUS];
         let count = mpidrs.len().min(MAX_CPUS);
         stored[..count].copy_from_slice(&mpidrs[..count]);

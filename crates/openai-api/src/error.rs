@@ -58,6 +58,12 @@ impl ApiError {
         Self::new(401, "invalid_request_error", "Missing or wrong API key.")
             .coded("invalid_api_key");
 
+    /// After several wrong keys in a row, for a while.
+    pub const WRONG_KEYS: Self =
+        Self::new(429, "invalid_request_error", "Too many wrong API keys.")
+            .coded("invalid_api_key")
+            .later();
+
     pub const FORBIDDEN: Self = Self::new(
         403,
         "invalid_request_error",
@@ -105,6 +111,15 @@ impl ApiError {
     pub const QUEUE_TIMEOUT: Self = Self::new(503, "server_error", "The request waited too long.")
         .coded("queue_timeout")
         .later();
+
+    /// Too warm to go on, or to begin.
+    pub const COOLING: Self = Self::new(
+        503,
+        "server_error",
+        "The phone is too warm and stopped to cool down.",
+    )
+    .coded("cooling_down")
+    .later();
 
     pub const INTERNAL: Self = Self::new(500, "server_error", "The model failed.");
 

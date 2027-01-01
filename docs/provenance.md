@@ -869,3 +869,15 @@ It has to go with every copy, source or boot image, and into the public export.
   order of starting, joining and leaving (`core.c`, `mac.c`, `dp_tx.c`), the radio settings made at start, that the
   integrity key stays in the host, and how a protected management frame is laid out for the firmware.
 - The rest is our own code. No GPL or HakiOS code was used.
+
+## iPad mini 4 (2026-12-31)
+
+`platform/ipad-mini4`, `tools/ipad-gpu`.
+
+- Taken over from MIT sources, with the notices in `platform/ipad-mini4/THIRD-PARTY.md`: from the `powervr` driver of
+  Orchard Linux (its files are "GPL-2.0-only OR MIT"; used under MIT) the order of the GPU's start and the layout of what
+  host and firmware share; from Orchard's Mesa the compiler that made the four programs in `src/gpu/programs`, with the
+  changes in `tools/ipad-gpu/mesa.patch`; from m1n1 the way the second core is started.
+- The programs' own source is `tools/ipad-gpu/bmkern.c`, our own code.
+- Read for facts only, no code copied: the GPL parts of Orchard Linux.
+- Not included: Apple's firmware for the touch screen and the GPU. The user takes it from Apple's restore image.

@@ -7,6 +7,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::disk_io::bypass_cache;
 use storage_api::{validate_path, DirEntry, FileStore, StorageError, StoreInfo};
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -17,11 +18,23 @@ static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 #[derive(Clone, Debug)]
 pub struct FsFileStore {
     root: PathBuf,
+    uncached: bool,
 }
 
 impl FsFileStore {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            uncached: false,
+        }
+    }
+
+    /// Asks the system to keep these files out of its file cache, so reads come
+    /// from the disk. macOS only; elsewhere reads and writes fail.
+    #[must_use]
+    pub fn uncached(mut self) -> Self {
+        self.uncached = true;
+        self
     }
 
     pub fn root(&self) -> &Path {
@@ -96,6 +109,9 @@ impl FileStore for FsFileStore {
     fn read_at(&mut self, path: &str, offset: u64, buf: &mut [u8]) -> Result<usize, StorageError> {
         let path = self.resolve(path)?;
         let mut file = File::open(&path).map_err(map_io)?;
+        if self.uncached {
+            bypass_cache(&file).map_err(map_io)?;
+        }
         file.seek(SeekFrom::Start(offset)).map_err(map_io)?;
         file.read(buf).map_err(map_io)
     }
@@ -106,8 +122,12 @@ impl FileStore for FsFileStore {
         fs::create_dir_all(&parent).map_err(map_io)?;
         let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp = parent.join(format!(".tmp-{}-{seq}", std::process::id()));
+        let uncached = self.uncached;
         let write_result = (|| -> std::io::Result<()> {
             let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+            if uncached {
+                bypass_cache(&file)?;
+            }
             file.write_all(data)?;
             file.sync_all()?;
             drop(file);

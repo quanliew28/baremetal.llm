@@ -1,5 +1,7 @@
 # baremetal.llm Inference Core — Agent D
 
+[Split-layer execution and failure handling](DISTRIBUTED.md) · [CPU and GPU selection](PERFORMANCE.md)
+
 Status: implemented and verified on **HostDevelopment** (macOS arm64) only.
 No bare-metal/QEMU or physical-device verification was done by Agent D.
 

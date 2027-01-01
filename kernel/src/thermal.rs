@@ -49,7 +49,9 @@ pub fn phase(phase: Phase) {
     });
     #[cfg(feature = "alioth")]
     crate::board::cpufreq::set_phase(phase);
-    #[cfg(not(feature = "alioth"))]
+    #[cfg(feature = "ipad-mini4")]
+    crate::board::heat::set_busy(!matches!(phase, Phase::Idle));
+    #[cfg(not(any(feature = "alioth", feature = "ipad-mini4")))]
     let _ = phase;
 }
 
@@ -151,16 +153,46 @@ fn brake_event(event: benchmark::brake::BrakeEvent) {
 }
 
 pub fn new_guard(platform: &KernelPlatform) -> ThermalGuard<'_> {
-    guard_with(platform, policy_for_bootargs(platform.bootargs()))
+    guard_with(platform, policy(platform))
+}
+
+/// The limits of this board, with what the boot arguments say.
+pub fn policy(platform: &KernelPlatform) -> ThermalPolicy {
+    let policy = policy_for_bootargs(platform.bootargs());
+    #[cfg(feature = "ipad-mini4")]
+    let policy = {
+        let limits = crate::board::heat::LIMITS;
+        ThermalPolicy {
+            warn_millicelsius: limits.warn,
+            throttle_millicelsius: limits.throttle,
+            max_millicelsius: limits.max,
+            resume_below_millicelsius: limits.resume_below,
+            // The sensors sit in the cores and follow the load at once; the
+            // board's own clock control answers that, 20 times a second.
+            max_rise_millicelsius: limits.max,
+            ..policy
+        }
+    };
+    policy
 }
 
 /// Below this a chat takes the next message without the pause after a reply
 /// (the owner's decision, 2026-12-23). Measurements keep the full pause.
+#[cfg(not(feature = "ipad-mini4"))]
 pub const CHAT_RESUME_BELOW_MC: i32 = 50_000;
+#[cfg(feature = "ipad-mini4")]
+pub const CHAT_RESUME_BELOW_MC: i32 = crate::board::heat::LIMITS.resume_below;
+
+/// What the lines on the screen call this device.
+const DEVICE: &str = if cfg!(feature = "ipad-mini4") {
+    "iPad"
+} else {
+    "phone"
+};
 
 /// The guard of a chat.
 pub fn new_chat_guard(platform: &KernelPlatform) -> ThermalGuard<'_> {
-    let mut policy = policy_for_bootargs(platform.bootargs());
+    let mut policy = policy(platform);
     policy.resume_at_once_below_millicelsius = Some(CHAT_RESUME_BELOW_MC);
     guard_with(platform, policy)
 }
@@ -174,7 +206,7 @@ pub fn refused_line(guard: &ThermalGuard<'_>, clock: &dyn Clock) -> String {
         .cooldown_remaining_ns(clock.now_ns())
         .div_ceil(1_000_000_000);
     format!(
-        "(not sent: the phone is cooling down; send it again below {} C, or in {} s)",
+        "(not sent: the {DEVICE} is cooling down; send it again below {} C, or in {} s)",
         CHAT_RESUME_BELOW_MC / 1000,
         secs
     )
@@ -273,9 +305,9 @@ pub fn stopped_line(reason: ThermalReason) -> String {
             | ThermalReason::BrakeClockLost
     );
     let why = if heat {
-        "the phone got too hot"
+        format!("the {DEVICE} got too hot")
     } else {
-        "safety check"
+        String::from("safety check")
     };
     format!("(reply stopped: {why}, {})", reason.as_str())
 }

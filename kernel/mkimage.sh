@@ -95,7 +95,10 @@ for chunk in raw_features.split():
         token = token.strip()
         if token and token not in features:
             features.append(token)
-platform = "alioth" if any("alioth" in f for f in features) else "qemu-virt"
+platform = "qemu-virt"
+for board in ("alioth", "ipad-mini4"):
+    if any(board in f for f in features):
+        platform = board
 with open(tmp_img, "rb") as fh:
     data = fh.read()
 os.replace(tmp_img, img)

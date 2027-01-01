@@ -4,7 +4,9 @@
 //! llama and qwen35 / SmolLM2 Q8_0.
 
 use backend_aarch64::Aarch64;
-use inference_core::{repack_q4_0x4, repack_q8_0x4, Model, NoHook, Session, SessionOptions};
+use inference_core::{
+    repack_q4_0r4, repack_q4_0x4, repack_q8_0x4, Model, NoHook, Session, SessionOptions,
+};
 use model_format::{Gguf, Limits};
 use platform_api::{CpuFeatures, InlinePool};
 use std::path::PathBuf;
@@ -30,20 +32,38 @@ fn model(name: &str) -> Option<Vec<u8>> {
     }
 }
 
+const DOTPROD: CpuFeatures = CpuFeatures {
+    neon: true,
+    fp16: true,
+    dotprod: true,
+    i8mm: false,
+    sve: false,
+};
+/// As an Apple A8 has them.
+const PLAIN_NEON: CpuFeatures = CpuFeatures {
+    fp16: false,
+    dotprod: false,
+    ..DOTPROD
+};
+
 /// Logits after prefilling `prompt` and decoding `steps` greedy tokens.
 fn run(model: &Model<'_>, prompt: &[u32], steps: usize) -> Vec<Vec<u32>> {
-    let backend = Aarch64::new(CpuFeatures {
-        neon: true,
-        fp16: true,
-        dotprod: true,
-        i8mm: false,
-        sve: false,
-    });
+    run_with(model, prompt, steps, DOTPROD, inference_core::KvType::F32)
+}
+
+fn run_with(
+    model: &Model<'_>,
+    prompt: &[u32],
+    steps: usize,
+    features: CpuFeatures,
+    kv_type: inference_core::KvType,
+) -> Vec<Vec<u32>> {
+    let backend = Aarch64::new(features);
     let pool = InlinePool;
     let mut s = Session::new(
         model,
         SessionOptions {
-            kv_type: inference_core::KvType::F32,
+            kv_type,
             context_len: 64,
             max_bytes: u64::MAX,
         },
@@ -112,6 +132,41 @@ fn check_q8(name: &str, steps: usize) {
     for (i, (a, b)) in reference.iter().zip(&got).enumerate() {
         assert!(a == b, "{name}: logits differ at step {i}");
     }
+}
+
+/// A chip without DotProd and half arithmetic, with weights in its own layout,
+/// computes the logits of one that has both, with f16 K/V as the kernel has.
+fn check_plain_neon(name: &str, steps: usize) {
+    if !cfg!(target_arch = "aarch64") {
+        return;
+    }
+    let Some(plain) = model(name) else { return };
+    let prompt = [1u32, 450, 4996, 17354, 1701, 432, 7, 9];
+    let kv = inference_core::KvType::F16;
+    let reference = {
+        let g = Gguf::parse(&plain, &Limits::default()).unwrap();
+        run_with(&Model::load(&g).unwrap(), &prompt, steps, DOTPROD, kv)
+    };
+    let mut packed = plain.clone();
+    let proof = repack_q4_0r4(&mut [&mut packed[..]], &Limits::default(), &mut || true).unwrap();
+    assert!(proof.tensors() > 0 && packed != plain);
+    let g = Gguf::parse(&packed, &Limits::default()).unwrap();
+    let mut m = Model::load(&g).unwrap();
+    m.adopt_q4_0x4(&proof).unwrap();
+    let got = run_with(&m, &prompt, steps, PLAIN_NEON, kv);
+    for (i, (a, b)) in reference.iter().zip(&got).enumerate() {
+        assert!(a == b, "{name}: logits differ at step {i}");
+    }
+}
+
+#[test]
+fn smollm2_plain_neon_bit_identical() {
+    check_plain_neon("smollm2-135m-q4_0.gguf", 4);
+}
+
+#[test]
+fn qwen35_plain_neon_bit_identical() {
+    check_plain_neon("qwen3.5-0.8b-q4_0.gguf", 3);
 }
 
 #[test]

@@ -33,6 +33,8 @@ pub struct Format {
     /// `gemv` and `gemm` that read the weights through a texel buffer: the
     /// same layout and words ([`crate::Loads`]).
     pub texel: Option<Texel>,
+    /// Optional Q4_0 single-token texel kernel, with the standard batch kernel.
+    pub q4_texel: Option<(&'static str, &'static [u8])>,
 }
 
 #[derive(Debug)]
@@ -52,6 +54,7 @@ pub static FORMATS: [Format; 6] = [
         r: LAYOUTS[0].r,
         gemv: package!("gemv_q4_0_dp2"),
         gemm: package!("gemm_q4_0_dp2"),
+        q4_texel: Some(package!("gemv_q4r1_tex_dp2")),
         texel: None,
     },
     Format {
@@ -62,6 +65,7 @@ pub static FORMATS: [Format; 6] = [
         r: LAYOUTS[1].r,
         gemv: package!("gemv_q8_0_dp2"),
         gemm: package!("gemm_q8_0_dp2"),
+        q4_texel: None,
         texel: None,
     },
     Format {
@@ -72,6 +76,7 @@ pub static FORMATS: [Format; 6] = [
         r: LAYOUTS[2].r,
         gemv: package!("gemv_tq1_0_dp2"),
         gemm: package!("gemm_tq1_0_dp2"),
+        q4_texel: None,
         texel: None,
     },
     // `TQ1_0` again, 2 bits a weight and four rows interleaved: both kernels
@@ -88,6 +93,7 @@ pub static FORMATS: [Format; 6] = [
         // 128-wide groups: session 10's best batch kernel.
         // One token: a workgroup reads runs of 16 consecutive blocks, 94 to
         // 99 G weight-tokens/s against 55 to 64 for a stream per row group.
+        q4_texel: None,
         texel: Some(Texel {
             gemv: package!("gemv_t2r4g_tex_dp2"),
             gemm: package!("gemm_t2r4t4sw_tex_dp2"),
@@ -105,6 +111,7 @@ pub static FORMATS: [Format; 6] = [
         r: LAYOUTS[4].r,
         gemv: package!("gemv_q4r4s_dp2"),
         gemm: package!("gemm_q4r4_dp2"),
+        q4_texel: Some(package!("gemv_q4r4s_tex_dp2")),
         texel: None,
     },
     // `Q3_K`, the output head: weights always through a texel buffer.
@@ -116,6 +123,7 @@ pub static FORMATS: [Format; 6] = [
         r: LAYOUTS[5].r,
         gemv: package!("gemv_q3kr4_tex_dp2"),
         gemm: package!("gemm_q3kr4_tex_dp2"),
+        q4_texel: None,
         texel: None,
     },
 ];

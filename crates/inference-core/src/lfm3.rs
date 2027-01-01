@@ -113,11 +113,27 @@ pub(crate) struct Lfm3Weights<'a> {
     output: Option<WeightMatrix<'a>>,
     output_norm: Vec<f32>,
     /// Divisors of the full-attention rotation frequencies.
-    rope_freqs: Vec<f32>,
+    pub(crate) rope_freqs: Vec<f32>,
     layers: Vec<Layer<'a>>,
 }
 
 impl<'a> Lfm3Weights<'a> {
+    /// The attention layers: rotation 0 is the full one, 1 the sliding one.
+    pub(crate) fn manager_slots(&self) -> Vec<context_memory::manager::SlotSpec> {
+        let window = u32::try_from(self.cfg.window).unwrap_or(u32::MAX);
+        let slot = |sliding: bool| context_memory::manager::SlotSpec {
+            window: sliding.then_some(window),
+            rope: usize::from(sliding),
+        };
+        self.layers
+            .iter()
+            .filter_map(|l| match &l.op {
+                Op::Attention(a) => Some(slot(a.sliding)),
+                Op::Conv(_) => None,
+            })
+            .collect()
+    }
+
     /// Also returns the bytes of weight data the model refers to.
     pub(crate) fn load(g: &Gguf<'a>) -> Result<(Self, u64), InferenceError> {
         let cfg = Lfm3Config::from_gguf(g)?;
@@ -504,6 +520,12 @@ impl Lfm3State {
         &self.logits
     }
 
+    /// As for Qwen3.5: no recurrent state, the current convolution bank and
+    /// the logits.
+    pub(crate) fn saved_state(&mut self) -> [&mut [f32]; 3] {
+        [&mut [], &mut self.banks[self.current], &mut self.logits]
+    }
+
     /// What the logits of the last step come from.
     pub(crate) fn hidden(&self) -> &[f32] {
         // The first row, see the end of `forward`.
@@ -795,7 +817,10 @@ impl Lfm3State {
         let mut rope = [0.0f32; MAX_HEAD_DIM];
         let rope = &mut rope[..head];
         for t in 0..c {
-            if op.sliding {
+            let exact =
+                matches!(&self.kv, KvStorage::Managed(m) if m.rope_table(slot, pos + t, rope));
+            if exact {
+            } else if op.sliding {
                 rope_table(pos + t, self.theta_step[1], &[], rope);
             } else {
                 rope_table(pos + t, self.theta_step[0], &w.rope_freqs, rope);
@@ -844,6 +869,16 @@ impl Lfm3State {
             staging: &self.staging,
         };
         match &mut self.kv {
+            KvStorage::Managed(m) => {
+                for _ in 0..c * cfg.n_heads {
+                    exec.record(OpKind::AttentionHead);
+                }
+                let done =
+                    crate::managed::store(m, slot, pos, c, &self.k, &self.v).and_then(|()| {
+                        crate::managed::attend(m, slot, pos, c, g.scale, run.q, exec.kernel(), pool)
+                    });
+                done.map_err(|_| InferenceError::ContextMemory)?;
+            }
             KvStorage::F32(kv) => run.run::<F32Layout>(kv),
             KvStorage::F16(kv) => run.run::<F16Layout>(kv),
             KvStorage::Q8_0(kv) => run.run::<Q8Layout>(kv),

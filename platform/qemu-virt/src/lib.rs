@@ -36,8 +36,8 @@ use topology::QemuCpuTopology;
 use uart::Pl011Uart;
 use worker::WorkerPool;
 
-const MAX_EXCLUSIONS: usize = 48;
-const MAX_FREE_REGIONS: usize = 32;
+pub const MAX_EXCLUSIONS: usize = 48;
+pub const MAX_FREE_REGIONS: usize = 32;
 
 #[derive(Clone, Copy, Debug)]
 pub enum InitError {
@@ -165,7 +165,8 @@ fn exclusion_from_region(region: MemoryRegion) -> MemoryRegion {
     region
 }
 
-fn add_exclusion(
+/// Adds a range that must not become heap.
+pub fn add_exclusion(
     exclusions: &mut [MemoryRegion; MAX_EXCLUSIONS],
     count: &mut usize,
     region: MemoryRegion,
@@ -181,7 +182,8 @@ fn add_exclusion(
     Ok(())
 }
 
-fn sort_exclusions(exclusions: &mut [MemoryRegion]) {
+/// Sorts exclusions by address, as [`build_free_regions`] needs them.
+pub fn sort_exclusions(exclusions: &mut [MemoryRegion]) {
     for i in 1..exclusions.len() {
         let mut j = i;
         while j > 0 && exclusions[j].base < exclusions[j - 1].base {
@@ -191,7 +193,8 @@ fn sort_exclusions(exclusions: &mut [MemoryRegion]) {
     }
 }
 
-fn build_free_regions(
+/// What is left of `memory` without the sorted `exclusions`.
+pub fn build_free_regions(
     memory: &[MemoryRegion],
     exclusions: &[MemoryRegion],
 ) -> Result<([MemoryRegion; MAX_FREE_REGIONS], usize), InitError> {

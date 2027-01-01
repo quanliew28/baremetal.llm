@@ -26,6 +26,8 @@ fs-exfat = { path = "../fs-exfat", features = ["image-builder"] }
 net-download = { path = "../net-download" }
 net-fetch = { path = "../net-fetch" }
 net-tls = { path = "../net-tls" }
+# The panel that the context test serves.
+context-memory = { path = "../context-memory" }
 # For the model file that the download test fetches.
 compute.workspace = true
 model-format.workspace = true

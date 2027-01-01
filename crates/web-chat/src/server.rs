@@ -15,11 +15,15 @@ use smoltcp::wire::Ipv4Address;
 use crate::exchange::{FileBody, Job, Next, Response, Sink};
 use crate::http::{self, number, Chunked, Head};
 use crate::net::{Net, Role};
-use crate::{api, dav, v1};
+use crate::{api, context, dav, v1, Context};
 
 pub use crate::net::{Link, HOST_IP, PHONE_IP};
 
 const CONNECTIONS: usize = 10;
+/// More of them over Wi-Fi, while something is served there.
+const AIR_CONNECTIONS: usize = 4;
+/// The most a change of the settings takes.
+const SETTINGS_BODY: u64 = 4096;
 /// Files on their way at one time. The other connections are for the chat.
 const TRANSFERS: usize = 4;
 /// A connection moves at most this in one poll, each way: what bounds the time
@@ -41,7 +45,9 @@ const PAUSE_MS: u64 = 60_000;
 /// The longest between two pieces of a picture or sound; then it is dropped.
 const UPLOAD_MS: u64 = 60_000;
 
-const PAGE: &[u8] = include_bytes!("page.html");
+const PAGE: &str = include_str!("page.html");
+/// Where the page is told that it is for the settings only.
+const PAGE_ROOT: &str = "<html lang=\"en\">";
 
 /// Which connection an [`Ask`] came from. It is good for one answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +77,11 @@ pub enum Ask {
     Download(Option<Order>),
     /// The time of day: seconds since 1970.
     Time(u64),
+    /// The phone's settings as JSON; or first these changes, lines of
+    /// `id=value`. The only one that also comes over Wi-Fi.
+    Settings(Option<String>),
+    /// Restart the phone. Its person has confirmed it.
+    Reboot,
 }
 
 /// What to do with a download, in the words of `net_fetch::Fetcher::command`.
@@ -229,6 +240,8 @@ enum Access<'a> {
 }
 
 struct Connection {
+    /// It is one of the Wi-Fi network, for the settings alone.
+    air: bool,
     socket: SocketHandle,
     serial: u32,
     /// When the state began, or a byte last moved.
@@ -240,12 +253,56 @@ struct Connection {
     state: State,
 }
 
+impl Connection {
+    fn new(air: bool, socket: SocketHandle, serial: u32) -> Self {
+        Connection {
+            air,
+            socket,
+            serial,
+            since: 0,
+            queued: 0,
+            head_only: false,
+            state: State::Head(Vec::new()),
+        }
+    }
+}
+
 /// The right to read one file without the code in a header, which a browser's
 /// own download cannot send.
 struct Pass {
     token: u64,
     path: String,
     until: u64,
+}
+
+/// Codes that were not right.
+#[derive(Default)]
+struct Guesses {
+    wrong: u32,
+    paused_until: u64,
+}
+
+impl Guesses {
+    fn wrong(&mut self, now_ms: u64) {
+        self.wrong += 1;
+        if self.wrong >= WRONG_CODES {
+            self.wrong = 0;
+            self.paused_until = now_ms + PAUSE_MS;
+        }
+    }
+}
+
+/// What is served over Wi-Fi: the settings page, the API or both. The page's
+/// code is its own: one that was read from the air opens nothing on the cable,
+/// and guesses there stop nobody here.
+struct Air {
+    /// None: the page is not served.
+    code: Option<String>,
+    guesses: Guesses,
+    /// Of the API's key. They slow down only who has it wrong.
+    key_guesses: Guesses,
+    /// [`Net::epoch`] of its sockets.
+    epoch: u32,
 }
 
 #[allow(missing_debug_implementations)]
@@ -259,6 +316,10 @@ pub struct Server<L: Link> {
     health: String,
     /// Complete when it has all its bytes; with when its last piece came.
     upload: Option<(Kind, Vec<u8>, u64)>,
+    /// The panel of [`Self::serve_context`]; none until a host serves it.
+    context: Option<String>,
+    /// Changes of the context the host has not taken yet.
+    changes: Vec<(Ticket, String)>,
     code: String,
     seed: u64,
     passes: Vec<Pass>,
@@ -273,14 +334,18 @@ pub struct Server<L: Link> {
     piece: Vec<u8>,
     /// The connection that the next poll serves first.
     first: usize,
-    wrong: u32,
+    guesses: Guesses,
+    air: Option<Air>,
+    /// Connections made for the air so far, so that none has an old serial.
+    air_made: u32,
     /// The one address that is answered; none: everyone who gets here.
     only: Option<Ipv4Address>,
     /// Everyone is answered, on any network.
     for_all: bool,
-    paused_until: u64,
     served: u64,
     gate: v1::Gate,
+    /// The API over Wi-Fi: its own switch and its own key.
+    air_gate: v1::Gate,
 }
 
 impl<L: Link> Server<L> {
@@ -293,14 +358,7 @@ impl<L: Link> Server<L> {
     pub fn with_role(link: L, code: String, seed: u64, role: Role) -> Self {
         let mut net = Net::new(link, seed, role);
         let connections = (0..CONNECTIONS)
-            .map(|_| Connection {
-                socket: net.add_tcp(listener()),
-                serial: 0,
-                since: 0,
-                queued: 0,
-                head_only: false,
-                state: State::Head(Vec::new()),
-            })
+            .map(|_| Connection::new(false, net.add_tcp(listener(RECEIVE, SEND)), 0))
             .collect();
         Server {
             epoch: net.epoch(),
@@ -310,6 +368,8 @@ impl<L: Link> Server<L> {
             stop: false,
             health: String::from("{}"),
             upload: None,
+            context: None,
+            changes: Vec::new(),
             code,
             seed,
             passes: Vec::new(),
@@ -319,12 +379,14 @@ impl<L: Link> Server<L> {
             abandoned: Vec::new(),
             piece: vec![0; 16 * 1024],
             first: 0,
-            wrong: 0,
+            guesses: Guesses::default(),
+            air: None,
+            air_made: 0,
             only: None,
             for_all: false,
-            paused_until: 0,
             served: 0,
             gate: v1::Gate::default(),
+            air_gate: v1::Gate::default(),
         }
     }
 
@@ -339,18 +401,111 @@ impl<L: Link> Server<L> {
         self.for_all = true;
     }
 
+    /// Serve the settings page to the Wi-Fi network that the phone has joined;
+    /// `None`: no more. The page is not encrypted there. False: there is no
+    /// Wi-Fi.
+    pub fn serve_air(&mut self, code: Option<String>) -> bool {
+        self.end(true, false);
+        self.open_air(code, self.air_gate.allowed())
+    }
+
+    /// Serve the API to that network, or no more. It lets in who has the key
+    /// for Wi-Fi, which is made on the page over the cable. False: there is no
+    /// Wi-Fi.
+    pub fn turn_air_api(&mut self, on: bool) -> bool {
+        if on == self.air_gate.allowed() {
+            return true;
+        }
+        self.end(true, true);
+        let code = self.air.as_mut().and_then(|a| a.code.take());
+        let done = self.open_air(code, on);
+        self.air_gate.turn(on && done);
+        done
+    }
+
+    /// Has connections for what is to be served over Wi-Fi, and else none.
+    fn open_air(&mut self, code: Option<String>, api: bool) -> bool {
+        let wanted = code.is_some() || api;
+        if let (Some(air), true) = (&mut self.air, wanted) {
+            air.code = code;
+            air.guesses = Guesses::default();
+            return true;
+        }
+        for slot in CONNECTIONS..self.connections.len() {
+            self.drop_state(slot);
+        }
+        let old: Vec<_> = self.connections.drain(CONNECTIONS..).collect();
+        let Some(wifi) = self.net.wifi_mut() else {
+            return false;
+        };
+        // Who is connected is told, and does not wait for an answer.
+        for c in &old {
+            wifi.tcp(false, c.socket).abort();
+        }
+        wifi.flush();
+        old.iter().for_each(|c| wifi.remove_tcp(c.socket));
+        self.air = wanted.then(|| Air {
+            code,
+            guesses: Guesses::default(),
+            key_guesses: Guesses::default(),
+            epoch: wifi.epoch(),
+        });
+        if wanted {
+            for _ in 0..AIR_CONNECTIONS {
+                // Far apart: each use of a connection counts one on.
+                self.air_made = self.air_made.wrapping_add(1 << 16);
+                let socket = wifi.add_tcp(air_listener());
+                let new = Connection::new(true, socket, self.air_made);
+                self.connections.push(new);
+            }
+        }
+        self.first = 0;
+        true
+    }
+
     /// Allow the API. It still lets nobody in until a person has made a key
     /// on the page. `random` makes it, so it must be a real source.
     pub fn allow_api(&mut self, random: v1::Random) {
-        self.gate.allow(random);
+        self.offer_api(random);
+        self.gate.turn(true);
+    }
+
+    /// The API can be switched on later, with [`Self::turn_api`].
+    pub fn offer_api(&mut self, random: v1::Random) {
+        self.gate.offer(random);
+        self.air_gate.offer(random);
+    }
+
+    /// Switches the API over the cable on or off. Off cuts off who uses it; the key stays for
+    /// the next time.
+    pub fn turn_api(&mut self, on: bool) {
+        if on != self.gate.allowed() {
+            self.gate.turn(on);
+            if !on {
+                self.end(false, true);
+            }
+        }
+    }
+
+    /// Lets in who has the key with this SHA-256: one made on the page before
+    /// the phone was started again.
+    pub fn keep_api_key(&mut self, sha256: [u8; 32]) {
+        self.gate.keep(sha256);
+    }
+
+    /// The same for the key for Wi-Fi.
+    pub fn keep_air_api_key(&mut self, sha256: [u8; 32]) {
+        self.air_gate.keep(sha256);
+    }
+
+    pub fn has_air_api_key(&self) -> bool {
+        self.air_gate.has_key()
     }
 
     /// Give the model its API requests and take what it has made. Cheap when
     /// there are none. True: there is something to send.
     pub fn serve_api(&mut self, model: &mut dyn v1::Model, now_ms: u64) -> bool {
-        if !self.gate.allowed() {
-            return false;
-        }
+        // Also when it is off: that ended some.
         self.gate.gone.drain(..).for_each(|id| model.cancel(id));
         let mut more = false;
         for slot in 0..self.connections.len() {
@@ -378,10 +533,7 @@ impl<L: Link> Server<L> {
                     }
                 }
                 None => {
-                    self.net
-                        .sockets
-                        .get_mut::<tcp::Socket<'_>>(c.socket)
-                        .abort();
+                    self.net.tcp(c.air, c.socket).abort();
                 }
             }
         }
@@ -410,19 +562,17 @@ impl<L: Link> Server<L> {
         self.write(slot, out, now_ms);
     }
 
-    /// The key is gone: so is everything that it let in.
-    fn end_api(&mut self) {
-        for c in &self.connections {
+    /// End what goes on over Wi-Fi (`air`) or the cable: all that the API's key
+    /// let in (`api`), or all the rest.
+    fn end(&mut self, air: bool, api: bool) {
+        for c in self.connections.iter().filter(|c| c.air == air) {
             let theirs = match &c.state {
                 State::Call(_) | State::Answer(_) => true,
                 State::Body(b) => matches!(b.into, Taker::Api(_)),
                 _ => false,
             };
-            if theirs {
-                self.net
-                    .sockets
-                    .get_mut::<tcp::Socket<'_>>(c.socket)
-                    .abort();
+            if theirs == api {
+                self.net.tcp(c.air, c.socket).abort();
             }
         }
     }
@@ -486,8 +636,16 @@ impl<L: Link> Server<L> {
         // Connections to an address that is no longer the phone's are over.
         if self.epoch != self.net.epoch() {
             self.epoch = self.net.epoch();
-            for c in &mut self.connections {
-                c.socket = self.net.replace_tcp(c.socket, listener());
+            for c in self.connections.iter_mut().filter(|c| !c.air) {
+                c.socket = self.net.replace_tcp(c.socket, listener(RECEIVE, SEND));
+            }
+        }
+        if let (Some(air), Some(wifi)) = (&mut self.air, self.net.wifi_mut()) {
+            if air.epoch != wifi.epoch() {
+                air.epoch = wifi.epoch();
+                for c in self.connections.iter_mut().filter(|c| c.air) {
+                    c.socket = wifi.replace_tcp(c.socket, air_listener());
+                }
             }
         }
         self.dav.clock(now_ms);
@@ -531,6 +689,22 @@ impl<L: Link> Server<L> {
     /// What `GET /api/health` answers: numbers about the phone, as JSON.
     pub fn set_health(&mut self, json: String) {
         self.health = json;
+    }
+
+    /// Publishes the context panel in `/api/health` and gives the host the
+    /// changes a page asked for. A host that never calls this has neither, and
+    /// a change is answered with 501. Allocates.
+    pub fn serve_context(&mut self, host: &mut dyn Context, now_ms: u64) {
+        for (ticket, choice) in core::mem::take(&mut self.changes) {
+            match host.change(&choice) {
+                Ok(()) => {
+                    let panel = host.status();
+                    self.answer(ticket, 200, &format!("{{\"context\":{panel}}}"), now_ms);
+                }
+                Err(why) => self.answer(ticket, 409, &context::error(&why), now_ms),
+            }
+        }
+        self.context = Some(host.status());
     }
 
     pub fn take_stop(&mut self) -> bool {
@@ -658,7 +832,7 @@ impl<L: Link> Server<L> {
 
     fn connection(&mut self, slot: usize, now_ms: u64, access: &mut Access<'_>) {
         let c = &mut self.connections[slot];
-        let socket = self.net.sockets.get_mut::<tcp::Socket<'_>>(c.socket);
+        let socket = self.net.tcp(c.air, c.socket);
         if !socket.is_open() {
             // Whoever had it is gone: an answer on the way finds a new serial.
             c.serial = c.serial.wrapping_add(1);
@@ -675,7 +849,7 @@ impl<L: Link> Server<L> {
         }
         // On a network that is not the phone's own, the page is for the
         // computer at the other end of the cable alone.
-        if let (Some(only), Some(from)) = (self.only, socket.remote_endpoint()) {
+        if let (Some(only), Some(from), false) = (self.only, socket.remote_endpoint(), c.air) {
             if from.addr != only.into() {
                 socket.abort();
                 return;
@@ -691,7 +865,7 @@ impl<L: Link> Server<L> {
             self.body(slot, now_ms, access);
         }
         let c = &mut self.connections[slot];
-        let socket = self.net.sockets.get_mut::<tcp::Socket<'_>>(c.socket);
+        let socket = self.net.tcp(c.air, c.socket);
         let waits = matches!(
             c.state,
             State::Waiting { .. } | State::Asked | State::Call(_) | State::Answer(_)
@@ -711,7 +885,7 @@ impl<L: Link> Server<L> {
     /// Read the head, and not a byte of what follows it.
     fn head(&mut self, slot: usize, now_ms: u64) {
         let c = &mut self.connections[slot];
-        let socket = self.net.sockets.get_mut::<tcp::Socket<'_>>(c.socket);
+        let socket = self.net.tcp(c.air, c.socket);
         let State::Head(got) = &mut c.state else {
             return;
         };
@@ -742,23 +916,47 @@ impl<L: Link> Server<L> {
         }
     }
 
+    /// For the page: which keys there are, and where they are for.
+    fn keys(&self) -> String {
+        let (on, made) = (self.gate.allowed(), self.gate.has_key());
+        let wifi = match self.net.wifi() {
+            Some(wifi) => {
+                let address = wifi.address().map(|a| format!("\"{a}\""));
+                format!(
+                    "{{\"allowed\":{},\"made\":{},\"address\":{}}}",
+                    self.air_gate.allowed(),
+                    self.air_gate.has_key(),
+                    address.as_deref().unwrap_or("null")
+                )
+            }
+            None => String::from("null"),
+        };
+        format!("{{\"allowed\":{on},\"made\":{made},\"wifi\":{wifi}}}")
+    }
+
     /// Whether `host` names this server: the phone's address, with or without
     /// the port. Another name that a web page made to point here is refused.
     fn ours(&self, host: &str) -> bool {
-        let host = host.strip_suffix(":80").unwrap_or(host);
-        self.net.address().is_some_and(|a| host == format!("{a}"))
+        named(self.net.address(), host)
     }
 
     /// Whether the request may come in; then what it is.
     fn request(&mut self, slot: usize, r: Head, now_ms: u64) {
         self.connections[slot].head_only = r.method == "HEAD";
+        if self.connections[slot].air {
+            return self.request_air(slot, r, now_ms);
+        }
         let done = |status| http::answer(status, "application/json", b"{}");
         if !self.ours(r.header("host").unwrap_or("")) {
             return self.write(slot, done(421), now_ms);
         }
         let get = matches!(r.method.as_str(), "GET" | "HEAD");
         if get && r.path == "/" {
-            return self.write(slot, http::answer(200, "text/html", PAGE), now_ms);
+            return self.write(
+                slot,
+                http::answer(200, "text/html", PAGE.as_bytes()),
+                now_ms,
+            );
         }
         // A browser says which page sends a request. A client that is no
         // browser says nothing, and needs the code or the key like any.
@@ -772,7 +970,7 @@ impl<L: Link> Server<L> {
         if !dav && !r.path.starts_with("/api/") {
             return self.write(slot, done(404), now_ms);
         }
-        if now_ms < self.paused_until {
+        if now_ms < self.guesses.paused_until {
             return self.write(slot, done(429), now_ms);
         }
         if r.changes() && foreign {
@@ -795,13 +993,9 @@ impl<L: Link> Server<L> {
             given.map(|a| dav::password_is(a, &self.code))
         });
         match right {
-            Some(true) => self.wrong = 0,
+            Some(true) => self.guesses.wrong = 0,
             Some(false) => {
-                self.wrong += 1;
-                if self.wrong >= WRONG_CODES {
-                    self.wrong = 0;
-                    self.paused_until = now_ms + PAUSE_MS;
-                }
+                self.guesses.wrong(now_ms);
                 return self.write(slot, denied(), now_ms);
             }
             None => return self.write(slot, denied(), now_ms),
@@ -815,9 +1009,88 @@ impl<L: Link> Server<L> {
         self.begin(slot, r, Taker::Chat(Vec::new()), now_ms);
     }
 
+    /// The API over Wi-Fi. A wrong key is slowed down; the right one never is,
+    /// so that nobody there can lock its owner out.
+    fn request_air_api(&mut self, slot: usize, r: Head, now_ms: u64) {
+        if r.method == "OPTIONS" {
+            return self.write(slot, v1::preflight(), now_ms);
+        }
+        let key = r.header("authorization");
+        let error = match self.air_gate.admit(&r.method, &r.path, key) {
+            Ok(route) => return self.let_in(slot, r, route, now_ms),
+            Err(error) => error,
+        };
+        let error = match &mut self.air {
+            Some(air) if error == v1::ApiError::UNAUTHORIZED && key.is_some() => {
+                if now_ms < air.key_guesses.paused_until {
+                    v1::ApiError::WRONG_KEYS
+                } else {
+                    air.key_guesses.wrong(now_ms);
+                    error
+                }
+            }
+            _ => error,
+        };
+        self.write(slot, v1::refused(error), now_ms);
+    }
+
+    /// All that is answered over Wi-Fi: the API, the page in its settings form,
+    /// and the settings to who has the code for them. Each only if it is on.
+    fn request_air(&mut self, slot: usize, r: Head, now_ms: u64) {
+        let done = |status| http::answer(status, "application/json", b"{}");
+        let address = self.net.wifi().and_then(|w| w.address());
+        let here = named(address, r.header("host").unwrap_or(""));
+        if here && self.air_gate.allowed() && r.path.starts_with("/v1/") {
+            return self.request_air_api(slot, r, now_ms);
+        }
+        let Some(air) = &mut self.air else {
+            return self.write(slot, done(404), now_ms);
+        };
+        let foreign = r.header("origin").is_some_and(|o| {
+            let host = o.strip_prefix("http://");
+            !host.is_some_and(|h| named(address, h))
+        });
+        let out = match (r.method.as_str(), r.path.as_str()) {
+            _ if !here => done(421),
+            _ if air.code.is_none() => done(404),
+            ("GET" | "HEAD", "/") => {
+                let page = PAGE.replacen(PAGE_ROOT, "<html lang=\"en\" data-only=\"settings\">", 1);
+                http::answer(200, "text/html", page.as_bytes())
+            }
+            ("GET" | "POST", "/api/settings") => {
+                if now_ms < air.guesses.paused_until {
+                    done(429)
+                } else if foreign {
+                    done(403)
+                } else {
+                    match r.header("x-code") {
+                        Some(code) if Some(code) == air.code.as_deref() => {
+                            air.guesses.wrong = 0;
+                            if !r.chunked && r.length.unwrap_or(0) <= SETTINGS_BODY {
+                                return self.begin(slot, r, Taker::Chat(Vec::new()), now_ms);
+                            }
+                            done(413)
+                        }
+                        Some(_) => {
+                            air.guesses.wrong(now_ms);
+                            done(401)
+                        }
+                        None => done(401),
+                    }
+                }
+            }
+            _ => done(404),
+        };
+        self.write(slot, out, now_ms);
+    }
+
     /// The API has its own key and no pause: a key cannot be guessed.
     fn request_api(&mut self, slot: usize, r: Head, foreign: bool, now_ms: u64) {
-        if foreign {
+        if r.method == "OPTIONS" {
+            return self.write(slot, v1::preflight(), now_ms);
+        }
+        // Only what needs the key is for pages from elsewhere.
+        if foreign && !r.path.starts_with("/v1/") {
             return self.write(slot, v1::refused(v1::ApiError::FORBIDDEN), now_ms);
         }
         let route = match self
@@ -827,6 +1100,11 @@ impl<L: Link> Server<L> {
             Ok(route) => route,
             Err(error) => return self.write(slot, v1::refused(error), now_ms),
         };
+        self.let_in(slot, r, route, now_ms);
+    }
+
+    /// An API request whose key was right.
+    fn let_in(&mut self, slot: usize, r: Head, route: v1::Route, now_ms: u64) {
         if r.method != "POST" {
             let c = &mut self.connections[slot];
             c.since = now_ms;
@@ -853,7 +1131,7 @@ impl<L: Link> Server<L> {
     /// Give a request about files to its module.
     fn held(&mut self, slot: usize, now_ms: u64, access: &mut Access<'_>) {
         let c = &mut self.connections[slot];
-        let socket = self.net.sockets.get_mut::<tcp::Socket<'_>>(c.socket);
+        let socket = self.net.tcp(c.air, c.socket);
         // A body may have ended the sending side already.
         if !socket.may_recv() && !socket.can_recv() && !socket.may_send() {
             return socket.abort();
@@ -899,7 +1177,7 @@ impl<L: Link> Server<L> {
     /// Start to take the body.
     fn begin(&mut self, slot: usize, head: Head, into: Taker, now_ms: u64) {
         let c = &mut self.connections[slot];
-        let socket = self.net.sockets.get_mut::<tcp::Socket<'_>>(c.socket);
+        let socket = self.net.tcp(c.air, c.socket);
         if head.expects && !socket.can_recv() {
             // Nothing was sent yet, so there is room.
             let _ = socket.send_slice(b"HTTP/1.1 100 Continue\r\n\r\n");
@@ -920,7 +1198,7 @@ impl<L: Link> Server<L> {
     /// Move what has come of a body to its taker; at its end, answer.
     fn body(&mut self, slot: usize, now_ms: u64, access: &mut Access<'_>) {
         let c = &mut self.connections[slot];
-        let socket = self.net.sockets.get_mut::<tcp::Socket<'_>>(c.socket);
+        let socket = self.net.tcp(c.air, c.socket);
         let State::Body(incoming) = &mut c.state else {
             return;
         };
@@ -1048,7 +1326,7 @@ impl<L: Link> Server<L> {
     /// Send what the socket has room for; then close.
     fn send(&mut self, slot: usize, now_ms: u64, access: &mut Access<'_>) {
         let c = &mut self.connections[slot];
-        let socket = self.net.sockets.get_mut::<tcp::Socket<'_>>(c.socket);
+        let socket = self.net.tcp(c.air, c.socket);
         let State::Writing {
             out,
             at,
@@ -1147,7 +1425,7 @@ impl<L: Link> Server<L> {
     /// cut off, which ends its job.
     fn stream(&mut self, slot: usize, now_ms: u64) {
         let c = &mut self.connections[slot];
-        let socket = self.net.sockets.get_mut::<tcp::Socket<'_>>(c.socket);
+        let socket = self.net.tcp(c.air, c.socket);
         let State::Answer(answer) = &mut c.state else {
             return;
         };
@@ -1294,24 +1572,35 @@ impl<L: Link> Server<L> {
         let ask = match (post, r.path.as_str(), text) {
             (_, _, Err(_)) => return self.write(slot, done(400), now_ms),
             (false, "/api/key", _) => {
-                let out = v1::json(200, &self.gate.state(), None);
+                let out = v1::own(200, &self.keys());
                 return self.write(slot, out, now_ms);
             }
             (true, "/api/key", Ok(t)) => {
-                let made = match t.as_str() {
-                    "new" => self.gate.make(),
+                let (what, air) = match t.strip_suffix(" wifi") {
+                    Some(what) => (what, true),
+                    None => (t.as_str(), false),
+                };
+                let gate = match air {
+                    true => &mut self.air_gate,
+                    false => &mut self.gate,
+                };
+                let made = match what {
+                    // The one for Wi-Fi may be made before it is on there.
+                    "new" if !air && !gate.allowed() => Err("The API is off."),
+                    "new" => gate.make().map(Some),
                     "revoke" => {
-                        self.gate.revoke();
-                        Ok(self.gate.state())
+                        gate.revoke();
+                        Ok(None)
                     }
                     _ => return self.write(slot, done(400), now_ms),
                 };
                 let out = match made {
                     Ok(json) => {
-                        self.end_api();
-                        v1::json(200, &json, None)
+                        // The key is gone: so is everything that it let in.
+                        self.end(air, true);
+                        v1::own(200, &json.unwrap_or_else(|| self.keys()))
                     }
-                    Err(why) => v1::json(409, &format!("{{\"error\":\"{why}\"}}"), None),
+                    Err(why) => v1::own(409, &format!("{{\"error\":\"{why}\"}}")),
                 };
                 return self.write(slot, out, now_ms);
             }
@@ -1340,13 +1629,29 @@ impl<L: Link> Server<L> {
                 };
                 Ask::Send(t, media)
             }
+            (false, "/api/settings", _) => Ask::Settings(None),
+            (true, "/api/settings", Ok(t)) => Ask::Settings(Some(t)),
+            (true, "/api/reboot", _) => Ask::Reboot,
             (true, "/api/new", _) => Ask::New,
             (true, "/api/speak", _) => Ask::Speak,
             (false, "/api/said", _) => Ask::Said,
             (false, "/api/health", _) => {
-                let body = self.health.clone();
+                let body = context::in_health(&self.health, self.context.as_deref());
                 let out = http::answer(200, "application/json", body.as_bytes());
                 return self.write(slot, out, now_ms);
+            }
+            (true, "/api/context", Ok(t)) => {
+                if self.context.is_none() {
+                    let body = context::error("The context cannot be changed here.");
+                    let out = http::answer(501, "application/json", body.as_bytes());
+                    return self.write(slot, out, now_ms);
+                }
+                let c = &mut self.connections[slot];
+                c.state = State::Asked;
+                c.since = now_ms;
+                let serial = c.serial;
+                self.changes.push((Ticket { slot, serial }, t));
+                return;
             }
             (false, "/api/network", _) => {
                 let body = self.net.diagnostics().json();
@@ -1393,11 +1698,21 @@ impl<L: Link> Server<L> {
     }
 }
 
+/// Whether `host` is `address`, with or without the port.
+fn named(address: Option<Ipv4Address>, host: &str) -> bool {
+    let host = host.strip_suffix(":80").unwrap_or(host);
+    address.is_some_and(|a| host == format!("{a}"))
+}
+
+fn air_listener() -> tcp::Socket<'static> {
+    listener(4 * 1024, 16 * 1024)
+}
+
 /// The socket of one connection to the page.
-fn listener() -> tcp::Socket<'static> {
+fn listener(receive: usize, send: usize) -> tcp::Socket<'static> {
     let mut socket = tcp::Socket::new(
-        tcp::SocketBuffer::new(vec![0; RECEIVE]),
-        tcp::SocketBuffer::new(vec![0; SEND]),
+        tcp::SocketBuffer::new(vec![0; receive]),
+        tcp::SocketBuffer::new(vec![0; send]),
     );
     // A computer that is gone frees its connections.
     socket.set_timeout(Some(Duration::from_secs(15)));

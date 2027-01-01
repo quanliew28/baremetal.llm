@@ -5,7 +5,7 @@
 #[path = "../../../kernel/src/boot_options.rs"]
 mod boot_options;
 
-use boot_options::{attention, kv_for_head, kv_type, Attention};
+use boot_options::{attention, context_mode, kv_for_head, kv_type, Attention};
 use inference_core::{KvType, Model, Session, SessionOptions};
 use model_format::{Gguf, Limits};
 use std::path::PathBuf;
@@ -37,6 +37,19 @@ fn attention_values() {
     assert_eq!(attention("bmllm.attn=old"), Ok(Attention::Old));
     assert_eq!(attention("bmllm.attn=gemm"), Ok(Attention::Gemm));
     assert_eq!(attention("bmllm.attn=new"), Err("new"));
+}
+
+#[test]
+fn the_context_mode_is_full_unless_named() {
+    assert_eq!(context_mode(""), "full");
+    assert_eq!(
+        context_mode("bmllm.ctx=64 bmllm.ctxmem=sliding x"),
+        "sliding"
+    );
+    assert_eq!(
+        context_mode("bmllm.ctxmem=horizon bmllm.ctxmem=full"),
+        "horizon"
+    );
 }
 
 #[test]

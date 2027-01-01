@@ -424,7 +424,7 @@ fn test_framebuffer(platform: &mut KernelPlatform) -> Result<(), &'static str> {
 }
 
 fn test_model_store(platform: &mut KernelPlatform) -> Result<(), &'static str> {
-    if let Some(store) = platform.model_store() {
+    if let Some(store) = crate::model_store::embedded(platform) {
         if store.count() == 0 {
             return Err("model store is empty");
         }

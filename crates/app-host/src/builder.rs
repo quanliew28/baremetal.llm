@@ -178,6 +178,7 @@ const SORTS: [(Sort, &str, &str); 9] = [
         "one button, slider or text goes away",
     ),
 ];
+mod counter;
 mod literal;
 mod original;
 pub use original::Repair;
@@ -202,6 +203,7 @@ enum Ask {
 
 #[derive(Debug)]
 pub struct Builder {
+    counter: Option<counter::Counter>,
     request: String,
     catalogue: &'static [Template],
     limits: Limits,
@@ -433,6 +435,7 @@ impl Builder {
             None => Ask::Template,
         };
         Ok(Self {
+            counter: None,
             request: request.to_string(),
             catalogue,
             limits,
@@ -858,6 +861,7 @@ impl Builder {
         let mut out = format!("The user wants: {}\n\n", self.request);
         let parts = self.app.as_ref().map(numbered).unwrap_or_default();
         match &self.ask {
+            Ask::Plan if self.counter.is_some() => self.counter.as_ref().unwrap().question(&mut out),
             Ask::Plan | Ask::Source => original::prompt(&mut out, self.made.plan.as_deref(), self.prior),
             Ask::Template | Ask::Wanted => {
                 if let (Ask::Wanted, Some(app)) = (&self.ask, &self.app) {
@@ -967,6 +971,7 @@ impl Builder {
             Rule::Alternative(all)
         };
         let rule = match &self.ask {
+            Ask::Plan if self.counter.is_some() => return self.counter.as_ref().unwrap().grammar(),
             Ask::Plan | Ask::Source => return original::grammar(self.ask == Ask::Plan),
             Ask::Template | Ask::Wanted => {
                 let names: Vec<&str> = self.choices().iter().map(|c| c.0).collect();

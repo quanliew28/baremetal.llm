@@ -1,24 +1,23 @@
-//! On-screen text console for alioth stage 2 (no accessible UART).
+//! On-screen text console for boards without an accessible UART.
 //!
 //! Draws IBM PC 8x8 glyphs scaled 3x (24x24 cells, neon palette) onto the
-//! continuous-splash framebuffer at
-//! `0x9c00_0000` (1080x2400, stride 4320), which the stage-2 MMU maps
-//! Normal-NC, so no cache maintenance is needed. Stage 1 never initialises
-//! this module, so `write_str` is a no-op there. Stage 2 can suspend the
-//! console before a mode (e.g. TUI) takes over the whole framebuffer.
+//! framebuffer the boot loader left on, which the board maps Normal-NC, so no
+//! cache maintenance is needed. Before [`init`], `write_str` is a no-op. The
+//! board can suspend the console before a mode (e.g. TUI) takes over the whole
+//! framebuffer.
+
+#![no_std]
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use platform_api::{FramebufferInfo, Rect};
+use platform_api::{FramebufferInfo, PixelFormat, Rect};
 use tui::render::{BitmapFont, Canvas};
-
-use crate::board::framebuffer_format;
 
 const LINE_CAP: usize = 86;
 const FONT: BitmapFont = BitmapFont::Pc8x8x3;
 const LINE_HEIGHT: u32 = 27;
 const FONT_HEIGHT: u32 = 24;
-// "Page margins": the alioth panel has rounded corners, curved side
+// "Page margins": the POCO F3's panel has rounded corners, curved side
 // edges and a centred punch-hole camera, so text stays inside a safe area.
 pub const MARGIN_X: u32 = 48;
 pub const MARGIN_TOP: u32 = 110;
@@ -69,6 +68,7 @@ struct ScreenState {
     width: u32,
     height: u32,
     stride: u32,
+    format: PixelFormat,
     y: u32,
     line: [u8; LINE_CAP],
     len: usize,
@@ -91,6 +91,7 @@ impl ScreenState {
             width: 0,
             height: 0,
             stride: 0,
+            format: PixelFormat::Xrgb8888,
             y: MARGIN_TOP,
             line: [0; LINE_CAP],
             len: 0,
@@ -144,9 +145,9 @@ fn try_with_state<R>(f: impl FnOnce(&mut ScreenState) -> R) -> Option<R> {
 }
 
 fn framebuffer_slice(base: usize, len: usize) -> &'static mut [u8] {
-    // SAFETY: `base..base+len` is the continuous-splash framebuffer region
-    // mapped Normal-NC by the stage-2 alioth MMU; callers hold LOCK and this
-    // module is the sole writer of the framebuffer while ACTIVE.
+    // SAFETY: `base..base+len` is the framebuffer that the caller of `init`
+    // vouched for; callers hold LOCK and this module is the sole writer of the
+    // framebuffer while ACTIVE.
     unsafe { core::slice::from_raw_parts_mut(base as *mut u8, len) }
 }
 
@@ -155,7 +156,7 @@ fn fb_info(state: &ScreenState) -> FramebufferInfo {
         width: state.width,
         height: state.height,
         stride_bytes: state.stride,
-        format: framebuffer_format(),
+        format: state.format,
     }
 }
 
@@ -309,8 +310,7 @@ fn flush_state(state: &mut ScreenState, wrapped: bool) {
 /// lifetime, lies outside the heap and other kernel allocations, and is not
 /// concurrently written by any other owner. `info` must describe that
 /// backing range with 4 bytes per pixel (`stride_bytes >= width * 4`) and
-/// non-zero geometry. The stage-2 alioth boot path satisfies this for the
-/// MMU-mapped continuous-splash framebuffer it reserves from the heap.
+/// non-zero geometry.
 pub unsafe fn init(base: u64, info: FramebufferInfo) {
     let base = base as usize;
     let Some(len) = (info.stride_bytes as usize).checked_mul(info.height as usize) else {
@@ -333,6 +333,7 @@ pub unsafe fn init(base: u64, info: FramebufferInfo) {
         state.width = info.width;
         state.height = info.height;
         state.stride = info.stride_bytes;
+        state.format = info.format;
         state.y = MARGIN_TOP;
         state.len = 0;
         state.cont = None;
@@ -359,6 +360,11 @@ pub fn write_str(s: &str) {
         return;
     }
     with_state(|state| write_locked(state, s));
+}
+
+/// Whether [`write_str`] goes to the screen now.
+pub fn is_active() -> bool {
+    ACTIVE.load(Ordering::Acquire)
 }
 
 /// Best-effort, non-blocking console write for IRQ context. Returns `false`

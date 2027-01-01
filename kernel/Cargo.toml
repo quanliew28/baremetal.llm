@@ -28,7 +28,9 @@ apps = ["tui/apps"]
 tune = ["tui/tune", "dep:exec-planner"]
 # alioth board build: kernel package for POCO F3 (SM8250) with embedded model.
 # Default image: stage-1 paint boot only (stage 2 off).
-alioth = ["platform-alioth/embed-model", "dep:web-chat", "dep:file-share", "dep:net-fetch", "dep:net-tls", "dep:phone-audio", "dep:lpass-dsp", "dep:wlan"]
+# A board whose screen, touch and USB console the interface uses.
+panel = []
+alioth = ["panel", "platform-alioth/embed-model", "dep:web-chat", "dep:file-share", "dep:net-fetch", "dep:net-tls", "dep:phone-audio", "dep:lpass-dsp", "dep:wlan", "dep:device-worker"]
 # alioth with stage 2 forced on at compile time (default OFF; opt-in only).
 alioth-stage2 = ["alioth", "platform-alioth/stage2"]
 # alioth stage 2 plus PSCI CPU_ON secondaries over SMC (default OFF).
@@ -43,6 +45,10 @@ alioth-adsp-fw = ["alioth", "platform-alioth/adsp-fw-embedded"]
 alioth-wifi-fw = ["alioth", "platform-alioth/wifi-fw-embedded"]
 # The camera tables from BMLLM_CAM_TABLES inside. Never publish it.
 alioth-cam-tables = ["alioth", "platform-alioth/cam-tables-embedded"]
+# Apple iPad mini 4 (A8), started from memory by m1n1.
+ipad-mini4 = ["panel", "dep:platform-ipad-mini4", "dep:device-worker"]
+# `bmllm.ops=on` in chat mode: where each reply's time went, as `bmprof` lines.
+op-profile = ["dep:gpu-offload"]
 # After the start, check our GPU kernels against their test vectors.
 alioth-gpu-suite = ["alioth-gpu-start", "platform-alioth/gpu-suite"]
 
@@ -50,7 +56,6 @@ alioth-gpu-suite = ["alioth-gpu-start", "platform-alioth/gpu-suite"]
 alioth-gpu-infer = [
     "alioth-gpu-start", "platform-alioth/gpu-infer",
     "dep:adreno", "dep:gpu-offload", "dep:gpu-runner", "dep:split-load",
-    "dep:spin-mutex",
 ]
 
 [dependencies]
@@ -58,7 +63,7 @@ adreno = { path = "../drivers/adreno", optional = true }
 gpu-offload = { path = "../crates/gpu-offload", default-features = false, optional = true }
 gpu-runner = { path = "../crates/gpu-runner", features = ["alloc"], optional = true }
 split-load = { path = "../crates/split-load", optional = true }
-spin-mutex = { path = "../crates/spin-mutex", optional = true }
+spin-mutex = { path = "../crates/spin-mutex" }
 file-share = { path = "../crates/file-share", optional = true }
 web-chat = { path = "../crates/web-chat", optional = true }
 net-fetch = { path = "../crates/net-fetch", optional = true }
@@ -70,6 +75,8 @@ exec-planner = { path = "../crates/exec-planner", optional = true }
 platform-api = { path = "../crates/platform-api" }
 platform-qemu-virt = { path = "../platform/qemu-virt" }
 platform-alioth = { path = "../platform/alioth" }
+device-worker = { path = "../crates/device-worker", optional = true }
+platform-ipad-mini4 = { path = "../platform/ipad-mini4", optional = true }
 flight-recorder = { path = "../crates/flight-recorder" }
 benchmark = { path = "../crates/benchmark" }
 compute = { path = "../crates/compute" }

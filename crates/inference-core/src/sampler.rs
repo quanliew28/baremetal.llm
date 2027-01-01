@@ -62,6 +62,16 @@ pub struct Sampler {
     choices: Vec<(f32, u32)>,
 }
 
+/// Logits [`Sampler::gather_top`] looks at together.
+const SCAN: usize = 32;
+/// It keeps up to this many times `top_k` candidates before it thins them out.
+const TOP_K_BUFFER: usize = 8;
+
+/// Descending logit, ties to the lowest id.
+fn best_first(a: &(f32, u32), b: &(f32, u32)) -> core::cmp::Ordering {
+    b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1))
+}
+
 impl Sampler {
     pub fn new(config: SamplerConfig, vocab_size: usize) -> Self {
         // xorshift64* has a zero fixed point; map seed 0 to a fixed non-zero
@@ -111,6 +121,31 @@ impl Sampler {
         best_id as u32
     }
 
+    /// Collects at least the `k` best logits in `scratch`, without most of the
+    /// others: once `k` are known, what is below the lowest of them cannot be
+    /// among the best, and a long vocabulary is almost all below it. The caller
+    /// has reserved `TOP_K_BUFFER * k + SCAN`.
+    fn gather_top(&mut self, logits: &[f32], k: usize) {
+        let mut floor = f32::NEG_INFINITY;
+        for (c, chunk) in logits.chunks(SCAN).enumerate() {
+            // No early exit, so that this becomes vector code. A NaN counts as
+            // not below and is dropped one by one.
+            if chunk.iter().fold(true, |below, &v| below & (v < floor)) {
+                continue;
+            }
+            for (i, &v) in chunk.iter().enumerate() {
+                if !v.is_nan() && v >= floor {
+                    self.scratch.push((v, (c * SCAN + i) as u32));
+                }
+            }
+            if self.scratch.len() >= TOP_K_BUFFER * k {
+                self.scratch.select_nth_unstable_by(k - 1, best_first);
+                self.scratch.truncate(k);
+                floor = self.scratch[k - 1].0;
+            }
+        }
+    }
+
     /// Picks the next token from `logits` (not modified).
     ///
     /// `temperature < MIN_SAMPLING_TEMPERATURE` (including `<= 0` and `NaN`)
@@ -131,16 +166,27 @@ impl Sampler {
             return Self::greedy(logits);
         }
 
+        let top_k = self.config.top_k;
+        let few = top_k > 0 && top_k < logits.len() / (2 * TOP_K_BUFFER);
+        let room = if few {
+            TOP_K_BUFFER * top_k + SCAN
+        } else {
+            logits.len()
+        };
         self.scratch.clear();
-        if self.scratch.try_reserve(logits.len()).is_err() {
+        if self.scratch.try_reserve(room).is_err() {
             // Out of memory: deterministic greedy fallback, no panic/abort.
             return Self::greedy(logits);
         }
-        for (i, &v) in logits.iter().enumerate() {
-            if v.is_nan() {
-                continue;
+        if few {
+            self.gather_top(logits, top_k);
+        } else {
+            for (i, &v) in logits.iter().enumerate() {
+                if v.is_nan() {
+                    continue;
+                }
+                self.scratch.push((v, i as u32));
             }
-            self.scratch.push((v, i as u32));
         }
         if self.scratch.is_empty() {
             return 0;
@@ -149,8 +195,7 @@ impl Sampler {
         // partitioning out the top k and sorting only those yields exactly
         // the prefix a full sort would (49k-entry vocabularies made the full
         // sort the dominant per-token cost).
-        let order =
-            |a: &(f32, u32), b: &(f32, u32)| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1));
+        let order = best_first;
         let mut limit = self.scratch.len();
         if self.config.top_k > 0 && self.config.top_k < limit {
             limit = self.config.top_k;
@@ -257,8 +302,7 @@ impl Sampler {
                 self.scratch.push((v + 0.0, i as u32));
             }
         }
-        let order =
-            |a: &(f32, u32), b: &(f32, u32)| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1));
+        let order = best_first;
         let weight = |v: f32, max: f32| {
             if max == f32::INFINITY {
                 f32::from(u8::from(v == f32::INFINITY))
@@ -626,6 +670,59 @@ mod tests {
                 seen[0] > 50 && seen[1] > 50,
                 "top_p={top_p} counts {seen:?}"
             );
+        }
+    }
+
+    /// The short way to the `top_k` best takes the same tokens as a full sort,
+    /// with ties, both zeros, infinities and NaN among the logits.
+    #[test]
+    fn gathering_the_top_k_is_a_full_sort() {
+        let mut seed = 7u64;
+        let mut next = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as u32
+        };
+        for case in 0..60 {
+            let n = 1000 + (next() % 5000) as usize;
+            let logits: Vec<f32> = (0..n)
+                .map(|i| match (case % 6, next() % 50) {
+                    (1, _) => (next() % 9) as f32 - 4.0,
+                    (2, 0) => f32::NAN,
+                    (2, 1) => f32::NEG_INFINITY,
+                    (3, _) => i as f32,
+                    (4, _) => -(i as f32),
+                    (5, x) if x < 25 => -0.0,
+                    (5, _) => 0.0,
+                    _ => (next() % 100_000) as f32 / 1e4,
+                })
+                .collect();
+            for k in [1usize, 5, 40] {
+                let mut sampler = Sampler::new(
+                    SamplerConfig {
+                        temperature: 1.0,
+                        top_k: k,
+                        ..SamplerConfig::GREEDY
+                    },
+                    n,
+                );
+                sampler.scratch.clear();
+                sampler.scratch.reserve(TOP_K_BUFFER * k + SCAN);
+                let room = sampler.scratch.capacity();
+                sampler.gather_top(&logits, k);
+                assert_eq!(sampler.scratch.capacity(), room, "grew");
+                sampler.scratch.sort_unstable_by(best_first);
+                let mut all: Vec<(f32, u32)> = logits
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, v)| !v.is_nan())
+                    .map(|(i, &v)| (v, i as u32))
+                    .collect();
+                all.sort_unstable_by(best_first);
+                let ids = |s: &[(f32, u32)]| s[..k].iter().map(|x| x.1).collect::<Vec<_>>();
+                assert_eq!(ids(&sampler.scratch), ids(&all), "case {case} k {k}");
+            }
         }
     }
 }

@@ -16,7 +16,7 @@ pub type Refusal = &'static str;
 
 const BUSY: Refusal = "The model is answering. Stop it first.";
 
-fn quote(out: &mut String, text: &str) {
+pub(super) fn quote(out: &mut String, text: &str) {
     out.push('"');
     for c in text.chars() {
         match c {

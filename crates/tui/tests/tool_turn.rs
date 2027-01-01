@@ -291,3 +291,34 @@ fn a_tool_result_that_does_not_fit_is_refused() {
     engine.start_tool_result("", 0).unwrap();
     finish(&mut engine);
 }
+
+/// What the agent goes by when it decides to open a new conversation.
+#[test]
+fn the_room_is_that_of_the_chosen_context_mode() {
+    use tui::context_memory::config::ContextPreset;
+    use tui::context_memory::panel::with_preset;
+
+    const LONGER: usize = 4 * CONTEXT as usize;
+    for preset in [ContextPreset::SlidingWindow, ContextPreset::HorizonKv] {
+        let (mut engine, _) = engine(LFM3);
+        let mut c = with_preset(&engine.context_panel().unwrap().config, preset);
+        c.params.requested_tokens = LONGER as u64;
+        c.params.resident_budget = 64 << 20;
+        engine.set_context(&c, false).unwrap();
+        assert_eq!(engine.context_room(), Some(LONGER));
+
+        // Past the length the engine was opened with, in one conversation.
+        let result = "x".repeat(300);
+        while engine.stats().context_used <= CONTEXT as usize {
+            engine.start_tool_result(&result, 0).unwrap();
+            finish(&mut engine);
+        }
+        let held = engine.chat_tokens().unwrap().generated.len();
+        assert_eq!(engine.context_room(), Some(LONGER - held));
+
+        // A new conversation of the agent keeps the mode.
+        engine.reset();
+        assert_eq!(engine.context_room(), Some(LONGER));
+        assert_eq!(engine.context_panel().unwrap().config.preset, preset);
+    }
+}

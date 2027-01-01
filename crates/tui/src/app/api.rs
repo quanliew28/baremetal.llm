@@ -150,6 +150,9 @@ fn job_config(saved: &EngineConfig, params: &Params) -> EngineConfig {
         // 0 keeps the most likely token only, which the engine spells so.
         config.sampler.top_p = p.max(f32::MIN_POSITIVE);
     }
+    if let Some(k) = params.top_k {
+        config.sampler.top_k = k as usize;
+    }
     if let Some(seed) = params.seed {
         config.sampler.seed = seed;
     }
@@ -310,6 +313,30 @@ impl App {
         self.job_end();
         let _ = self.api.queue.local_begins();
         self.api_end(End::Fail(ApiError::IN_USE));
+    }
+
+    /// There is a server for the API, so that it can be switched on; `on`: it is
+    /// from the start.
+    pub fn offer_api(&mut self, on: bool) {
+        self.api_offered = true;
+        self.settings.api = on;
+        self.dirty_full = true;
+    }
+
+    /// Whether other programs may use the model. The server asks.
+    pub fn api_on(&self) -> bool {
+        self.settings.api
+    }
+
+    /// The thermal guard stops what runs, or lets nothing begin. A job's client
+    /// is told why, and the next job waits only until the phone is cool; the
+    /// person at the phone did nothing.
+    pub fn thermal_stop(&mut self) {
+        if self.api_holds() {
+            self.api_end(End::Fail(ApiError::COOLING));
+        } else {
+            self.on_action(crate::input::UiAction::Cancel);
+        }
     }
 
     /// Ends waiting jobs that are too old and starts the next one if it may.

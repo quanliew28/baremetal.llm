@@ -147,6 +147,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
+name = "context-memory"
+version = "0.1.0"
+dependencies = [
+ "compute",
+ "platform-api",
+ "storage-api",
+]
+
+[[package]]
 name = "cpubits"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -406,6 +415,7 @@ version = "0.1.0"
 dependencies = [
  "backend-api",
  "compute",
+ "context-memory",
  "exec-graph",
  "model-format",
  "paged-weights",
@@ -537,6 +547,7 @@ dependencies = [
  "platform-api",
  "platform-qemu-virt",
  "qca6390",
+ "screen-console",
  "sm8250",
  "spin-mutex",
  "storage-api",
@@ -599,6 +610,14 @@ name = "rand_core"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
+
+[[package]]
+name = "screen-console"
+version = "0.1.0"
+dependencies = [
+ "platform-api",
+ "tui",
+]
 
 [[package]]
 name = "sec1"
@@ -685,6 +704,7 @@ dependencies = [
  "backend-api",
  "benchmark",
  "compute",
+ "context-memory",
  "inference-core",
  "model-format",
  "openai-api",

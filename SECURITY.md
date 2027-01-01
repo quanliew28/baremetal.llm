@@ -8,7 +8,7 @@ or a certification, and the reports are not published.
 ## Supported versions
 
 Only the latest pre-release alpha is supported. The current version is
-`0.1.0-alpha.1` (see [`VERSION`](VERSION)). Older alpha snapshots and
+`0.1.0-alpha.2` (see [`VERSION`](VERSION)). Older alpha snapshots and
 unreleased development commits are not supported.
 
 ## In scope

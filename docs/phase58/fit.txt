@@ -1,0 +1,10 @@
+BMLLM: pool mask=0xf0 caller=core 7 workers=4
+BMLLM: PROMPT_TOKENS 1,9038,2501,263,931
+BMLLM: FIT context=68 limit=128 prompt=5 predictions=64 small_batch=true
+BMLLM: INFER prefill_batch=16
+BMLLM: THERMAL ok mode=infer state=Ok reason=StartOk no_sensor_policy=refuse temp=40300
+BMLLM: THERMAL summary mode=infer last=40300 min=40300 max=40300 samples=1 invalid=0 throttle_events=0 termination=RunEnded
+BMLLM: TOKENS 29892,727,471,263,2217,7826,4257,365,2354,29889,2296,18012,304,1708,5377,322,26987,278,3186,2820,902,29889,3118,2462,29892,1183,3512,373,263,6686,297,278,13569,322,4446,263,4802,29892,885,653,11460,29889,2296,471,885,1965,322,3282,29915,29873,1073,825,304,437,29889,13,29903,566,1145,368,29892,1183,6091,263
+BMLLM: MODEL name=embedded-model.gguf weights=18350208 kv_cache=470016 scratch=512176 peak_alloc=2276959 live_alloc=2276691 workers=4 backend=aarch64-neon-dotprod-fp16
+BMLLM: TIMINGS label="Physical bare metal (unvalidated thermal)" prefill_tok_s=1886.31 decode_tok_s=741.44 ttft_ms=2.971 prefill_ns=2650677 decode_ns=84969998 decode_steps=63 generated=64 tokens=64
+BMLLM: INFER PASS

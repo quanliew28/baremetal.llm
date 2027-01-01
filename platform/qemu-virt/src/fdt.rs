@@ -513,7 +513,12 @@ impl Parser {
     fn commit_memory(&mut self, reg: Prop, depth: usize) -> Result<(), FdtError> {
         let bytes = self.prop_bytes(reg)?;
         let mut regs = [(0u64, 0u64); 8];
-        let n = read_regs(bytes, self.addr_cells[depth - 1], self.size_cells[depth - 1], &mut regs)?;
+        let n = read_regs(
+            bytes,
+            self.addr_cells[depth - 1],
+            self.size_cells[depth - 1],
+            &mut regs,
+        )?;
         for &(base, size) in &regs[..n] {
             if size == 0 {
                 continue;
@@ -530,7 +535,12 @@ impl Parser {
     fn commit_reserved(&mut self, reg: Prop, depth: usize) -> Result<(), FdtError> {
         let bytes = self.prop_bytes(reg)?;
         let mut regs = [(0u64, 0u64); 8];
-        let n = read_regs(bytes, self.addr_cells[depth - 1], self.size_cells[depth - 1], &mut regs)?;
+        let n = read_regs(
+            bytes,
+            self.addr_cells[depth - 1],
+            self.size_cells[depth - 1],
+            &mut regs,
+        )?;
         for &(base, size) in &regs[..n] {
             if size == 0 {
                 continue;
@@ -547,7 +557,12 @@ impl Parser {
     fn commit_gic(&mut self, reg: Prop, depth: usize) -> Result<(), FdtError> {
         let bytes = self.prop_bytes(reg)?;
         let mut regs = [(0u64, 0u64); 8];
-        let n = read_regs(bytes, self.addr_cells[depth - 1], self.size_cells[depth - 1], &mut regs)?;
+        let n = read_regs(
+            bytes,
+            self.addr_cells[depth - 1],
+            self.size_cells[depth - 1],
+            &mut regs,
+        )?;
         if n >= 2 {
             self.info.gic = Some(GicInfo {
                 dist_base: regs[0].0,
@@ -562,7 +577,12 @@ impl Parser {
     fn commit_uart(&mut self, reg: Prop, depth: usize) -> Result<(), FdtError> {
         let bytes = self.prop_bytes(reg)?;
         let mut regs = [(0u64, 0u64); 8];
-        let n = read_regs(bytes, self.addr_cells[depth - 1], self.size_cells[depth - 1], &mut regs)?;
+        let n = read_regs(
+            bytes,
+            self.addr_cells[depth - 1],
+            self.size_cells[depth - 1],
+            &mut regs,
+        )?;
         if n >= 1 {
             self.info.uart = Some(UartInfo {
                 base: regs[0].0,
@@ -575,7 +595,12 @@ impl Parser {
     fn commit_fw_cfg(&mut self, reg: Prop, depth: usize) -> Result<(), FdtError> {
         let bytes = self.prop_bytes(reg)?;
         let mut regs = [(0u64, 0u64); 8];
-        let n = read_regs(bytes, self.addr_cells[depth - 1], self.size_cells[depth - 1], &mut regs)?;
+        let n = read_regs(
+            bytes,
+            self.addr_cells[depth - 1],
+            self.size_cells[depth - 1],
+            &mut regs,
+        )?;
         if n >= 1 {
             self.info.fw_cfg = Some(FwCfgInfo {
                 base: regs[0].0,
@@ -634,7 +659,12 @@ impl Parser {
         let Some(reg) = temp.reg else { return Ok(()) };
         let bytes = self.prop_bytes(reg)?;
         let mut regs = [(0u64, 0u64); 8];
-        let n = read_regs(bytes, self.addr_cells[depth - 1], self.size_cells[depth - 1], &mut regs)?;
+        let n = read_regs(
+            bytes,
+            self.addr_cells[depth - 1],
+            self.size_cells[depth - 1],
+            &mut regs,
+        )?;
         if n == 0 || regs[0].1 == 0 {
             return Ok(());
         }
@@ -643,6 +673,7 @@ impl Parser {
             match first_cstr(bytes) {
                 b"x8b8g8r8" => PixelFormat::Xbgr8888,
                 b"r5g6b5" => PixelFormat::Rgb565,
+                b"x2r10g10b10" => PixelFormat::Xrgb2101010,
                 b"a8r8g8b8" | b"x8r8g8b8" => PixelFormat::Xrgb8888,
                 _ => PixelFormat::Xrgb8888,
             }

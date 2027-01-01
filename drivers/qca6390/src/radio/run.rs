@@ -39,13 +39,16 @@ const PDEV_PARAMS: [(u32, u32); 5] = [
 ];
 /// `WMI_PEER_SET_DEFAULT_ROUTING`.
 const PEER_PARAM_DEFAULT_ROUTING: u32 = 0x13;
-/// Keep to the DTIM of the access point.
+/// Keep to the DTIM of the access point: it sends broadcasts then. 1 would be
+/// to ignore it (`enum wmi_dtim_policy`), and nobody could find the phone.
 const VDEV_PARAM_DTIM_POLICY: u32 = 0x47;
-const DTIM_STICK: u32 = 1;
+const DTIM_STICK: u32 = 3;
 /// HTT's two encapsulations are the same numbers as the interface's.
 const ETHERNET: u32 = 2;
 
 const POLL_US: u32 = 200;
+/// Between two looks for frames the chip was told of and has not taken.
+const REMIND_MS: u64 = 10;
 const READY_MS: u64 = 60_000;
 const HTT_MS: u64 = 3_000;
 /// An answer the chip owes.
@@ -212,6 +215,7 @@ pub(super) struct Running<L> {
     control: Control,
     wmi: wmi::Control,
     dp: Dp,
+    remind_ms: u64,
     station: Station<Random>,
     random: Random,
     steps: VecDeque<Step>,
@@ -405,6 +409,7 @@ impl<L: LinkRegs> Running<L> {
                 control,
                 wmi,
                 dp,
+                remind_ms: 0,
                 station: Station::new(Mac([0; 6]), abilities(), random),
                 random,
                 steps: VecDeque::new(),
@@ -510,6 +515,10 @@ impl<L: LinkRegs> Running<L> {
             self.event(hw, event);
         }
         data!(self, hw, io => self.dp.poll(io));
+        if now_ms >= self.remind_ms {
+            self.remind_ms = now_ms + REMIND_MS;
+            data!(self, hw, io => self.dp.remind(io));
+        }
         while let Some(message) = self.dp.htt_pending() {
             match wmi!(self, hw, io => self.wmi.htt_send(io, message)) {
                 Ok(()) => self.dp.htt_sent(),

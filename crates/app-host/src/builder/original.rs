@@ -232,6 +232,9 @@ impl Builder {
             builder.made.plan = Some(plan);
             builder.ask = Ask::Source;
         }
+        if check.is_none() {
+            builder.counter = counter::Counter::parse(task);
+        }
         Ok(builder)
     }
 
@@ -239,6 +242,24 @@ impl Builder {
         let Some(body) = reply.strip_suffix(END).map(str::trim) else {
             return self.refuse("finish with END on a separate line");
         };
+        if let Some(counter) = &self.counter {
+            let (source, plans) = match counter.lower(body) {
+                Ok(result) => result,
+                Err(why) => return self.refuse(&why),
+            };
+            for plan in &plans {
+                if let Err((_, why)) = check(&source, plan) {
+                    return self.refuse(&why);
+                }
+            }
+            // These are checks on a newly generated app, not edits to an existing one.
+            self.made.plan = Some(plans.join("\nRestart app for independent check\n"));
+            self.ended = Some(Progress::Done {
+                source,
+                made: self.made.clone(),
+            });
+            return Ok(());
+        }
         if self.ask == Ask::Plan {
             if let Err(why) = transition(body) {
                 return self.refuse(&why);

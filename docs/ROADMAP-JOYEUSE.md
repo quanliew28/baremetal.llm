@@ -201,7 +201,7 @@ Milestones proceed in order, gated by evidence and their exit criteria. Device o
 - [ ] M0 — Upstream baseline
 - [~] M1 — `joyeuse` hardware and boot investigation (`PARTIAL / NOT APPROVED`; exact firmware-matched sources and any authorized read-only device inventory pending)
 - [x] M2 — Platform design and host-only crate skeleton (`docs/M2-DESIGN-JOYEUSE.md`; `HOST-TESTED`)
-- [ ] M3 — Entry point, CPU state and memory handling
+- [ ] M3 — Host contracts implemented. Entry and memory ownership still need runtime evidence
 - [ ] M4 — GIC/timer/UART
 - [ ] M5 — Display/input
 - [ ] M6 — Read-only storage and model loading

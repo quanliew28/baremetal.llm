@@ -8,7 +8,8 @@ use smoltcp::wire::Ipv4Address;
 
 /// Connections out at one time.
 pub const CONNECTIONS_OUT: usize = 4;
-/// Bytes of each connection's two buffers.
+/// Bytes of each connection's two buffers; over Wi-Fi the one for receiving is
+/// larger.
 pub const BUFFER: usize = 16 * 1024;
 /// How long an answer to the opening is waited for.
 pub const CONNECT_MS: u64 = 10_000;
@@ -142,10 +143,10 @@ pub(super) struct Outbound {
     serial: u32,
 }
 
-fn buffer() -> Option<tcp::SocketBuffer<'static>> {
+fn buffer(size: usize) -> Option<tcp::SocketBuffer<'static>> {
     let mut bytes = Vec::new();
-    bytes.try_reserve_exact(BUFFER).ok()?;
-    bytes.resize(BUFFER, 0);
+    bytes.try_reserve_exact(size).ok()?;
+    bytes.resize(size, 0);
     Some(tcp::SocketBuffer::new(bytes))
 }
 
@@ -157,13 +158,15 @@ impl Outbound {
         }
     }
 
-    /// Start a connection from `port`, which `ports` has found free.
+    /// Start a connection from `port`, which `ports` has found free, with a
+    /// buffer of `receive` bytes.
     pub fn connect(
         &mut self,
         sockets: &mut SocketSet<'static>,
         context: &mut Context,
         to: (Ipv4Address, u16),
         port: u16,
+        receive: usize,
         now_ms: u64,
     ) -> Result<Conn, ConnError> {
         let empty = self.slots.iter().position(Option::is_none);
@@ -180,7 +183,7 @@ impl Outbound {
         let slot = empty
             .or_else(|| self.slots.iter().position(over))
             .ok_or(ConnError::Full)?;
-        let (Some(rx), Some(tx)) = (buffer(), buffer()) else {
+        let (Some(rx), Some(tx)) = (buffer(receive), buffer(BUFFER)) else {
             return Err(ConnError::NoMemory);
         };
         let mut socket = tcp::Socket::new(rx, tx);

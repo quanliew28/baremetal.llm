@@ -369,3 +369,19 @@ fn owner_can_freeze_a_transition_in_the_request() {
     )
     .is_err());
 }
+
+#[test]
+fn counter_checks_both_controls_and_repairs_reversed_changes() {
+    let request = "original: Show crates starting at 0. Pack adds 6 and Ship removes 4.";
+    let builder = Builder::requested(request, TEMPLATES, Limits::default().freedom).unwrap();
+    let mut script = Script::new(&["Pack +6\nShip +4\nEND", "Pack +6\nShip -4\nEND"]);
+    let (source, made) = done(finish(builder, &mut script));
+    assert!(source.contains("crates -= 4"));
+    assert_eq!(made.refused, 1);
+    assert!(made.plan.unwrap().contains("expect state crates -4"));
+    let explicit =
+        format!("{request} | check: expect state crates 0 | tap Pack | expect state crates 6");
+    let builder = Builder::requested(&explicit, TEMPLATES, Limits::default().freedom).unwrap();
+    let (_, made) = done(finish(builder, &mut Script::new(&[ORIGINAL])));
+    assert_eq!(made.plan.as_deref(), PLAN.strip_suffix("\nEND"));
+}

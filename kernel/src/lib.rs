@@ -53,16 +53,26 @@ mod web;
 mod wifi;
 #[cfg(feature = "alioth")]
 mod wifi_station;
+#[cfg(any(feature = "alioth", feature = "ipad-mini4"))]
+mod work_mode;
 
 use core::arch::global_asm;
 
 #[cfg(all(feature = "alioth", feature = "embed-model"))]
 compile_error!("kernel features `alioth` and `embed-model` are mutually exclusive (the QEMU default is no feature)");
 
+#[cfg(all(
+    feature = "ipad-mini4",
+    any(feature = "alioth", feature = "embed-model")
+))]
+compile_error!("kernel feature `ipad-mini4` is a board of its own: no `alioth`, no `embed-model`");
+
 use board::KernelPlatform;
 #[cfg(feature = "alioth")]
 use platform_alioth as board;
-#[cfg(not(feature = "alioth"))]
+#[cfg(feature = "ipad-mini4")]
+use platform_ipad_mini4 as board;
+#[cfg(not(any(feature = "alioth", feature = "ipad-mini4")))]
 use platform_qemu_virt as board;
 
 #[global_allocator]
@@ -76,7 +86,9 @@ use alloc::boxed::Box;
 /// `black_box` in both entry points so LTO/`--gc-sections` cannot drop it.
 #[cfg(feature = "alioth")]
 static VARIANT_MARKER: &[u8] = b"BMLLM_VARIANT:alioth\0";
-#[cfg(not(feature = "alioth"))]
+#[cfg(feature = "ipad-mini4")]
+static VARIANT_MARKER: &[u8] = b"BMLLM_VARIANT:ipad-mini4\0";
+#[cfg(not(any(feature = "alioth", feature = "ipad-mini4")))]
 static VARIANT_MARKER: &[u8] = b"BMLLM_VARIANT:qemu-virt\0";
 
 /// OUNPU accelerator factory hook result supplied by the final binary.
@@ -214,6 +226,10 @@ pub(crate) fn log_accel_refusal(requested: &str, reason: AccelRefusalReason) -> 
 // virt; alioth's DTB encodes cores 0..7 as 0x0, 0x100 .. 0x700 (Aff1), so
 // shift Aff1 down into the low byte for the alioth build.
 const SECONDARY_CORE_ID_SHIFT: u32 = if cfg!(feature = "alioth") { 8 } else { 0 };
+
+// Apple's cores deliver the timer as an FIQ, past any interrupt controller.
+// On the other boards an FIQ is a fault.
+const FIQ_IS_THE_TICK: u32 = if cfg!(feature = "ipad-mini4") { 1 } else { 0 };
 
 global_asm!(
     r#"
@@ -415,7 +431,11 @@ __vectors:
     .balign 128
     b .Lvec_irq
     .balign 128
+    .if {fiq_is_the_tick}
+    b .Lvec_irq
+    .else
     b .Lvec_fiq_full
+    .endif
     .balign 128
     b .Lvec_serror_full
     // Lower EL using AArch64
@@ -564,7 +584,8 @@ __vectors:
     movi v15.16b, #0x88
     ret
 "#,
-    secondary_shift = const SECONDARY_CORE_ID_SHIFT
+    secondary_shift = const SECONDARY_CORE_ID_SHIFT,
+    fiq_is_the_tick = const FIQ_IS_THE_TICK
 );
 
 // SAFETY: these symbols are supplied by `linker.ld` (bracketing the image) and
@@ -781,6 +802,10 @@ fn run_mode(platform: &mut KernelPlatform) {
             let _ = perf_probe::run_memory(platform);
         }
         Some("chat") => {
+            let _ = chat_mode::run(platform);
+        }
+        #[cfg(any(feature = "alioth", feature = "ipad-mini4"))]
+        Some("work") => {
             let _ = chat_mode::run(platform);
         }
         Some("tui") => {

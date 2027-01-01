@@ -224,6 +224,35 @@ impl Backend for TimingBackend<'_> {
     fn conv_silu(&self, data: &mut [f32], state: &mut [f32], weights: &[f32], channels: usize) {
         self.time(9, || self.inner.conv_silu(data, state, weights, channels))
     }
+    fn kv_scores4(
+        &self,
+        codec: crate::kv::KvCodec,
+        q: [&[f32]; 4],
+        rows: &[u8],
+        scale: f32,
+        out: &mut [f32],
+    ) {
+        self.time(8, || self.inner.kv_scores4(codec, q, rows, scale, out))
+    }
+    fn kv_accumulate4(&self, codec: crate::kv::KvCodec, p: &[f32], rows: &[u8], out: &mut [f32]) {
+        self.time(8, || self.inner.kv_accumulate4(codec, p, rows, out))
+    }
+    fn kv_weights(&self, logits: &mut [f32], floor: f32) -> (f32, f32) {
+        self.time(8, || self.inner.kv_weights(logits, floor))
+    }
+    fn kv_scores(
+        &self,
+        codec: crate::kv::KvCodec,
+        q: &[f32],
+        rows: &[u8],
+        scale: f32,
+        out: &mut [f32],
+    ) {
+        self.time(8, || self.inner.kv_scores(codec, q, rows, scale, out))
+    }
+    fn kv_accumulate(&self, codec: crate::kv::KvCodec, p: &[f32], rows: &[u8], out: &mut [f32]) {
+        self.time(8, || self.inner.kv_accumulate(codec, p, rows, out))
+    }
     #[allow(clippy::too_many_arguments)]
     fn delta_net_step(
         &self,

@@ -15,3 +15,7 @@ The coordinator probes health and the authenticated model list. This build adds 
 - Standard error streams JSON progress events on scheduling changes. Utilization is the percentage of configured peers with an assigned job. Standard output includes the final per-peer rate, completed jobs, generated tokens and percentage of elapsed time spent on successful user and reduction requests. Calibration is excluded from job and token counts.
 
 Run `python3 -B tools/phase41/test_pool.py` and the [two-server smoke test](../phase41/README.md). Thermal transitions use synthetic readings. No phone cluster speedup has been measured.
+
+## Alpha 2 policies
+
+`--policy` enables adaptive scheduling. Use `balanced` to keep warm workers in reserve, `performance` to allow concurrent warm workers, or `efficiency` for serial generation on workers reporting normal heat. Efficiency rejects unknown or missing heat readings. Calibration may still run in parallel. A newly warm worker is ranked again before receiving a prompt. All policies exclude hot and critical workers. These controls do not measure energy.

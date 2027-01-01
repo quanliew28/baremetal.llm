@@ -148,6 +148,9 @@ fn harmless_values_pass() {
         r#","logit_bias":{}"#,
         r#","service_tier":"auto""#,
         r#","something_new":null"#,
+        r#","reasoning_effort":"low","verbosity":"low","moderation":"auto""#,
+        r#","prediction":{"type":"content","content":"x"}"#,
+        r#","prompt_cache_retention":"24h""#,
         r#","stop":"x","max_tokens":5,"max_completion_tokens":5"#,
     ] {
         assert!(chat(ok).is_ok(), "{ok}");
@@ -169,7 +172,9 @@ fn what_is_refused_names_the_parameter() {
         (r#","modalities":["text","audio"]"#, "modalities"),
         (r#","presence_penalty":0.1"#, "presence_penalty"),
         (r#","frequency_penalty":-1"#, "frequency_penalty"),
-        (r#","top_k":40"#, "top_k"),
+        (r#","top_k":-2"#, "top_k"),
+        (r#","min_p":0.1"#, "min_p"),
+        (r#","repeat_penalty":1.1"#, "repeat_penalty"),
         (r#","temperature":2.1"#, "temperature"),
         (r#","temperature":"1""#, "temperature"),
         (r#","top_p":-0.1"#, "top_p"),
@@ -219,7 +224,18 @@ fn bad_messages() {
     assert!(go(&many(MAX_MESSAGES + 1)).is_err());
     let r = go(r#"[{"role":"assistant","content":"x"}]"#).unwrap();
     assert!(r.turns().is_err());
-    assert!(go(&many(2)).unwrap().turns().is_err());
+    // Two in a row of one speaker are one message.
+    let r = go(&many(2)).unwrap();
+    assert_eq!(r.turns().unwrap().last, "x\n\nx");
+}
+
+#[test]
+fn top_k_is_taken() {
+    let k = |extra: &str| chat(extra).unwrap().params.top_k;
+    assert_eq!(k(""), None);
+    assert_eq!(k(r#","top_k":40"#), Some(40));
+    assert_eq!(k(r#","top_k":0"#), Some(0));
+    assert_eq!(k(r#","top_k":-1"#), Some(0));
 }
 
 #[test]

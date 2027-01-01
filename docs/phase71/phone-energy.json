@@ -1,0 +1,158 @@
+[
+ {
+  "mode": "idle",
+  "start": 1798472203,
+  "end": 1798472243,
+  "samples": 36,
+  "watts": 0.686,
+  "cpu_c_start": 32.141,
+  "cpu_c_max": 32.141,
+  "battery_c_start": 31.2,
+  "battery_c_max": 31.5,
+  "percent": [
+   100,
+   100
+  ]
+ },
+ {
+  "mode": "full",
+  "start": 1798472243,
+  "prefill_tok_s": 390.73,
+  "prefill_tokens": 6,
+  "decode_tok_s": 83.55,
+  "decode_tokens": 3799,
+  "end": 1798472289,
+  "samples": 40,
+  "watts": 6.497,
+  "cpu_c_start": 31.454,
+  "cpu_c_max": 44.92,
+  "battery_c_start": 31.5,
+  "battery_c_max": 34.0,
+  "percent": [
+   100,
+   100
+  ],
+  "joules": 298.9,
+  "mj_per_token": 78.7
+ },
+ {
+  "mode": "quantized",
+  "start": 1798472310,
+  "prefill_tok_s": 369.06,
+  "prefill_tokens": 6,
+  "decode_tok_s": 72.96,
+  "decode_tokens": 3799,
+  "end": 1798472362,
+  "samples": 46,
+  "watts": 6.15,
+  "cpu_c_start": 36.649,
+  "cpu_c_max": 46.629,
+  "battery_c_start": 33.7,
+  "battery_c_max": 35.5,
+  "percent": [
+   100,
+   100
+  ],
+  "joules": 319.8,
+  "mj_per_token": 84.2
+ },
+ {
+  "mode": "horizon",
+  "start": 1798472382,
+  "prefill_tok_s": 353.43,
+  "prefill_tokens": 6,
+  "decode_tok_s": 73.45,
+  "decode_tokens": 3799,
+  "end": 1798472435,
+  "samples": 46,
+  "watts": 5.719,
+  "cpu_c_start": 38.558,
+  "cpu_c_max": 47.379,
+  "battery_c_start": 35.5,
+  "battery_c_max": 37.0,
+  "percent": [
+   100,
+   100
+  ],
+  "joules": 303.1,
+  "mj_per_token": 79.8
+ },
+ {
+  "mode": "horizon",
+  "start": 1798472455,
+  "prefill_tok_s": 368.39,
+  "prefill_tokens": 6,
+  "decode_tok_s": 66.12,
+  "decode_tokens": 3799,
+  "end": 1798472514,
+  "samples": 52,
+  "watts": 4.897,
+  "cpu_c_start": 39.91,
+  "cpu_c_max": 48.083,
+  "battery_c_start": 36.5,
+  "battery_c_max": 37.7,
+  "percent": [
+   100,
+   99
+  ],
+  "joules": 288.9,
+  "mj_per_token": 76.0
+ },
+ {
+  "mode": "quantized",
+  "start": 1798472534,
+  "prefill_tok_s": 345.35,
+  "prefill_tokens": 6,
+  "decode_tok_s": 59.41,
+  "decode_tokens": 3799,
+  "end": 1798472598,
+  "samples": 56,
+  "watts": 4.531,
+  "cpu_c_start": 41.129,
+  "cpu_c_max": 48.104,
+  "battery_c_start": 37.5,
+  "battery_c_max": 38.5,
+  "percent": [
+   99,
+   98
+  ],
+  "joules": 290.0,
+  "mj_per_token": 76.3
+ },
+ {
+  "mode": "full",
+  "start": 1798472619,
+  "prefill_tok_s": 369.16,
+  "prefill_tokens": 6,
+  "decode_tok_s": 69.94,
+  "decode_tokens": 3799,
+  "end": 1798472674,
+  "samples": 48,
+  "watts": 4.793,
+  "cpu_c_start": 41.861,
+  "cpu_c_max": 48.487,
+  "battery_c_start": 38.2,
+  "battery_c_max": 39.2,
+  "percent": [
+   98,
+   98
+  ],
+  "joules": 263.6,
+  "mj_per_token": 69.4
+ },
+ {
+  "mode": "idle",
+  "start": 1798472694,
+  "end": 1798472724,
+  "samples": 26,
+  "watts": 0.662,
+  "cpu_c_start": 41.955,
+  "cpu_c_max": 41.955,
+  "battery_c_start": 39.0,
+  "battery_c_max": 39.0,
+  "percent": [
+   98,
+   97
+  ]
+ }
+]

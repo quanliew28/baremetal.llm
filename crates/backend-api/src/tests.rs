@@ -1493,6 +1493,18 @@ fn test_matrix_bytes(backend: &dyn Backend, ty: GgmlType, rows: usize, cols: usi
             ));
             out
         }
+        GgmlType::Q4_0r4 => {
+            let mut out = test_matrix_bytes(backend, GgmlType::Q4_0, rows, cols);
+            let mut scratch = vec![0u8; compute::q4_0x4_scratch_bytes(cols).unwrap()];
+            assert!(compute::repack_q4_0r4(
+                &mut out,
+                rows,
+                cols,
+                0..rows / 4,
+                &mut scratch
+            ));
+            out
+        }
         GgmlType::Q8_0x4 => {
             let mut out = test_matrix_bytes(backend, GgmlType::Q8_0, rows, cols);
             let mut scratch = vec![0u8; compute::q8_0x4_scratch_bytes(cols).unwrap()];
@@ -1554,6 +1566,7 @@ fn check_executor_matches_backend<B: Backend>(backend: &B) {
         GgmlType::Q4_0,
         GgmlType::Q4_1,
         GgmlType::Q4_0x4,
+        GgmlType::Q4_0r4,
         GgmlType::Q8_0x4,
     ] {
         let data = test_matrix_bytes(backend, ty, rows, cols);
@@ -1704,8 +1717,8 @@ fn check_executor_matches_backend<B: Backend>(backend: &B) {
     assert_eq!(f32_bits(&se_out), f32_bits(&sd_out), "delta out");
     expected.delta_net_step += 1;
 
-    assert_eq!(expected.total(), 22);
-    assert_eq!(expected.get(OpKind::MatMul), 7);
+    assert_eq!(expected.total(), 24);
+    assert_eq!(expected.get(OpKind::MatMul), 8);
     assert_eq!(counters.snapshot(), expected);
 
     // One logical pooled op: record at dispatch, call kernel uncounted.

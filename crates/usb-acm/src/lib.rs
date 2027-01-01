@@ -39,7 +39,7 @@ pub use event::{
     DeviceEvent, DeviceEventKind, EndpointEvent, EndpointEventKind, Event, EP_STATUS_BUS_ERROR,
     EP_STATUS_CONTROL_DATA, EP_STATUS_CONTROL_STATUS,
 };
-pub use ring::ByteRing;
+pub use ring::{ByteRing, Inbox};
 pub use setup::{Recipient, RequestType, SetupPacket};
 pub use trb::{Trb, TrbType, TRB_STATUS_SETUP_PENDING};
 pub mod msc;

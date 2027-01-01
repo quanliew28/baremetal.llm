@@ -7,7 +7,8 @@
 //! [`Model::load`] borrows them, needs only a few KiB of scratch (four
 //! rows), and never changes a buffer's size. It is only worth doing on CPUs
 //! with the Armv8.2 DotProd extension: elsewhere the backends fall back to a
-//! per-block gather that is slower than the plain Q4_0 kernels. Callers that
+//! per-block gather that is slower than the plain Q4_0 kernels. CPUs without
+//! it have a layout of their own, [`GgmlType::Q4_0r4`] ([`repack_q4_0r4`]). Callers that
 //! hash model bytes (sidecar sha256, benchmark provenance) must do so before
 //! repacking, because the bytes no longer match the file afterwards.
 //!
@@ -38,11 +39,23 @@ fn eligible(t: &TensorInfo<'_>) -> bool {
 
 /// Proof of a completed repack: the address ranges `(start, len)` of every
 /// rewritten tensor, sorted by start.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Q4x4Repacked {
+    /// The layout they were rewritten to: `Q4_0x4` or `Q4_0r4`.
+    layout: GgmlType,
     ranges: Vec<(usize, usize)>,
     /// Bytes rewritten (equal to the eligible tensors' total size).
     pub bytes: u64,
+}
+
+impl Default for Q4x4Repacked {
+    fn default() -> Self {
+        Self {
+            layout: GgmlType::Q4_0x4,
+            ranges: Vec::new(),
+            bytes: 0,
+        }
+    }
 }
 
 impl Q4x4Repacked {
@@ -66,6 +79,25 @@ pub fn repack_q4_0x4(
     shards: &mut [&mut [u8]],
     limits: &Limits,
     keep_going: &mut dyn FnMut() -> bool,
+) -> Result<Q4x4Repacked, InferenceError> {
+    repack_q4_0(shards, limits, keep_going, GgmlType::Q4_0x4)
+}
+
+/// [`repack_q4_0x4`] into the [`GgmlType::Q4_0r4`] layout, for CPUs with NEON
+/// but without the DotProd extension.
+pub fn repack_q4_0r4(
+    shards: &mut [&mut [u8]],
+    limits: &Limits,
+    keep_going: &mut dyn FnMut() -> bool,
+) -> Result<Q4x4Repacked, InferenceError> {
+    repack_q4_0(shards, limits, keep_going, GgmlType::Q4_0r4)
+}
+
+fn repack_q4_0(
+    shards: &mut [&mut [u8]],
+    limits: &Limits,
+    keep_going: &mut dyn FnMut() -> bool,
+    layout: GgmlType,
 ) -> Result<Q4x4Repacked, InferenceError> {
     // Plan from an immutable parse: (shard, offset, len, rows, cols).
     let mut plan: Vec<(usize, usize, usize, usize, usize)> = Vec::new();
@@ -97,7 +129,14 @@ pub fn repack_q4_0x4(
     let scratch_len = compute::q4_0x4_scratch_bytes(max_cols).ok_or(InferenceError::AllocFailed)?;
     let mut scratch = crate::alloc_u8(scratch_len)?;
 
-    let mut out = Q4x4Repacked::default();
+    let repack = match layout {
+        GgmlType::Q4_0r4 => compute::repack_q4_0r4,
+        _ => compute::repack_q4_0x4,
+    };
+    let mut out = Q4x4Repacked {
+        layout,
+        ..Default::default()
+    };
     out.ranges
         .try_reserve_exact(plan.len())
         .map_err(|_| InferenceError::AllocFailed)?;
@@ -107,7 +146,7 @@ pub fn repack_q4_0x4(
         }
         let buf = &mut shards[shard][off..off + len];
         let need = compute::q4_0x4_scratch_bytes(cols).ok_or(InferenceError::AllocFailed)?;
-        if !compute::repack_q4_0x4(buf, rows, cols, 0..rows / 4, &mut scratch[..need]) {
+        if !repack(buf, rows, cols, 0..rows / 4, &mut scratch[..need]) {
             return Err(InferenceError::Model(
                 model_format::GgufError::BadTensorShape,
             ));
@@ -119,7 +158,7 @@ pub fn repack_q4_0x4(
     Ok(out)
 }
 
-/// Retags `w` as Q4_0x4 if it is a repacked tensor; errors if it is an
+/// Retags `w` as the proof's layout if it is a repacked tensor; errors if it is an
 /// eligible Q4_0 matrix that the proof does not cover.
 pub(crate) fn adopt(w: &mut WeightMatrix<'_>, proof: &Q4x4Repacked) -> Result<(), InferenceError> {
     if w.ty() != GgmlType::Q4_0 || w.rows() < 4 {
@@ -130,7 +169,7 @@ pub(crate) fn adopt(w: &mut WeightMatrix<'_>, proof: &Q4x4Repacked) -> Result<()
             model_format::GgufError::InvalidConfig("q4_0x4: matrix not repacked"),
         ));
     }
-    *w = WeightMatrix::new(GgmlType::Q4_0x4, w.rows(), w.cols(), w.data()).ok_or(
+    *w = WeightMatrix::new(proof.layout, w.rows(), w.cols(), w.data()).ok_or(
         InferenceError::Model(model_format::GgufError::BadTensorShape),
     )?;
     Ok(())

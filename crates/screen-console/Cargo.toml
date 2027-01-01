@@ -1,0 +1,18 @@
+[package]
+name = "screen-console"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+platform-api = { path = "../platform-api" }
+tui = { path = "../tui" }
+
+[lints.rust]
+# Older versions of Clippy do not know every lint named below.
+unknown_lints = "allow"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

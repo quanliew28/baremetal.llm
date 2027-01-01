@@ -1,0 +1,15 @@
+[package]
+name = "device-worker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+compute.workspace = true
+inference-core.workspace = true
+model-format.workspace = true
+platform-api.workspace = true
+tokenizer.workspace = true
+
+[lints]
+workspace = true

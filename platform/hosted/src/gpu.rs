@@ -94,7 +94,7 @@ pub struct GpuOptions {
     pub affinity: Option<Affinity>,
     /// `--gpu-ternary`.
     pub layout: TernaryChoice,
-    /// `--gpu-loads`: how the 2-bit kernels read the weights.
+    /// `--gpu-loads`: weight loads for T2 and Q4_0 kernels.
     pub loads: gpu_offload::Loads,
     /// `--worker-spin`: microseconds idle pool workers spin before sleeping.
     pub worker_spin_us: Option<u32>,
@@ -158,11 +158,12 @@ impl GpuOptions {
                 use gpu_offload::Loads;
                 self.loads = match value()?.as_str() {
                     "texel" => Loads::Texel,
+                    "q4-texel" => Loads::Q4Texel,
                     "global" => Loads::Global,
                     "texel-batches" => Loads::TexelBatches,
                     other => {
                         return Err(format!(
-                            "invalid {name}: {other} (texel|global|texel-batches)"
+                            "invalid {name}: {other} (texel|global|texel-batches|q4-texel)"
                         ))
                     }
                 };

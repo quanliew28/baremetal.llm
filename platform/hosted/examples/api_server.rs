@@ -112,6 +112,15 @@ impl v1::Model for Phone<'_> {
     }
 }
 
+impl web_chat::Context for Phone<'_> {
+    fn status(&mut self) -> String {
+        self.0.web_context().unwrap_or_else(|| "null".into())
+    }
+    fn change(&mut self, choice: &str) -> Result<(), String> {
+        self.0.web_context_change(choice)
+    }
+}
+
 fn random(out: &mut [u8]) -> bool {
     std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(out))
@@ -176,6 +185,12 @@ fn answer(app: &mut App, server: &mut Server<End>, ticket: Ticket, ask: Ask, now
         Ask::Send(text, None) => app.web_send(&text, None).map(|()| "{}".into()),
         Ask::New => app.web_new().map(|()| "{}".into()),
         Ask::Open(id) => app.web_open(id).map(|()| "{}".into()),
+        Ask::Settings(None) => Ok(app.web_settings()),
+        Ask::Settings(Some(sent)) => match app.web_settings_change(&sent) {
+            Ok(json) => Ok(json),
+            Err(json) => return server.answer(ticket, 409, &json, now_ms),
+        },
+        Ask::Reboot => app.web_reboot().map(|()| "{}".into()),
         _ => Err("Not on this test server."),
     };
     match done {
@@ -283,7 +298,8 @@ fn main() {
         output: a,
     };
     let mut server = Server::new(phone, CODE.into(), 7);
-    server.allow_api(random);
+    server.offer_api(random);
+    app.offer_api(true);
     let mac = EthernetAddress([2, 0x42, 0x4d, 0x4c, 0x4c, 1]);
     let zero = smoltcp::time::Instant::ZERO;
     let mut iface = Interface::new(Config::new(mac.into()), &mut wire, zero);
@@ -299,6 +315,7 @@ fn main() {
     let mut closing: Vec<SocketHandle> = Vec::new();
     let mut local_port = 40_000u16;
     let mut next_news = 0;
+    let mut next_context = 0;
     loop {
         let now_ns = start.elapsed().as_nanos() as u64 + 1;
         let now_ms = now_ns / 1_000_000;
@@ -355,8 +372,14 @@ fn main() {
             answer(&mut app, &mut server, ticket, ask, now_ms);
         }
         app.tick(now_ns);
+        server.turn_api(app.api_on());
         if server.serve_api(&mut Phone(&mut app), now_ms) {
             server.poll(now_ms);
+        }
+        // Once a second is enough to show, and a change waits no longer.
+        if now_ms >= next_context {
+            next_context = now_ms + 1000;
+            server.serve_context(&mut Phone(&mut app), now_ms);
         }
         if now_ms >= next_news && server.waiting() {
             next_news = now_ms + 50;

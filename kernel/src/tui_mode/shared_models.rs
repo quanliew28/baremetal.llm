@@ -158,7 +158,7 @@ impl KernelModelHost {
             free: self.memory_budget().available,
             largest_block: heap.largest_free_block,
             in_memory: !on_disk(model),
-            repacks: self.repack && matches!(info.quant.as_str(), "Q4_0" | "Q8_0"),
+            repacks: self.repack.is_some() && matches!(info.quant.as_str(), "Q4_0" | "Q8_0"),
         }
     }
 

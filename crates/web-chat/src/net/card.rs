@@ -11,6 +11,11 @@ const FRAME: usize = 1514;
 
 /// The network card: whole Ethernet frames.
 pub trait Link {
+    /// The most frames the other side may send before it hears back; `None`:
+    /// as many as the buffers hold. The cable takes a few at a time.
+    const BURST: Option<usize> = Some(4);
+    /// Bytes of the receive buffer of a connection out.
+    const RECEIVE: usize = super::BUFFER;
     /// The next frame, copied to `frame`, and its length.
     fn receive(&mut self, frame: &mut [u8]) -> Option<usize>;
     /// Whether [`Link::send`] has room for a frame.
@@ -78,7 +83,7 @@ impl<L: Link> Device for Card<L> {
         let mut c = DeviceCapabilities::default();
         c.medium = Medium::Ethernet;
         c.max_transmission_unit = FRAME;
-        c.max_burst_size = Some(4);
+        c.max_burst_size = L::BURST;
         c
     }
 }

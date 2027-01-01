@@ -1,0 +1,240 @@
+[
+ {
+  "model": "granite-3.1-1b-a400m-instruct Q8_0",
+  "tokens": 8192,
+  "prompts": [
+   {
+    "task": "niah_multikey_1",
+    "index": 2
+   },
+   {
+    "task": "niah_multikey_1",
+    "index": 3
+   },
+   {
+    "task": "niah_multikey_2",
+    "index": 2
+   },
+   {
+    "task": "niah_multikey_2",
+    "index": 3
+   },
+   {
+    "task": "niah_single_2",
+    "index": 2
+   },
+   {
+    "task": "niah_single_2",
+    "index": 3
+   },
+   {
+    "task": "niah_multiquery",
+    "index": 2
+   },
+   {
+    "task": "niah_multiquery",
+    "index": 3
+   },
+   {
+    "task": "vt",
+    "index": 2
+   },
+   {
+    "task": "vt",
+    "index": 3
+   }
+  ],
+  "scores": {
+   "horizon before": [
+    0.0,
+    100.0,
+    100.0,
+    0.0,
+    100.0,
+    100.0,
+    50.0,
+    0.0,
+    40.0,
+    0.0
+   ],
+   "horizon now": [
+    100.0,
+    100.0,
+    100.0,
+    0.0,
+    100.0,
+    100.0,
+    25.0,
+    75.0,
+    80.0,
+    0.0
+   ],
+   "quantized": [
+    100.0,
+    100.0,
+    100.0,
+    100.0,
+    100.0,
+    100.0,
+    75.0,
+    75.0,
+    80.0,
+    0.0
+   ]
+  }
+ },
+ {
+  "model": "qwen3.5-0.8b Q4_0",
+  "tokens": 8192,
+  "prompts": [
+   {
+    "task": "niah_multikey_2",
+    "index": 0
+   },
+   {
+    "task": "niah_multikey_2",
+    "index": 1
+   },
+   {
+    "task": "niah_multikey_2",
+    "index": 2
+   },
+   {
+    "task": "niah_multikey_2",
+    "index": 3
+   },
+   {
+    "task": "niah_multikey_2",
+    "index": 4
+   },
+   {
+    "task": "niah_multivalue",
+    "index": 0
+   },
+   {
+    "task": "niah_multivalue",
+    "index": 1
+   },
+   {
+    "task": "niah_multivalue",
+    "index": 2
+   },
+   {
+    "task": "niah_multivalue",
+    "index": 3
+   },
+   {
+    "task": "niah_multivalue",
+    "index": 4
+   },
+   {
+    "task": "vt",
+    "index": 0
+   },
+   {
+    "task": "vt",
+    "index": 1
+   },
+   {
+    "task": "vt",
+    "index": 2
+   },
+   {
+    "task": "vt",
+    "index": 3
+   },
+   {
+    "task": "vt",
+    "index": 4
+   },
+   {
+    "task": "qa_1",
+    "index": 0
+   },
+   {
+    "task": "qa_1",
+    "index": 1
+   },
+   {
+    "task": "qa_1",
+    "index": 2
+   },
+   {
+    "task": "qa_1",
+    "index": 3
+   },
+   {
+    "task": "qa_1",
+    "index": 4
+   }
+  ],
+  "scores": {
+   "full": [
+    100.0,
+    100.0,
+    100.0,
+    100.0,
+    100.0,
+    75.0,
+    100.0,
+    100.0,
+    100.0,
+    100.0,
+    100.0,
+    100.0,
+    80.0,
+    100.0,
+    80.0,
+    0.0,
+    100.0,
+    0.0,
+    100.0,
+    0.0
+   ],
+   "horizon before": [
+    100.0,
+    100.0,
+    100.0,
+    0.0,
+    0.0,
+    0.0,
+    75.0,
+    100.0,
+    100.0,
+    100.0,
+    100.0,
+    40.0,
+    80.0,
+    100.0,
+    80.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "horizon now": [
+    100.0,
+    100.0,
+    100.0,
+    100.0,
+    100.0,
+    75.0,
+    100.0,
+    100.0,
+    100.0,
+    100.0,
+    80.0,
+    40.0,
+    80.0,
+    100.0,
+    80.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ]
+  }
+ }
+]

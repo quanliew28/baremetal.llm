@@ -152,11 +152,15 @@ mod kquant_fast;
 #[cfg(target_arch = "aarch64")]
 mod kquant_low;
 #[cfg(target_arch = "aarch64")]
+mod kv;
+#[cfg(target_arch = "aarch64")]
 mod neon;
 #[cfg(target_arch = "aarch64")]
 pub mod probe;
 #[cfg(target_arch = "aarch64")]
 mod q4_1;
+#[cfg(target_arch = "aarch64")]
+mod q4_rows;
 #[cfg(target_arch = "aarch64")]
 mod ternary;
 #[cfg(target_arch = "aarch64")]
@@ -217,10 +221,11 @@ impl Backend for Aarch64 {
 
     fn wants_wide_rows(&self, w: &WeightMatrix<'_>) -> bool {
         #[cfg(target_arch = "aarch64")]
-        return x4_interleaved()
-            && self.dotprod()
-            && matches!(w.ty(), GgmlType::Q4_0x4 | GgmlType::Q8_0x4)
-            && x4_il::fits(w.cols());
+        return self.neon() && w.ty() == GgmlType::Q4_0r4
+            || x4_interleaved()
+                && self.dotprod()
+                && matches!(w.ty(), GgmlType::Q4_0x4 | GgmlType::Q8_0x4)
+                && x4_il::fits(w.cols());
         #[cfg(not(target_arch = "aarch64"))]
         {
             let _ = w;
@@ -304,6 +309,12 @@ impl Backend for Aarch64 {
                         return;
                     }
                     // Without DotProd: scalar gather path (same results).
+                }
+                GgmlType::Q4_0r4 => {
+                    let xq = x.q8.expect("quantized matvec requires q8 activation");
+                    // SAFETY: `neon` is set; the kernel checks the shapes.
+                    unsafe { q4_rows::matmul(w, xq, 1, rows, out) };
+                    return;
                 }
                 GgmlType::Q8_0x4 => {
                     if self.dotprod() {
@@ -494,6 +505,80 @@ impl Backend for Aarch64 {
         crate::matmul(self, w, x, xq, xq_k, tokens, rows, out);
     }
 
+    fn kv_scores4(
+        &self,
+        codec: compute::kv::KvCodec,
+        q: [&[f32]; 4],
+        rows: &[u8],
+        scale: f32,
+        out: &mut [f32],
+    ) {
+        assert_eq!(out.len() % 4, 0);
+        let n = out.len() / 4;
+        #[cfg(target_arch = "aarch64")]
+        if self.neon() && codec.is_valid() && kv::four_fit(q[0].len()) {
+            // SAFETY: `neon` is set and the codec is valid; the kernel checks
+            // the shapes before it reads.
+            unsafe { kv::scores4(codec, q, rows, scale, out) };
+            return;
+        }
+        for (i, q) in q.into_iter().enumerate() {
+            self.kv_scores(codec, q, rows, scale, &mut out[i * n..(i + 1) * n]);
+        }
+    }
+
+    fn kv_accumulate4(&self, codec: compute::kv::KvCodec, p: &[f32], rows: &[u8], out: &mut [f32]) {
+        assert_eq!((p.len() % 4, out.len() % 4), (0, 0));
+        let (n, d) = (p.len() / 4, out.len() / 4);
+        #[cfg(target_arch = "aarch64")]
+        if self.neon() && codec.is_valid() && kv::four_fit(d) {
+            // SAFETY: as in `kv_scores4`.
+            unsafe { kv::accumulate4(codec, p, rows, out) };
+            return;
+        }
+        for i in 0..4 {
+            let out = &mut out[i * d..(i + 1) * d];
+            self.kv_accumulate(codec, &p[i * n..(i + 1) * n], rows, out);
+        }
+    }
+
+    fn kv_weights(&self, logits: &mut [f32], floor: f32) -> (f32, f32) {
+        #[cfg(target_arch = "aarch64")]
+        if self.neon() {
+            // SAFETY: `neon` is set.
+            return unsafe { neon::weights(logits, floor) };
+        }
+        compute::kv::weights_scalar(logits, floor)
+    }
+
+    fn kv_scores(
+        &self,
+        codec: compute::kv::KvCodec,
+        q: &[f32],
+        rows: &[u8],
+        scale: f32,
+        out: &mut [f32],
+    ) {
+        #[cfg(target_arch = "aarch64")]
+        if self.neon() && codec.is_valid() {
+            // SAFETY: `neon` is set and the codec is valid; the kernel checks
+            // the shapes before it reads.
+            unsafe { kv::scores(codec, q, rows, scale, out) };
+            return;
+        }
+        compute::kv::scores_scalar(codec, q, rows, scale, out);
+    }
+
+    fn kv_accumulate(&self, codec: compute::kv::KvCodec, p: &[f32], rows: &[u8], out: &mut [f32]) {
+        #[cfg(target_arch = "aarch64")]
+        if self.neon() && codec.is_valid() {
+            // SAFETY: as in `kv_scores`.
+            unsafe { kv::accumulate(codec, p, rows, out) };
+            return;
+        }
+        compute::kv::accumulate_scalar(codec, p, rows, out);
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn attention_head(
         &self,
@@ -625,8 +710,13 @@ impl Backend for Aarch64 {
         assert!(out.len() >= s);
         #[cfg(target_arch = "aarch64")]
         if self.neon() {
+            let step = if self.dotprod() {
+                neon::delta_net_step::<false>
+            } else {
+                neon::delta_net_step::<true>
+            };
             // SAFETY: `neon` is set and shapes were validated above.
-            unsafe { neon::delta_net_step(state, q, k, v, beta, gate, delta, out) };
+            unsafe { step(state, q, k, v, beta, gate, delta, out) };
             return;
         }
         compute::delta_net_step_scalar(state, q, k, v, beta, gate, delta, out);
@@ -775,6 +865,12 @@ pub fn matmul(
                 return;
             }
             GgmlType::Q4_0x4 => {}
+            GgmlType::Q4_0r4 => {
+                let q = xq.expect("quantized matmul requires q8 activations");
+                // SAFETY: `neon` is set; the kernel checks the shapes.
+                unsafe { q4_rows::matmul(w, q, tokens, rows, out) };
+                return;
+            }
             GgmlType::Q8_0x4 if backend.dotprod() => {
                 let q = xq.expect("quantized matmul requires q8 activations");
                 // SAFETY: `neon` + `dotprod` are set; shapes validated above.
@@ -998,8 +1094,8 @@ pub fn attention_head_f16(
     #[cfg(not(target_arch = "aarch64"))]
     let _ = backend;
     #[cfg(target_arch = "aarch64")]
-    if backend.fp16() && kv_len > 0 {
-        // SAFETY: `neon` and `fp16` are set and shapes are validated above.
+    if backend.neon() && kv_len > 0 {
+        // SAFETY: `neon` is set and shapes are validated above.
         unsafe {
             if gemm_attention() && neon::gemm_takes(head_dim) {
                 neon::attention_f16_gemm_one(q, k, v, kv_len, head_dim, scale, scores, out);
@@ -1052,8 +1148,8 @@ pub fn attention_head_f16_batch(
         return;
     }
     #[cfg(target_arch = "aarch64")]
-    if backend.fp16() {
-        // SAFETY: `neon` and `fp16` are set and shapes are validated above.
+    if backend.neon() {
+        // SAFETY: `neon` is set and shapes are validated above.
         unsafe {
             neon::attention_head_f16_batch(
                 n,

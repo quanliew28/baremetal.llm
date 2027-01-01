@@ -318,3 +318,84 @@ fn a_mistyped_key_line_is_not_repeated_to_the_console() {
     let (line, _) = serial.take_error().expect("rejected");
     assert_eq!(line, "key <hidden>");
 }
+
+#[test]
+fn the_settings_page_is_for_the_joined_network_until_it_is_left() {
+    let mut p = Page::with(Some(*b"MY"));
+    p.tap(HitAction::WifiPower);
+    p.app.offer_wifi_page();
+    p.frame();
+    assert!(!p.shows(HitAction::WifiPage), "no network yet");
+    let join = |p: &mut Page| {
+        p.tap(HitAction::WifiRow(1));
+        p.tap(HitAction::WifiRow(1));
+        assert!(!p.app.wifi_page_wanted(), "off for a new network");
+    };
+    join(&mut p);
+    p.tap(HitAction::WifiPage);
+    assert!(p.app.wifi_page_wanted());
+    p.app
+        .set_wifi_page(Some("Open the page  code: 271828".into()));
+    p.frame();
+    assert!(
+        !p.said().contains("271828"),
+        "the code is only on the screen"
+    );
+    p.tap(HitAction::WifiPage);
+    assert!(!p.app.wifi_page_wanted());
+    // Joining, leaving and turning off each end it.
+    for end in [None, Some(HitAction::WifiLeave), Some(HitAction::WifiPower)] {
+        p.tap(HitAction::WifiPage);
+        assert!(p.app.wifi_page_wanted());
+        match end {
+            None => join(&mut p),
+            Some(action) => {
+                p.tap(action);
+                assert!(!p.app.wifi_page_wanted());
+                if action == HitAction::WifiPower {
+                    break;
+                }
+                join(&mut p);
+            }
+        }
+    }
+    // A lost radio stops it, and it is there again with the same network.
+    p.tap(HitAction::WifiPower);
+    join(&mut p);
+    p.tap(HitAction::WifiPage);
+    p.radio.borrow_mut().status = Some(Status::Joining);
+    p.frame();
+    assert!(!p.app.wifi_page_wanted());
+}
+
+#[test]
+fn without_a_web_server_there_is_no_switch_for_the_page() {
+    let mut p = Page::with(Some(*b"MY"));
+    p.tap(HitAction::WifiPower);
+    p.tap(HitAction::WifiRow(1));
+    p.tap(HitAction::WifiRow(1));
+    assert!(p.shows(HitAction::WifiLeave) && !p.shows(HitAction::WifiPage));
+}
+
+#[test]
+fn the_api_has_its_own_switch_and_ends_with_the_network() {
+    let mut p = Page::with(Some(*b"MY"));
+    p.tap(HitAction::WifiPower);
+    p.app.offer_wifi_page();
+    p.tap(HitAction::WifiRow(1));
+    p.tap(HitAction::WifiRow(1));
+    assert!(!p.app.wifi_api_wanted(), "off for a new network");
+    p.tap(HitAction::WifiApi);
+    assert!(p.app.wifi_api_wanted() && !p.app.wifi_page_wanted());
+    p.tap(HitAction::WifiPage);
+    p.tap(HitAction::WifiPage);
+    assert!(p.app.wifi_api_wanted(), "the page is another matter");
+    p.tap(HitAction::WifiApi);
+    assert!(!p.app.wifi_api_wanted());
+    p.tap(HitAction::WifiApi);
+    p.tap(HitAction::WifiLeave);
+    assert!(!p.app.wifi_api_wanted());
+    p.tap(HitAction::WifiRow(1));
+    p.tap(HitAction::WifiRow(1));
+    assert!(!p.app.wifi_api_wanted());
+}

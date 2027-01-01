@@ -249,6 +249,11 @@ if [ -n "$HOST_TAR" ] && [ -f "$HOST_TAR" ] && check_tar_safety "$HOST_TAR" host
             pass "extract host tarball" "$(basename "$root")/"
             pass "notices + LICENSE in host tarball" "LICENSE, NOTICE, THIRD-PARTY-NOTICES.txt"
             if [ -x "$bin" ]; then
+                if "$bin" info > "$WORK/host-info" && grep -q '^cpu_count: ' "$WORK/host-info"; then
+                    pass "host binary info" "reported CPU count"
+                else
+                    fail "host binary info" "missing platform information"
+                fi
                 out="$("$bin" --version 2>&1)"
                 rc=$?
                 if [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -Eq "^bmllm ${VERSION} \(([0-9a-f]{7,}|unknown)\)$"; then
@@ -348,7 +353,8 @@ fi
 # paths or identifiers.
 # ---------------------------------------------------------------------------
 run_provenance_checks() {
-    python3 - <<'PY'
+    PYTHONPATH="$REPO/tools/release" python3 -B - <<'PY'
+from sbom_privacy import contains_identifier
 import hashlib
 import json
 import os
@@ -432,7 +438,7 @@ for var in ("USER", "LOGNAME"):
 host = socket.gethostname()
 if host and len(host) >= 3:
     needles.append(host)
-found = [n for n in needles if n and n in text]
+found = [n for n in needles if contains_identifier(text, n)]
 if found:
     emit("FAIL", "provenance private paths", "contains private path/username/hostname")
 else:
@@ -450,7 +456,7 @@ if os.path.isdir(sbom_dir):
                 body = open(p, encoding="utf-8").read()
             except (UnicodeDecodeError, OSError):
                 continue
-            if any(n and n in body for n in needles):
+            if any(contains_identifier(body, n) for n in needles):
                 sbom_found = True
                 break
         if sbom_found:

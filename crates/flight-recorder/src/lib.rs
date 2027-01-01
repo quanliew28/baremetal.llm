@@ -96,7 +96,8 @@ named! {
 const SERVICES: usize = Service::ALL.len();
 
 struct Slot {
-    /// `sequence + 1` in the upper half, kind and core below; 0 while written.
+    /// Sequence plus one above bit 15, then kind and core. Zero is empty.
+    /// NONE reserves this slot for a writer and cannot encode a u32 sequence.
     meta: AtomicU64,
     /// Milliseconds in the upper half, the argument below.
     data: AtomicU64,
@@ -199,14 +200,6 @@ impl Recorder {
             return;
         }
         let sequence = self.head.fetch_add(1, Relaxed);
-        let slot = &self.slots[sequence as usize % EVENTS];
-        slot.meta.store(0, Release);
-        slot.data
-            .store(u64::from(ms(now_us)) << 32 | u64::from(arg), Release);
-        slot.meta.store(
-            (u64::from(sequence) + 1) << 16 | (kind as u64) << 8 | u64::from(core),
-            Release,
-        );
         if matches!(
             kind,
             Kind::Panic | Kind::Exception | Kind::Deadline | Kind::GpuHung | Kind::UsbCommandFail
@@ -214,6 +207,31 @@ impl Recorder {
             self.error
                 .store((kind as u64) << 32 | u64::from(arg), Relaxed);
         }
+        self.publish(sequence, now_us, core, kind, arg);
+    }
+
+    fn publish(&self, sequence: u32, now_us: u64, core: u8, kind: Kind, arg: u32) {
+        let slot = &self.slots[sequence as usize % EVENTS];
+        // A preempted writer may still own this slot after a whole lap.
+        // Never spin in an interrupt. Leave a gap rather than mixing events.
+        // Load the slot before checking age: if a later writer publishes
+        // after that check, the compare_exchange below must fail.
+        let previous = slot.meta.load(Acquire);
+        if previous == NONE
+            || self.head.load(Relaxed).wrapping_sub(sequence) > EVENTS as u32
+            || slot
+                .meta
+                .compare_exchange(previous, NONE, AcqRel, Relaxed)
+                .is_err()
+        {
+            return;
+        }
+        slot.data
+            .store(u64::from(ms(now_us)) << 32 | u64::from(arg), Release);
+        slot.meta.store(
+            (u64::from(sequence) + 1) << 16 | (kind as u64) << 8 | u64::from(core),
+            Release,
+        );
     }
 
     /// The kept events, oldest first. One that is being written is left out.
@@ -510,6 +528,34 @@ mod tests {
         for line in lines {
             assert!(line.len() <= LINE_MAX, "{} {line}", line.len());
         }
+    }
+
+    #[test]
+    fn a_busy_slot_never_blocks_an_interrupt_or_loses_the_error_gauge() {
+        let r = Recorder::new();
+        r.start();
+        let slot = &r.slots[0];
+        slot.meta.store(NONE, Release);
+        slot.data.store(42, Release);
+        r.record(10, 3, Kind::Exception, 9);
+        assert_eq!(slot.meta.load(Acquire), NONE);
+        assert_eq!(slot.data.load(Acquire), 42);
+        assert_eq!(r.error_kind(), ("exception", 9));
+        assert!(all(&r).is_empty());
+    }
+
+    #[test]
+    fn a_late_writer_cannot_replace_a_newer_lap() {
+        let r = Recorder::new();
+        r.start();
+        let delayed = r.head.fetch_add(1, Relaxed);
+        for i in 1..=EVENTS as u32 {
+            r.record(1000, 2, Kind::UsbReset, i);
+        }
+        let before = all(&r);
+        r.publish(delayed, 0, 1, Kind::UsbReset, 0);
+        assert_eq!(before.len(), EVENTS);
+        assert_eq!(all(&r), before);
     }
 
     #[test]

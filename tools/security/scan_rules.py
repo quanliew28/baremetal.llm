@@ -408,22 +408,17 @@ def _clean_path(path, strip_prefix):
 
 def normalize_gitleaks(report_path, strip_prefix):
     found = set()
-    if not report_path or not os.path.exists(report_path):
-        return found
-    try:
-        with open(report_path, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, ValueError):
-        return found
+    with open(report_path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
     if not isinstance(data, list):
-        return found
+        raise ValueError("expected findings list")
     for item in data:
         if not isinstance(item, dict):
-            continue
+            raise ValueError("expected finding")
         rule = str(item.get("RuleID") or item.get("RuleId") or "unknown")
         path = _clean_path(str(item.get("File") or ""), strip_prefix)
         if not path:
-            continue
+            raise ValueError("missing finding path")
         line = item.get("StartLine") or item.get("Line") or 1
         try:
             line = int(line)
@@ -438,22 +433,11 @@ def normalize_gitleaks(report_path, strip_prefix):
 def normalize_trufflehog_stream(stream, strip_prefix):
     found = set()
     for raw in stream:
-        if isinstance(raw, bytes):
-            try:
-                text = raw.decode("utf-8", "replace")
-            except Exception:
-                continue
-        else:
-            text = raw
-        text = text.strip()
-        if not text:
+        if not raw.strip():
             continue
-        try:
-            obj = json.loads(text)
-        except ValueError:
-            continue
+        obj = json.loads(raw)
         if not isinstance(obj, dict):
-            continue
+            raise ValueError("expected finding")
         detector = str(
             obj.get("DetectorName") or obj.get("DetectorType") or "unknown"
         )
@@ -466,7 +450,7 @@ def normalize_trufflehog_stream(stream, strip_prefix):
             location = {}
         path = _clean_path(str(location.get("file") or ""), strip_prefix)
         if not path:
-            continue
+            raise ValueError("missing finding path")
         try:
             line = int(location.get("line") or 1)
         except (TypeError, ValueError):
@@ -603,4 +587,8 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except (OSError, ValueError):
+        # Avoid including report data or host paths in public CI logs.
+        sys.exit(2)

@@ -25,7 +25,15 @@ pub const fn convert_pixel(format: PixelFormat, rgb: u32) -> [u8; 4] {
             let v = r5 | g6 | b5;
             [v as u8, (v >> 8) as u8, 0, 0]
         }
+        PixelFormat::Xrgb2101010 => {
+            (ten_bits(r) << 20 | ten_bits(g) << 10 | ten_bits(b)).to_le_bytes()
+        }
     }
+}
+
+/// Eight bits stretched over ten: 0 stays 0 and 255 becomes 1023.
+const fn ten_bits(v: u8) -> u32 {
+    (v as u32) << 2 | (v as u32) >> 6
 }
 
 /// Intersects two rectangles; `None` if they do not overlap.
@@ -461,6 +469,11 @@ mod tests {
         // r=0x12>>3=2 (<<11 = 0x1000), g=0x34>>2=13 (<<5 = 0x1a0), b=0x56>>3=10
         // => 0x1000 | 0x1a0 | 0x0a = 0x11aa.
         assert_eq!(convert_pixel(PixelFormat::Rgb565, rgb), [0xaa, 0x11, 0, 0]);
+        let ten = |rgb| u32::from_le_bytes(convert_pixel(PixelFormat::Xrgb2101010, rgb));
+        assert_eq!(ten(0xFF_FFFF), 0x3FFF_FFFF);
+        assert_eq!(ten(0xFF_0000), 0x3FF << 20);
+        assert_eq!(ten(0x00_8000), 0x202 << 10);
+        assert_eq!(ten(0x00_0001), 4);
     }
 
     #[test]

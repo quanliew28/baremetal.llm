@@ -239,6 +239,7 @@ pub(crate) fn paged_contract(
         | GgmlType::Q4_0
         | GgmlType::Q4_1
         | GgmlType::Q4_0x4
+        | GgmlType::Q4_0r4
         | GgmlType::Q8_0x4
         | GgmlType::Q4_K
         | GgmlType::Q5_K

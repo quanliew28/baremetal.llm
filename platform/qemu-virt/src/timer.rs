@@ -48,8 +48,7 @@ pub fn ticks_to_ns(ticks: u64, freq_hz: u64) -> u64 {
         // 128-bit intermediate avoids overflow for decades of uptime.
         None => ((u128::from(ticks) * 1_000_000_000) / u128::from(freq)) as u64,
     };
-    secs.saturating_mul(1_000_000_000)
-        .saturating_add(rem_ns)
+    secs.saturating_mul(1_000_000_000).saturating_add(rem_ns)
 }
 
 /// Monotonic nanoseconds usable from any CPU (notably secondary workers,
@@ -103,13 +102,19 @@ impl Clock for GenericTimer {
 /// Arms the virtual timer as a periodic interrupt (`period_hz`) routed to
 /// `intid` (PPI from the device tree) and enables that PPI in the GIC.
 pub fn init(intid: u32, period_hz: u64) -> GenericTimer {
+    gic::enable_ppi(intid);
+    start(intid, period_hz)
+}
+
+/// [`init`] without the GIC: for a board whose timer interrupt needs no
+/// interrupt controller (Apple cores: it arrives as an FIQ).
+pub fn start(intid: u32, period_hz: u64) -> GenericTimer {
     let freq = read_cntfrq();
     TIMER_FREQ_HZ.store(freq, Ordering::Release);
     let interval = (freq / period_hz.max(1)).max(1);
     TIMER_INTID.store(intid, Ordering::Release);
     TIMER_INTERVAL.store(interval, Ordering::Release);
     TIMER_TICKS.store(0, Ordering::Release);
-    gic::enable_ppi(intid);
     write_cntv_ctl(0);
     write_cntv_cval(read_cntvct().wrapping_add(interval));
     write_cntv_ctl(1); // ENABLE=1, IMASK=0

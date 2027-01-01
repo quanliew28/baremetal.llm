@@ -11,14 +11,52 @@ development phase.
 
 ## [0.1.0-alpha.2] - unreleased
 
-Developer-preview release candidate. Nothing is published, pushed or deployed
-to a phone without the owner's separate approval.
+[Phase 60](docs/ROADMAP.md#phase-60-release-decision) keeps this version as a developer preview. Bare-metal phone support is limited to RAM boot on POCO F3. Stable publication is on hold.
 
 ### Added
+
+- [Phases 61–76](docs/CONTEXT-MEMORY.md) add context memory, off by default: a chat can use an int8 or experimental int4
+  cache, a sliding window, or pages of old text that are read when they match, inside a memory budget. The mode can be
+  changed in a running chat, and sessions can be saved with consent, not encrypted. `quantized`, `horizon` and `sliding`
+  are PHYSICAL VERIFIED on POCO F3; `hybrid`, which adds factual memory in the Android app and is the same as `horizon` elsewhere, is HOST TESTED and was not measured with a model.
+  No mode makes a model understand more than it was trained for ([report](docs/phase72/README.md)).
+
+- iPad mini 4 (Apple A8): the app on its own screen with touch, both cores, battery and temperature control, started from
+  memory only ([guide](docs/IPAD-MINI4.md)). Qwen3.5 0.8B answers with about 15 tokens per second. PHYSICAL VERIFIED on one
+  iPad. Its GPU runs with a driver of our own and gives correct products, but no more speed; it is off by default.
+  It charges at 500 mA from a computer (`bmllm.charge=off` turns that off).
+
+- Several devices, one AI ([how to](tools/devices/README.md)): an iPad mini 4, an Android phone and a Mac share questions,
+  or each holds some layers of one model, which can be larger than the memory of one. All pairs give the same bits as the
+  whole model, and the others go on when a device is lost. The phone takes part under Android or, started from memory,
+  without it (`bmllm.mode=work`). PHYSICAL VERIFIED on one iPad and one POCO F3.
+
+- The OpenAI-compatible API has a switch on the CONFIG screen and the web page, a key that can outlive a restart by its
+  fingerprint, and a switch and key of its own for Wi-Fi ([how to](docs/API.md)). It takes more of the standard's settings
+  and calls from web pages. PHYSICAL VERIFIED on POCO F3 over USB, tool calls included, and over Wi-Fi.
+
+- The idle phone rests by default and is about 10 °C cooler (`bmllm.idle=off` turns that off).
+
+- The phone's settings on its web page, over USB and, if turned on at the phone, over Wi-Fi with the settings alone
+  ([use](docs/phase74/README.md#settings-on-the-web-page)). PHYSICAL VERIFIED on POCO F3.
+
+- [Phase 58](docs/PERFORMANCE.md#phase-58-on-alioth) adds opt-in memory sizing for fixed CPU inference and soak workloads, plus a reference check for the fitted session.
+
+- [Phases 55–57](docs/DISTRIBUTED.md) add paired KV checkpoints, local takeover and remote rejoin for a split dense Llama model. The Mac and POCO F3 passed parity over USB and wireless ADB.
+
+- [Phases 51–54](docs/phase54/README.md) add a paced Android benchmark, optional Adreno Q4 texel loads, a Hexagon verification tool and checked numeric controls for Tap applications.
 
 - Alioth Android shard transport, bounded worker retries and thermal scheduling profiles. See [device evidence](docs/phase50/README.md).
 
 ### Fixed
+
+- Downloads over Wi-Fi are about 16 times as fast, 9 instead of 0.55 MB/s on one POCO F3 and one network
+  ([details](docs/wifi/PHONE.md#faster-downloads-2026-12-30)).
+- Wi-Fi on the phone: answers no longer come a second late, because the chip is told again of frames it missed. The access
+  point's DTIM is kept to, and a frame the radio has no room for is no longer lost. Broadcasts
+  still do not arrive ([details](docs/wifi/PHONE.md#broadcasts-are-lost)).
+
+- [Phase 59](docs/phase59/README.md) rejects failed scanner invocations, malformed reports and empty verification filters. Concurrent flight recorder writers can no longer mix two events in one slot. Public CI checks optional app features together. Use `tools/verify-public.sh --candidate` for the extended local audit.
 
 - Power profiles ask for as many workers as the engine has: on the phone, two of
   the five were refused and "battery saver" changed nothing.
@@ -30,6 +68,9 @@ to a phone without the owner's separate approval.
 
 ### Changed
 
+- Chips without the dot product instructions run Q4_0 and Q8_0 models about twice as fast, with the same tokens. On an
+  iPad mini 4 (Apple A8, Linux from RAM) Qwen3.5 0.8B Q4_0 writes 16.6 instead of 6.4 tok/s
+  ([details](docs/kernels.md#chips-without-dot-product)).
 - Reading a long prompt with a 16-bit K/V cache is 14 % faster at 2,048 tokens
   on the POCO F3 under Android, level with llama.cpp there. Its last bits differ
   from before; `BMLLM_ATTN=shared` brings the earlier kernel back. See

@@ -369,6 +369,11 @@ impl Ring {
         Ok(Some(self.slot(here)))
     }
 
+    /// Source rings: whether the chip has yet to take something published.
+    pub fn untaken(&self, memory: &mut impl Memory) -> Result<bool, Error> {
+        Ok(self.direction == Direction::Source && self.chip_pointer(memory)? != self.mine)
+    }
+
     /// Makes what was filled, or taken, visible to the chip.
     pub fn publish(
         &self,

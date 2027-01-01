@@ -144,3 +144,20 @@ Use the issue templates under [`.github/ISSUE_TEMPLATE/`](.github/ISSUE_TEMPLATE
 for bugs and feature requests. Do not report security vulnerabilities in a
 public issue; follow [`SECURITY.md`](SECURITY.md) instead. Never attach
 unsanitized logs or device identifiers to an issue.
+
+## Documentation and public checks
+
+Start with the [documentation index](docs/README.md). Update the guide that owns a changed command or behavior, link its evidence and keep dated measurements tied to their original build. Test Markdown links with `python3 tools/ci/check-doc-links.py`. Check diagrams in a Mermaid preview and verify examples in a fresh checkout.
+
+Open a PR against public `main`. Include the test command, target, model and relevant limitations. Keep firmware, model weights, private paths and device identifiers out of commits. The [public workflow](.github/workflows/ci.yml) covers host tests, ARM, QEMU, Android and security checks. Resolve failures before merging. See the [release process](docs/RELEASE.md) for source exports.
+
+### Preview the documentation site
+
+With Node.js 22 or later, run the following from the repository root.
+
+```sh
+(cd tools/wiki && npm ci --ignore-scripts && npm run build)
+python3 -m http.server 8000 --bind 127.0.0.1 --directory target/wiki
+```
+
+Open [the preview](http://localhost:8000). Edit the source guides in `docs/`. To add a page to search and navigation, list it in `tools/wiki/build.mjs`. Only selected pages and named assets ship. Links to other documents open the public repository. The [Pages workflow](.github/workflows/pages.yml) checks the build on documentation PRs and publishes only from public main.
